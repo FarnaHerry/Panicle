@@ -28,6 +28,7 @@ export struct QuickConnectForm {
     TextEditingValue password;
     TextEditingValue default_remote_dir;
     std::string jump_host_id;
+    std::vector<pssh::SshTunnelRule> tunnels;
     TextEditingValue serial_port;
     std::uint32_t serial_baud = 115200;
     std::uint8_t serial_data_bits = 8;
@@ -197,9 +198,12 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
         };
     }
     const std::uint16_t port = ParsePortOrDefault(f.port.text);
+    const bool is_sftp = f.protocol == ps::SessionProtocol::Sftp;
     return ps::SavedHost{
-        .id = ps::MakeHostId(f.host.text, port, f.username.text),
-        .protocol = ps::SessionProtocol::Ssh,
+        .id = is_sftp
+            ? ps::MakeSftpHostId(f.host.text, port, f.username.text)
+            : ps::MakeHostId(f.host.text, port, f.username.text),
+        .protocol = is_sftp ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
         .name = f.name.text.empty() ? (f.username.text + "@" + f.host.text) : f.name.text,
         .group = f.group.text,
         .host = f.host.text,
@@ -209,6 +213,7 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
         .private_key_path = f.private_key_path.text,
         .default_remote_dir = f.default_remote_dir.text,
         .jump_host_id = f.jump_host_id,
+        .tunnels = f.tunnels,
     };
 }
 
@@ -275,7 +280,9 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
         };
     }
     return QuickConnectForm{
-        .protocol = ps::SessionProtocol::Ssh,
+        .protocol = (h.protocol == ps::SessionProtocol::Sftp)
+            ? ps::SessionProtocol::Sftp
+            : ps::SessionProtocol::Ssh,
         .name = TextEditingValue{.text = h.name},
         .group = TextEditingValue{.text = h.group},
         .host = TextEditingValue{.text = h.host},
@@ -285,6 +292,7 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
         .private_key_path = TextEditingValue{.text = h.private_key_path},
         .default_remote_dir = TextEditingValue{.text = h.default_remote_dir},
         .jump_host_id = h.jump_host_id,
+        .tunnels = h.tunnels,
     };
 }
 
@@ -306,6 +314,7 @@ export ConnectRequest BuildConnectRequest(
     if (form.protocol == ps::SessionProtocol::Wsl) {
         return {.protocol = ps::SessionProtocol::Wsl, .wsl_config = BuildWslConfigFromForm(form)};
     }
+    const bool is_sftp = form.protocol == ps::SessionProtocol::Sftp;
     const std::uint16_t port = ParsePortOrDefault(form.port.text);
     const std::string target_id = ps::MakeHostId(form.host.text, port, form.username.text);
     pssh::HostConfig cfg{
@@ -316,6 +325,8 @@ export ConnectRequest BuildConnectRequest(
         .private_key_path = form.private_key_path.text,
         .passphrase = form.passphrase.text,
         .password = form.password.text,
+        .open_terminal_channel = !is_sftp,
+        .tunnels = form.tunnels,
     };
     std::string jump_err;
     if (!form.jump_host_id.empty()) {
@@ -329,7 +340,7 @@ export ConnectRequest BuildConnectRequest(
         }
     }
     return ConnectRequest{
-        .protocol = ps::SessionProtocol::Ssh,
+        .protocol = is_sftp ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
         .config = std::move(cfg),
         .default_remote_dir = form.default_remote_dir.text,
         .jump_error = std::move(jump_err),
@@ -355,6 +366,7 @@ export ConnectRequest BuildConnectRequestFromSaved(
     if (h.protocol == ps::SessionProtocol::Wsl && h.wsl_config.has_value()) {
         return {.protocol = ps::SessionProtocol::Wsl, .wsl_config = *h.wsl_config};
     }
+    const bool is_sftp = h.protocol == ps::SessionProtocol::Sftp;
     pssh::HostConfig cfg{
         .host = h.host,
         .port = h.port,
@@ -363,6 +375,8 @@ export ConnectRequest BuildConnectRequestFromSaved(
         .private_key_path = h.private_key_path,
         .passphrase = secret_source.passphrase.text,
         .password = secret_source.password.text,
+        .open_terminal_channel = !is_sftp,
+        .tunnels = h.tunnels,
     };
     std::string jump_err;
     if (!h.jump_host_id.empty()) {
@@ -376,7 +390,7 @@ export ConnectRequest BuildConnectRequestFromSaved(
         }
     }
     return ConnectRequest{
-        .protocol = ps::SessionProtocol::Ssh,
+        .protocol = is_sftp ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
         .config = std::move(cfg),
         .default_remote_dir = h.default_remote_dir,
         .jump_error = std::move(jump_err),
@@ -490,9 +504,14 @@ HostDisplaySummary DescribeSavedHost(const ps::SavedHost& h) {
         if (out.title.empty()) out.title = h.wsl_config->distro;
         out.subtitle = "WSL · " + h.wsl_config->distro;
     } else {
+        out.icon = (h.protocol == ps::SessionProtocol::Sftp)
+            ? ImageVariant(app::images::icon_sftp)
+            : ImageVariant(app::images::icon_connect);
         if (out.title.empty()) out.title = h.username + "@" + h.host;
-        out.subtitle = h.username + "@" + h.host + ":" + std::to_string(h.port);
+        out.subtitle = (h.protocol == ps::SessionProtocol::Sftp ? std::string("SFTP · ") : std::string{}) +
+                       h.username + "@" + h.host + ":" + std::to_string(h.port);
         if (!h.jump_host_id.empty()) out.subtitle += "  -> jump";
+        if (!h.tunnels.empty()) out.subtitle += "  · " + std::to_string(h.tunnels.size()) + " tun";
     }
     if (!h.group.empty()) out.subtitle = "[" + h.group + "] " + out.subtitle;
     return out;
@@ -567,7 +586,8 @@ export View ConnectSidebar(
                             },
                         })
                     .OnClick([saved_hosts, h, on_connect, on_edit_host] {
-                        if (h.protocol == ps::SessionProtocol::Ssh && h.auth == pssh::AuthMethod::Password) {
+                        if ((h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
+                            h.auth == pssh::AuthMethod::Password) {
                             if (on_edit_host) on_edit_host(h);
                             return;
                         }

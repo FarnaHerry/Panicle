@@ -144,4 +144,15 @@ UTest workspace_local_extensions{"WorkspaceTabs tracks UnixSocket, Container, an
     expect(ws.Find(c_id)->container_config.has_value());
     expect(ws.Find(w_id)->wsl_config.has_value());
     expect(eq(ws.ActiveTab()->id, w_id));
+
+    const auto sftp_id = ws.AppendTab(
+        ps::SessionKind::Sftp,
+        "sftp@files",
+        true,
+        panicle::ssh::HostConfig{.host = "files", .username = "sftp", .open_terminal_channel = false},
+        "/var/data");
+    expect(ws.Find(sftp_id)->kind == ps::SessionKind::Sftp);
+    expect(ws.Find(sftp_id)->ssh_config.has_value());
+    expect(!ws.Find(sftp_id)->ssh_config->open_terminal_channel);
+    expect(eq(ws.ActiveTab()->id, sftp_id));
 }};

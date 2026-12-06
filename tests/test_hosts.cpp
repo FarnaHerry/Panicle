@@ -28,6 +28,35 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
             .private_key_path = "/tmp/fake_key",
             .default_remote_dir = "/srv/app",
             .jump_host_id = "ops@edge:22",
+            .tunnels = {
+                {
+                    .id = "tun_l1",
+                    .kind = pssh::TunnelKind::LocalForward,
+                    .listen_host = "127.0.0.1",
+                    .listen_port = 18080,
+                    .target_host = "10.0.0.20",
+                    .target_port = 80,
+                    .auto_start = true,
+                },
+                {
+                    .id = "tun_d1",
+                    .kind = pssh::TunnelKind::DynamicSocks5,
+                    .listen_host = "127.0.0.1",
+                    .listen_port = 11080,
+                    .auto_start = false,
+                },
+            },
+        },
+        {
+            .id = ps::MakeSftpHostId("files.internal", 22, "sftpuser"),
+            .protocol = ps::SessionProtocol::Sftp,
+            .name = "Artifact Drop",
+            .group = "Production",
+            .host = "files.internal",
+            .port = 22,
+            .username = "sftpuser",
+            .auth = pssh::AuthMethod::PublicKey,
+            .default_remote_dir = "/uploads",
         },
         {
             .id = ps::MakeSerialHostId("/dev/ttyUSB0"),
@@ -97,18 +126,20 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
     expect(ps::SaveHostsToFile(input, file));
 
     const auto loaded = ps::LoadSavedHosts(file);
-    expect(eq(loaded.size(), std::size_t{6}));
+    expect(eq(loaded.size(), std::size_t{7}));
     expect(loaded[0] == input[0]);
     expect(loaded[1] == input[1]);
     expect(loaded[2] == input[2]);
     expect(loaded[3] == input[3]);
     expect(loaded[4] == input[4]);
     expect(loaded[5] == input[5]);
-    expect(ps::HostMatchesFilter(loaded[1], "ttyusb0", "Lab"));
-    expect(ps::HostMatchesFilter(loaded[2], "2323", "Lab"));
-    expect(ps::HostMatchesFilter(loaded[3], "demo.sock", "Local"));
-    expect(ps::HostMatchesFilter(loaded[4], "podman", "Local"));
-    expect(ps::HostMatchesFilter(loaded[5], "ubuntu", "Local"));
+    expect(loaded[6] == input[6]);
+    expect(ps::HostMatchesFilter(loaded[1], "files.internal", "Production"));
+    expect(ps::HostMatchesFilter(loaded[2], "ttyusb0", "Lab"));
+    expect(ps::HostMatchesFilter(loaded[3], "2323", "Lab"));
+    expect(ps::HostMatchesFilter(loaded[4], "demo.sock", "Local"));
+    expect(ps::HostMatchesFilter(loaded[5], "podman", "Local"));
+    expect(ps::HostMatchesFilter(loaded[6], "ubuntu", "Local"));
 
     std::ifstream in(file);
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

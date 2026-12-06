@@ -331,3 +331,111 @@ UTest ssh_connect_async_loopback_failures{"ConnectSshAsync handles invalid, clos
     expect(state.finished);
     expect(eq(state.error, std::string{}));
 }};
+
+UTest socks5_and_tunnel_helpers{
+    "ValidateTunnelRule and RFC 1928 SOCKS5 parsers/encoders work cleanly", [] {
+        const std::string id1 = panicle::ssh::MakeTunnelRuleId();
+        const std::string id2 = panicle::ssh::MakeTunnelRuleId();
+        expect(!id1.empty() && id1 != id2);
+
+        expect(!panicle::ssh::ValidateTunnelRule({
+            .kind = panicle::ssh::TunnelKind::LocalForward,
+            .listen_host = "",
+            .listen_port = 8080,
+            .target_host = "127.0.0.1",
+            .target_port = 80,
+        }).ok);
+        expect(!panicle::ssh::ValidateTunnelRule({
+            .kind = panicle::ssh::TunnelKind::LocalForward,
+            .listen_host = "127.0.0.1",
+            .listen_port = 0,
+            .target_host = "127.0.0.1",
+            .target_port = 80,
+        }).ok);
+        expect(panicle::ssh::ValidateTunnelRule({
+            .kind = panicle::ssh::TunnelKind::LocalForward,
+            .listen_host = "127.0.0.1",
+            .listen_port = 0,
+            .target_host = "127.0.0.1",
+            .target_port = 80,
+        }, true).ok);
+        expect(!panicle::ssh::ValidateTunnelRule({
+            .kind = panicle::ssh::TunnelKind::LocalForward,
+            .listen_host = "127.0.0.1",
+            .listen_port = 8080,
+            .target_host = "",
+            .target_port = 80,
+        }).ok);
+        expect(panicle::ssh::ValidateTunnelRule({
+            .kind = panicle::ssh::TunnelKind::DynamicSocks5,
+            .listen_host = "127.0.0.1",
+            .listen_port = 1080,
+        }).ok);
+
+        // Greeting: partial, NO_AUTH, no acceptable, bad version
+        const std::array<std::byte, 2> partial_g{std::byte{0x05}, std::byte{0x02}};
+        expect(!panicle::ssh::ParseSocks5Greeting(partial_g).complete);
+
+        const std::array<std::byte, 4> valid_g{std::byte{0x05}, std::byte{0x02}, std::byte{0x02}, std::byte{0x00}};
+        const auto g_ok = panicle::ssh::ParseSocks5Greeting(valid_g);
+        expect(g_ok.complete && g_ok.accepted);
+        expect(eq(g_ok.consumed, std::size_t{4}));
+
+        const std::array<std::byte, 3> no_auth_g{std::byte{0x05}, std::byte{0x01}, std::byte{0x02}};
+        const auto g_rej = panicle::ssh::ParseSocks5Greeting(no_auth_g);
+        expect(g_rej.complete && !g_rej.accepted);
+
+        const auto sel_ok = panicle::ssh::EncodeSocks5MethodSelection(true);
+        expect(sel_ok[0] == std::byte{0x05} && sel_ok[1] == std::byte{0x00});
+        const auto sel_no = panicle::ssh::EncodeSocks5MethodSelection(false);
+        expect(sel_no[0] == std::byte{0x05} && sel_no[1] == std::byte{0xFF});
+
+        // CONNECT IPv4 10.20.30.40:8080
+        const std::array<std::byte, 10> ipv4_req{
+            std::byte{0x05}, std::byte{0x01}, std::byte{0x00}, std::byte{0x01},
+            std::byte{10}, std::byte{20}, std::byte{30}, std::byte{40},
+            std::byte{0x1F}, std::byte{0x90},
+        };
+        const auto r4 = panicle::ssh::ParseSocks5ConnectRequest(ipv4_req);
+        expect(r4.complete && r4.ok);
+        expect(eq(r4.dest_host, std::string("10.20.30.40")));
+        expect(eq(r4.dest_port, std::uint16_t{8080}));
+        expect(eq(r4.consumed, std::size_t{10}));
+
+        // CONNECT Domain example.com:443
+        const std::array<std::byte, 18> dom_req{
+            std::byte{0x05}, std::byte{0x01}, std::byte{0x00}, std::byte{0x03}, std::byte{11},
+            std::byte{'e'}, std::byte{'x'}, std::byte{'a'}, std::byte{'m'}, std::byte{'p'},
+            std::byte{'l'}, std::byte{'e'}, std::byte{'.'}, std::byte{'c'}, std::byte{'o'}, std::byte{'m'},
+            std::byte{0x01}, std::byte{0xBB},
+        };
+        const auto rd = panicle::ssh::ParseSocks5ConnectRequest(dom_req);
+        expect(rd.complete && rd.ok);
+        expect(eq(rd.dest_host, std::string("example.com")));
+        expect(eq(rd.dest_port, std::uint16_t{443}));
+
+        // CONNECT IPv6 ::1:22
+        const std::array<std::byte, 22> ipv6_req{
+            std::byte{0x05}, std::byte{0x01}, std::byte{0x00}, std::byte{0x04},
+            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1},
+            std::byte{0x00}, std::byte{22},
+        };
+        const auto r6 = panicle::ssh::ParseSocks5ConnectRequest(ipv6_req);
+        expect(r6.complete && r6.ok);
+        expect(eq(r6.dest_host, std::string("::1")));
+        expect(eq(r6.dest_port, std::uint16_t{22}));
+
+        // Unsupported command (UDP ASSOCIATE = 0x03) -> reply 0x07
+        const std::array<std::byte, 4> bad_cmd{
+            std::byte{0x05}, std::byte{0x03}, std::byte{0x00}, std::byte{0x01},
+        };
+        const auto rc = panicle::ssh::ParseSocks5ConnectRequest(bad_cmd);
+        expect(rc.complete && !rc.ok);
+        expect(eq(rc.reply_code, std::uint8_t{0x07}));
+
+        const auto rep = panicle::ssh::EncodeSocks5Reply(0x00);
+        expect(rep[0] == std::byte{0x05} && rep[1] == std::byte{0x00} && rep[3] == std::byte{0x01});
+    }};

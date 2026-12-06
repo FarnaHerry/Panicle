@@ -17,6 +17,7 @@ import panicle.ui.keys;
 import panicle.ui.settings;
 import panicle.ui.tabs;
 import panicle.ui.sftp;
+import panicle.ui.tunnel_dialog;
 import panicle.ui.theme;
 
 using namespace huxerui;
@@ -133,7 +134,14 @@ std::string BackendBadgeLabel(const ps::SessionTab& tab) {
         return tab.container_config->runtime == pt::ContainerRuntime::Podman ? "Podman" : "Docker";
     }
     if (tab.wsl_config.has_value()) return "WSL";
+    if (tab.kind == ps::SessionKind::Sftp) return "SFTP · libssh2 " + pssh::Libssh2Version();
     return "libssh2 " + pssh::Libssh2Version();
+}
+
+bool HasReconnectTarget(const ps::SessionTab& tab) noexcept {
+    return tab.ssh_config.has_value() || tab.serial_config.has_value() ||
+           tab.tcp_config.has_value() || tab.unix_socket_config.has_value() ||
+           tab.container_config.has_value() || tab.wsl_config.has_value();
 }
 
 [[huxerui::composable]]
@@ -142,7 +150,8 @@ View SessionPane(
     const ps::SessionTab& tab,
     int terminal_font_size,
     std::function<void()> on_reconnect,
-    std::function<void()> on_toggle_sftp) {
+    std::function<void()> on_toggle_sftp,
+    std::function<void()> on_open_tunnels) {
     const ThemeSpec& theme = UseTheme();
     const bool compact = UseViewportClass() == ViewportClass::Compact;
     const ViewHandle focus = UseViewHandle();
@@ -158,10 +167,8 @@ View SessionPane(
     const bool ended = snap.status == ht::TerminalStatus::Exited ||
                        snap.status == ht::TerminalStatus::Closed ||
                        snap.status == ht::TerminalStatus::Failed;
-    const bool can_reconnect =
-        tab.ssh_config.has_value() || tab.serial_config.has_value() ||
-        tab.tcp_config.has_value() || tab.unix_socket_config.has_value() ||
-        tab.container_config.has_value() || tab.wsl_config.has_value();
+    const bool can_reconnect = HasReconnectTarget(tab);
+    const std::size_t active_tunnels = tab.tunnels ? tab.tunnels->ListActiveTunnels().size() : 0;
     const std::string dims =
         std::to_string(snap.size.columns) + " \xC3\x97 " + std::to_string(snap.size.rows);
     return Column {
@@ -174,6 +181,11 @@ View SessionPane(
                 ? View(Chip(app::images::icon_reconnect, app::strings::tab_reconnect, false)
                            .Key("reconnect")
                            .OnChanged([cb = std::move(on_reconnect)](bool) { cb(); }))
+                : View{},
+            (tab.tunnels && on_open_tunnels)
+                ? View(Chip(app::images::icon_network, app::strings::action_tunnels, active_tunnels > 0)
+                           .Key("tunnels_btn")
+                           .OnChanged([cb = std::move(on_open_tunnels)](bool) { cb(); }))
                 : View{},
             (tab.sftp && on_toggle_sftp)
                 ? View(Chip(app::images::icon_sftp,
@@ -190,6 +202,33 @@ View SessionPane(
          .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.medium),
                CrossAlign(CrossAxisAlignment::Center), Background(theme.colors.surface_container)),
     }.Key("session_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View StandaloneSftpPane(
+    const ps::SessionTab& tab,
+    std::function<void()> on_open_tunnels) {
+    const ThemeSpec& theme = UseTheme();
+    const bool compact = UseViewportClass() == ViewportClass::Compact;
+    const std::size_t active_tunnels = tab.tunnels ? tab.tunnels->ListActiveTunnels().size() : 0;
+    return Column {
+        pui::SftpPanel(tab.id, tab.sftp, tab.default_remote_dir)
+            .Key("sftp_full_" + std::to_string(tab.id))
+            .With(Grow(1.0F)),
+        Row {
+            Text(tab.title).Key("status").With(Grow(1.0F)),
+            (tab.tunnels && on_open_tunnels)
+                ? View(Chip(app::images::icon_network, app::strings::action_tunnels, active_tunnels > 0)
+                           .Key("sftp_tunnels_btn")
+                           .OnChanged([cb = std::move(on_open_tunnels)](bool) { cb(); }))
+                : View{},
+            compact
+                ? View{}
+                : View(Text(BackendBadgeLabel(tab)).Key("ssh_version")),
+        }.Key("sftp_status_bar")
+         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.medium),
+               CrossAlign(CrossAxisAlignment::Center), Background(theme.colors.surface_container)),
+    }.Key("sftp_only_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -244,6 +283,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
             for (const auto& tab : tabs->tabs) {
                 if (tab.terminal) to_close.terminals.push_back(*tab.terminal);
                 if (tab.sftp) to_close.sftps.push_back(tab.sftp);
+                if (tab.tunnels) to_close.tunnels.push_back(tab.tunnels);
             }
             CloseRemovedSessionsAsync(app_tasks, std::move(to_close));
         };
@@ -332,26 +372,39 @@ View Workspace(State<ps::AppSettings> settings_state) {
         else fallback_text = app::strings::status_opening;
     }
 
-    View terminal_body = (active && active->terminal)
-        ? SessionPane(
-              *active->terminal,
-              *active,
-              settings.terminal_font_size,
-              [tabs, tasks, app_tasks, dialogs, id = active->id] {
-                  ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
-              },
-              [tabs, id = active->id] {
-                  tabs.Update([id](ps::WorkspaceTabs& w) {
-                      if (auto* t = w.Find(id)) t->sftp_open = !t->sftp_open;
-                  });
-              })
-        : View(Column {
+    auto open_tunnels_for = [dialogs](const ps::SessionTab& tab) {
+        if (!tab.tunnels) return;
+        const std::vector<pssh::SshTunnelRule> saved =
+            tab.ssh_config ? tab.ssh_config->tunnels : std::vector<pssh::SshTunnelRule>{};
+        pui::ShowTunnelsDialog(dialogs, tab.tunnels, saved);
+    };
+
+    View terminal_body = [&]() -> View {
+        if (active && active->kind == ps::SessionKind::Sftp && active->sftp) {
+            return StandaloneSftpPane(
+                *active,
+                [open_tunnels_for, tab = *active] { open_tunnels_for(tab); });
+        }
+        if (active && active->terminal) {
+            return SessionPane(
+                *active->terminal,
+                *active,
+                settings.terminal_font_size,
+                [tabs, tasks, app_tasks, dialogs, id = active->id] {
+                    ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
+                },
+                [tabs, id = active->id] {
+                    tabs.Update([id](ps::WorkspaceTabs& w) {
+                        if (auto* t = w.Find(id)) t->sftp_open = !t->sftp_open;
+                    });
+                },
+                [open_tunnels_for, tab = *active] { open_tunnels_for(tab); });
+        }
+        return View(Column {
               Text(std::move(fallback_text))
                   .Style({Font::System(14.0F),
                           (active && !active->error.empty()) ? colors.error : colors.on_surface_variant}),
-              (active && !active->connecting &&
-               (active->ssh_config.has_value() || active->serial_config.has_value() ||
-                active->tcp_config.has_value()))
+              (active && !active->connecting && HasReconnectTarget(*active))
                   ? View(Button(app::strings::tab_reconnect)
                              .OnClick([tabs, tasks, app_tasks, dialogs, id = active->id] {
                                  ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
@@ -361,6 +414,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
               .Key("terminal_fallback")
               .With(Grow(1.0F), Padding(24.0F), Spacing(theme.spacing.medium),
                     MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)));
+    }();
 
     View sidebar = sidebar_open.Get()
         ? pui::ConnectSidebar(
@@ -393,7 +447,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
     }
 
     std::optional<EndDrawer> end_drawer;
-    if (active && active->sftp && active->sftp_open) {
+    if (active && active->kind != ps::SessionKind::Sftp && active->sftp && active->sftp_open) {
         end_drawer.emplace(
             EndDrawer(pui::SftpPanel(active->id, active->sftp, active->default_remote_dir))
                 .Open(true)

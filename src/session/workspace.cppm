@@ -13,6 +13,7 @@ export enum class SessionKind {
     Console,
     LocalShell,
     Ssh,
+    Sftp,
     Serial,
     Telnet,
     RawTcp,
@@ -37,12 +38,14 @@ export struct SessionTab {
     std::optional<panicle::transport::WslConfig> wsl_config;
     std::optional<huxerui::terminal::TerminalSession> terminal;
     std::shared_ptr<panicle::ssh::SftpClient> sftp;
+    std::shared_ptr<panicle::ssh::SshTunnelManager> tunnels;
     std::string error;
 };
 
 export struct RemovedSessions {
     std::vector<huxerui::terminal::TerminalSession> terminals;
     std::vector<std::shared_ptr<panicle::ssh::SftpClient>> sftps;
+    std::vector<std::shared_ptr<panicle::ssh::SshTunnelManager>> tunnels;
 };
 
 export struct WorkspaceTabs {
@@ -138,6 +141,7 @@ export struct WorkspaceTabs {
         if (it == tabs.end()) return removed;
         if (it->terminal) removed.terminals.push_back(std::move(*it->terminal));
         if (it->sftp) removed.sftps.push_back(std::move(it->sftp));
+        if (it->tunnels) removed.tunnels.push_back(std::move(it->tunnels));
         const auto next_it = tabs.erase(it);
         if (active == id) {
             if (tabs.empty()) {
@@ -159,6 +163,7 @@ export struct WorkspaceTabs {
             } else {
                 if (tab.terminal) closed.terminals.push_back(std::move(*tab.terminal));
                 if (tab.sftp) closed.sftps.push_back(std::move(tab.sftp));
+                if (tab.tunnels) closed.tunnels.push_back(std::move(tab.tunnels));
             }
         }
         tabs = std::move(kept);
@@ -175,6 +180,7 @@ export struct WorkspaceTabs {
             if (active == tabs[i].id) active_removed = true;
             if (tabs[i].terminal) closed.terminals.push_back(std::move(*tabs[i].terminal));
             if (tabs[i].sftp) closed.sftps.push_back(std::move(tabs[i].sftp));
+            if (tabs[i].tunnels) closed.tunnels.push_back(std::move(tabs[i].tunnels));
         }
         tabs.erase(tabs.begin() + static_cast<std::ptrdiff_t>(*idx + 1), tabs.end());
         if (active_removed) {

@@ -45,9 +45,10 @@ StringResource ValidationErrorFor(ps::SessionProtocol p) noexcept {
         case ps::SessionProtocol::RawTcp:
         case ps::SessionProtocol::TlsTcp: return app::strings::session_tcp_required;
         case ps::SessionProtocol::UnixSocket: return app::strings::session_unix_required;
-        case ps::SessionProtocol::Container: return app::strings::session_container_required;
-        case ps::SessionProtocol::Wsl: return app::strings::session_wsl_required;
-        case ps::SessionProtocol::Ssh: return app::strings::session_form_required;
+    case ps::SessionProtocol::Container: return app::strings::session_container_required;
+    case ps::SessionProtocol::Wsl: return app::strings::session_wsl_required;
+    case ps::SessionProtocol::Sftp:
+    case ps::SessionProtocol::Ssh: return app::strings::session_form_required;
     }
     return app::strings::session_form_required;
 }
@@ -66,6 +67,7 @@ bool ValidateDialogForm(const QuickConnectForm& f) {
             return pt::ValidateContainerConfig(BuildContainerConfigFromForm(f)).ok;
         case ps::SessionProtocol::Wsl:
             return pt::ValidateWslConfig(BuildWslConfigFromForm(f)).ok;
+        case ps::SessionProtocol::Sftp:
         case ps::SessionProtocol::Ssh:
             return !f.host.text.empty() && !f.username.text.empty();
     }
@@ -91,6 +93,14 @@ View SessionDialogContent(
     const State<std::vector<pt::SerialPortInfo>> serial_ports = UseState(std::vector<pt::SerialPortInfo>{});
     const State<std::vector<pt::ContainerInfo>> containers = UseState(std::vector<pt::ContainerInfo>{});
     const State<std::vector<std::string>> wsl_distros = UseState(std::vector<std::string>{});
+    struct DraftTunnelForm {
+        pssh::TunnelKind kind = pssh::TunnelKind::LocalForward;
+        TextEditingValue listen_port{.text = "8080"};
+        TextEditingValue target_host{.text = "127.0.0.1"};
+        TextEditingValue target_port{.text = "80"};
+    };
+    const State<DraftTunnelForm> draft_tunnel = UseState(DraftTunnelForm{});
+    const DraftTunnelForm& tun_draft = draft_tunnel;
 
     const QuickConnectForm& form = form_state;
     const ps::SessionProtocol proto = form.protocol;
@@ -156,7 +166,38 @@ View SessionDialogContent(
         : View(Row {std::move(name_field).With(Grow(1.0F)), std::move(group_field).With(Grow(1.0F))}
                    .With(Spacing(theme.spacing.small)));
 
+    std::vector<View> saved_tunnel_views;
+    for (const auto& rule : form.tunnels) {
+        const std::string desc = (rule.kind == pssh::TunnelKind::DynamicSocks5)
+            ? ("SOCKS5 -D " + rule.listen_host + ":" + std::to_string(rule.listen_port))
+            : ("-L " + rule.listen_host + ":" + std::to_string(rule.listen_port) +
+               " -> " + rule.target_host + ":" + std::to_string(rule.target_port));
+        saved_tunnel_views.push_back(
+            Row {
+                Text(desc).Style({Font::Monospace(11.5F), colors.on_surface}).LineLimit(1).With(Grow(1.0F)),
+                Chip(app::strings::tunnel_auto_start, rule.auto_start)
+                    .OnChanged([form_state, id = rule.id](bool on) {
+                        form_state.Update([&](QuickConnectForm& f) {
+                            for (auto& t : f.tunnels) {
+                                if (t.id == id) t.auto_start = on;
+                            }
+                        });
+                    }),
+                IconButton(app::images::icon_delete, app::strings::action_delete)
+                    .OnClick([form_state, id = rule.id] {
+                        form_state.Update([&](QuickConnectForm& f) {
+                            std::erase_if(f.tunnels, [&](const pssh::SshTunnelRule& t) { return t.id == id; });
+                        });
+                    }),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center))
+             .Key("tun:" + rule.id));
+    }
+
     View ssh_fields = Column {
+        proto == ps::SessionProtocol::Sftp
+            ? View(Text(app::strings::sftp_only_hint)
+                       .Style({Font::System(12.0F), colors.primary}))
+            : View{},
         TextField(form.host)
             .Placeholder(app::strings::field_host)
             .Variant(TextFieldVariant::Outlined)
@@ -248,6 +289,66 @@ View SessionDialogContent(
                 const std::string chosen = jump_options[idx].id;
                 form_state.Update([chosen](QuickConnectForm& f) { f.jump_host_id = chosen; });
             }),
+        Divider(),
+        Text(app::strings::tunnels_title, TextRole::Label),
+        saved_tunnel_views.empty()
+            ? View{}
+            : Column(std::move(saved_tunnel_views)).With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+        Flow {
+            Chip(app::strings::tunnel_kind_local, tun_draft.kind == pssh::TunnelKind::LocalForward)
+                .OnChanged([draft_tunnel](bool on) {
+                    if (on) draft_tunnel.Update([](DraftTunnelForm& d) { d.kind = pssh::TunnelKind::LocalForward; });
+                }),
+            Chip(app::strings::tunnel_kind_socks5, tun_draft.kind == pssh::TunnelKind::DynamicSocks5)
+                .OnChanged([draft_tunnel](bool on) {
+                    if (on) draft_tunnel.Update([](DraftTunnelForm& d) { d.kind = pssh::TunnelKind::DynamicSocks5; });
+                }),
+        }.With(Spacing(4.0F)),
+        Row {
+            TextField(tun_draft.listen_port)
+                .Placeholder(app::strings::tunnel_listen_port)
+                .Variant(TextFieldVariant::Outlined)
+                .OnChanged([draft_tunnel](const TextEditingValue& v) {
+                    draft_tunnel.Update([v](DraftTunnelForm& d) { d.listen_port = v; });
+                })
+                .With(Frame{.width = 92.0F}),
+            tun_draft.kind == pssh::TunnelKind::LocalForward
+                ? View(TextField(tun_draft.target_host)
+                           .Placeholder(app::strings::tunnel_target_host)
+                           .Variant(TextFieldVariant::Outlined)
+                           .OnChanged([draft_tunnel](const TextEditingValue& v) {
+                               draft_tunnel.Update([v](DraftTunnelForm& d) { d.target_host = v; });
+                           }))
+                      .With(Grow(1.0F))
+                : View(Spacer().With(Grow(1.0F))),
+            tun_draft.kind == pssh::TunnelKind::LocalForward
+                ? View(TextField(tun_draft.target_port)
+                           .Placeholder(app::strings::tunnel_target_port)
+                           .Variant(TextFieldVariant::Outlined)
+                           .OnChanged([draft_tunnel](const TextEditingValue& v) {
+                               draft_tunnel.Update([v](DraftTunnelForm& d) { d.target_port = v; });
+                           }))
+                      .With(Frame{.width = 78.0F})
+                : View{},
+            IconButton(app::images::icon_add, app::strings::tunnel_add)
+                .With(Tooltip(app::strings::tunnel_add))
+                .OnClick([form_state, draft_tunnel] {
+                    const DraftTunnelForm d = draft_tunnel.Get();
+                    pssh::SshTunnelRule rule{
+                        .id = pssh::MakeTunnelRuleId(),
+                        .kind = d.kind,
+                        .listen_host = "127.0.0.1",
+                        .listen_port = ParsePortOrDefault(d.listen_port.text, 0),
+                        .target_host = d.target_host.text,
+                        .target_port = ParsePortOrDefault(d.target_port.text, 0),
+                        .auto_start = true,
+                    };
+                    if (!pssh::ValidateTunnelRule(rule).ok) return;
+                    form_state.Update([rule = std::move(rule)](QuickConnectForm& f) mutable {
+                        f.tunnels.push_back(std::move(rule));
+                    });
+                }),
+        }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Stretch));
 
     std::vector<View> port_chips;
@@ -500,6 +601,7 @@ View SessionDialogContent(
             case ps::SessionProtocol::UnixSocket: return std::move(unix_fields).Key("unix_fields");
             case ps::SessionProtocol::Container: return std::move(container_fields).Key("container_fields");
             case ps::SessionProtocol::Wsl: return std::move(wsl_fields).Key("wsl_fields");
+            case ps::SessionProtocol::Sftp:
             case ps::SessionProtocol::Ssh: return std::move(ssh_fields).Key("ssh_fields");
         }
         return std::move(ssh_fields).Key("ssh_fields");
@@ -528,6 +630,8 @@ View SessionDialogContent(
         Flow {
             Chip(app::images::icon_connect, app::strings::proto_ssh, proto == ps::SessionProtocol::Ssh)
                 .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::Ssh, {}); }),
+            Chip(app::images::icon_sftp, app::strings::proto_sftp, proto == ps::SessionProtocol::Sftp)
+                .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::Sftp, {}); }),
             Chip(app::images::icon_serial, app::strings::proto_serial, proto == ps::SessionProtocol::Serial)
                 .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::Serial, {}); }),
             Chip(app::images::icon_network, app::strings::proto_telnet, proto == ps::SessionProtocol::Telnet)

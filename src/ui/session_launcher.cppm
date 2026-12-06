@@ -123,6 +123,12 @@ export void CloseRemovedSessionsAsync(const TaskScope& app_tasks, ps::RemovedSes
             (void)co_await client->CloseAsync();
         });
     }
+    for (auto& tun : removed.tunnels) {
+        if (!tun) continue;
+        app_tasks.Launch([mgr = std::move(tun)]() -> Task<void> {
+            (void)co_await mgr->CloseAsync();
+        });
+    }
 }
 
 void LaunchSshConnect(
@@ -132,7 +138,8 @@ void LaunchSshConnect(
     DialogHandle dialogs,
     ps::TabId id,
     pssh::HostConfig config) {
-    tasks.Launch([tabs, app_tasks, dialogs, id, config = std::move(config)]() mutable -> Task<void> {
+    const std::vector<pssh::SshTunnelRule> auto_tunnels = config.tunnels;
+    tasks.Launch([tabs, app_tasks, dialogs, id, config = std::move(config), auto_tunnels]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
         auto conn_res = co_await pssh::ConnectSshAsync({
             .config = std::move(config),
@@ -151,30 +158,54 @@ void LaunchSshConnect(
             co_return;
         }
         auto conn = std::move(conn_res).Value();
-        auto session_res = co_await ht::OpenTransportAsync(
-            std::move(conn.backend),
-            ht::TerminalSessionOptions{.initial_size = initial_size});
-        ps::WorkspaceTabs updated = tabs;
-        if (auto* tab = updated.Find(id)) {
-            tab->connecting = false;
+        std::optional<ht::TerminalSession> term_session;
+        std::string term_err;
+        if (conn.backend) {
+            auto session_res = co_await ht::OpenTransportAsync(
+                std::move(conn.backend),
+                ht::TerminalSessionOptions{.initial_size = initial_size});
             if (session_res.Succeeded()) {
-                tab->terminal = std::move(session_res).Value();
-                tab->sftp = std::move(conn.sftp);
+                term_session.emplace(std::move(session_res).Value());
             } else {
-                tab->error = std::move(session_res).Error().message;
-                if (conn.sftp) {
-                    app_tasks.Launch([s = std::move(conn.sftp)]() -> Task<void> {
-                        (void)co_await s->CloseAsync();
-                    });
+                term_err = std::move(session_res).Error().message;
+            }
+        }
+        std::shared_ptr<pssh::SshTunnelManager> started_tunnels;
+        {
+            ps::WorkspaceTabs updated = tabs;
+            if (auto* tab = updated.Find(id)) {
+                tab->connecting = false;
+                if (term_err.empty()) {
+                    if (term_session.has_value()) tab->terminal = std::move(*term_session);
+                    tab->sftp = std::move(conn.sftp);
+                    tab->tunnels = std::move(conn.tunnels);
+                    started_tunnels = tab->tunnels;
+                } else {
+                    tab->error = std::move(term_err);
+                    if (conn.sftp) {
+                        app_tasks.Launch([s = std::move(conn.sftp)]() -> Task<void> {
+                            (void)co_await s->CloseAsync();
+                        });
+                    }
+                    if (conn.tunnels) {
+                        app_tasks.Launch([t = std::move(conn.tunnels)]() -> Task<void> {
+                            (void)co_await t->CloseAsync();
+                        });
+                    }
                 }
+                tabs = std::move(updated);
+                if (!term_err.empty()) co_return;
+            } else {
+                if (term_session.has_value()) (void)co_await term_session->CloseAsync();
+                if (conn.sftp) (void)co_await conn.sftp->CloseAsync();
+                if (conn.tunnels) (void)co_await conn.tunnels->CloseAsync();
+                co_return;
             }
-            tabs = std::move(updated);
-        } else {
-            if (session_res.Succeeded()) {
-                (void)co_await session_res.Value().CloseAsync();
-            }
-            if (conn.sftp) {
-                (void)co_await conn.sftp->CloseAsync();
+        }
+        if (started_tunnels) {
+            for (const auto& rule : auto_tunnels) {
+                if (!rule.auto_start) continue;
+                (void)co_await started_tunnels->StartTunnelAsync(rule);
             }
         }
     });
@@ -260,6 +291,7 @@ ps::SessionKind SessionKindForProtocol(ps::SessionProtocol proto) noexcept {
         case ps::SessionProtocol::UnixSocket: return ps::SessionKind::UnixSocket;
         case ps::SessionProtocol::Container: return ps::SessionKind::Container;
         case ps::SessionProtocol::Wsl: return ps::SessionKind::Wsl;
+        case ps::SessionProtocol::Sftp: return ps::SessionKind::Sftp;
         case ps::SessionProtocol::Ssh: return ps::SessionKind::Ssh;
     }
     return ps::SessionKind::Ssh;
@@ -343,6 +375,8 @@ export void OpenSshRequestTab(
         return;
     }
 
+    const bool is_sftp_only = req.protocol == ps::SessionProtocol::Sftp;
+    req.config.open_terminal_channel = !is_sftp_only;
     req.config.connect_timeout_ms = settings.connect_timeout_ms;
     for (auto& hop : req.config.jump_hosts) {
         hop.connect_timeout_ms = settings.connect_timeout_ms;
@@ -351,14 +385,15 @@ export void OpenSshRequestTab(
         req.default_remote_dir = settings.default_sftp_dir;
     }
 
+    const ps::SessionKind tab_kind = is_sftp_only ? ps::SessionKind::Sftp : ps::SessionKind::Ssh;
     const std::string label = req.config.username.empty() || req.config.host.empty()
-        ? std::string("SSH")
+        ? (is_sftp_only ? std::string("SFTP") : std::string("SSH"))
         : (req.config.username + "@" + req.config.host);
 
     if (!req.jump_error.empty()) {
         ps::WorkspaceTabs next = tabs;
         const ps::TabId id = next.AppendTab(
-            ps::SessionKind::Ssh, label, false, std::move(req.config), std::move(req.default_remote_dir));
+            tab_kind, label, false, std::move(req.config), std::move(req.default_remote_dir));
         if (auto* tab = next.Find(id)) {
             tab->error = std::move(req.jump_error);
         }
@@ -368,7 +403,7 @@ export void OpenSshRequestTab(
 
     ps::WorkspaceTabs next = tabs;
     const ps::TabId id = next.AppendTab(
-        ps::SessionKind::Ssh, label, true, req.config, std::move(req.default_remote_dir));
+        tab_kind, label, true, req.config, std::move(req.default_remote_dir));
     tabs = std::move(next);
     LaunchSshConnect(tabs, tasks, app_tasks, dialogs, id, std::move(req.config));
 }
@@ -407,9 +442,9 @@ export void DuplicateTab(
         wsl_cfg = source->wsl_config;
         remote_dir = source->default_remote_dir;
     }
-    if (kind == ps::SessionKind::Ssh && cfg.has_value()) {
+    if ((kind == ps::SessionKind::Ssh || kind == ps::SessionKind::Sftp) && cfg.has_value()) {
         OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings, ConnectRequest{
-            .protocol = ps::SessionProtocol::Ssh,
+            .protocol = (kind == ps::SessionKind::Sftp) ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
             .config = std::move(*cfg),
             .default_remote_dir = std::move(remote_dir),
         });
@@ -478,6 +513,9 @@ export void ReconnectTab(
             }
             if (tab->sftp) {
                 old.sftps.push_back(std::move(tab->sftp));
+            }
+            if (tab->tunnels) {
+                old.tunnels.push_back(std::move(tab->tunnels));
             }
             tab->error.clear();
             tab->connecting = true;

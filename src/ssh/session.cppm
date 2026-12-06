@@ -26,6 +26,36 @@ export struct JumpHopConfig {
     int connect_timeout_ms = 10'000;
 };
 
+export enum class TunnelKind {
+    LocalForward,
+    DynamicSocks5,
+};
+
+export struct SshTunnelRule {
+    std::string id;
+    TunnelKind kind = TunnelKind::LocalForward;
+    std::string listen_host = "127.0.0.1";
+    std::uint16_t listen_port = 0;
+    std::string target_host;
+    std::uint16_t target_port = 0;
+    bool auto_start = false;
+
+    bool operator==(const SshTunnelRule&) const = default;
+};
+
+export struct ActiveTunnelInfo {
+    std::string id;
+    TunnelKind kind = TunnelKind::LocalForward;
+    std::string listen_host;
+    std::uint16_t bound_port = 0;
+    std::string target_host;
+    std::uint16_t target_port = 0;
+    std::size_t active_connections = 0;
+    std::string last_error;
+
+    bool operator==(const ActiveTunnelInfo&) const = default;
+};
+
 export struct HostConfig {
     std::string host;
     std::uint16_t port = 22;
@@ -37,7 +67,9 @@ export struct HostConfig {
     std::filesystem::path known_hosts_path;
     bool strict_host_key = true;
     int connect_timeout_ms = 10'000;
+    bool open_terminal_channel = true;
     std::vector<JumpHopConfig> jump_hosts;
+    std::vector<SshTunnelRule> tunnels;
 };
 
 export struct ValidationResult {
@@ -118,6 +150,39 @@ public:
     CloseAsync() = 0;
 };
 
+export class SshTunnelManager {
+public:
+    virtual ~SshTunnelManager() = default;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<ActiveTunnelInfo>>
+    StartTunnelAsync(SshTunnelRule rule) = 0;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<void>>
+    StopTunnelAsync(std::string id) = 0;
+
+    virtual std::vector<ActiveTunnelInfo> ListActiveTunnels() const = 0;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<void>>
+    CloseAsync() = 0;
+};
+
+export struct Socks5GreetingResult {
+    bool complete = false;
+    bool accepted = false;
+    std::size_t consumed = 0;
+    std::string error;
+};
+
+export struct Socks5RequestResult {
+    bool complete = false;
+    bool ok = false;
+    std::uint8_t reply_code = 0;
+    std::string dest_host;
+    std::uint16_t dest_port = 0;
+    std::size_t consumed = 0;
+    std::string error;
+};
+
 export struct ConnectOptions {
     HostConfig config;
     huxerui::terminal::TerminalSize initial_size;
@@ -127,9 +192,19 @@ export struct ConnectOptions {
 export struct ConnectResult {
     std::unique_ptr<huxerui::terminal::TerminalBackend> backend;
     std::shared_ptr<SftpClient> sftp;
+    std::shared_ptr<SshTunnelManager> tunnels;
 };
 
 export ValidationResult ValidateHostConfig(const HostConfig& config);
+export ValidationResult ValidateTunnelRule(
+    const SshTunnelRule& rule,
+    bool allow_ephemeral_listen_port = false);
+export std::string MakeTunnelRuleId();
+
+export Socks5GreetingResult ParseSocks5Greeting(std::span<const std::byte> data);
+export Socks5RequestResult ParseSocks5ConnectRequest(std::span<const std::byte> data);
+export std::array<std::byte, 2> EncodeSocks5MethodSelection(bool no_auth_ok);
+export std::array<std::byte, 10> EncodeSocks5Reply(std::uint8_t reply_code);
 
 export bool IsSafeSingleSegmentName(std::string_view name);
 

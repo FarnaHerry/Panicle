@@ -15,6 +15,7 @@ namespace {
 std::string_view ProtocolToString(SessionProtocol protocol) noexcept {
     switch (protocol) {
         case SessionProtocol::Ssh: return "ssh";
+        case SessionProtocol::Sftp: return "sftp";
         case SessionProtocol::Serial: return "serial";
         case SessionProtocol::Telnet: return "telnet";
         case SessionProtocol::RawTcp: return "tcp";
@@ -27,6 +28,7 @@ std::string_view ProtocolToString(SessionProtocol protocol) noexcept {
 }
 
 SessionProtocol ParseProtocol(std::string_view text) noexcept {
+    if (text == "sftp") return SessionProtocol::Sftp;
     if (text == "serial") return SessionProtocol::Serial;
     if (text == "telnet") return SessionProtocol::Telnet;
     if (text == "tcp") return SessionProtocol::RawTcp;
@@ -131,6 +133,10 @@ std::filesystem::path DefaultHostsFilePath() {
 
 std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username) {
     return std::string(username) + "@" + std::string(host) + ":" + std::to_string(port);
+}
+
+std::string MakeSftpHostId(std::string_view host, std::uint16_t port, std::string_view username) {
+    return "sftp:" + std::string(username) + "@" + std::string(host) + ":" + std::to_string(port);
 }
 
 std::string MakeSerialHostId(std::string_view port_name) {
@@ -329,8 +335,46 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
         if (entry.contains("jump_host_id") && entry["jump_host_id"].is_string()) {
             item.jump_host_id = entry["jump_host_id"].get<std::string>();
         }
+        if (entry.contains("tunnels") && entry["tunnels"].is_array()) {
+            for (const auto& tentry : entry["tunnels"]) {
+                if (!tentry.is_object()) continue;
+                panicle::ssh::SshTunnelRule r;
+                if (tentry.contains("id") && tentry["id"].is_string()) {
+                    r.id = tentry["id"].get<std::string>();
+                }
+                if (tentry.contains("kind") && tentry["kind"].is_string() &&
+                    tentry["kind"].get<std::string>() == "socks5") {
+                    r.kind = panicle::ssh::TunnelKind::DynamicSocks5;
+                }
+                if (tentry.contains("listen_host") && tentry["listen_host"].is_string()) {
+                    r.listen_host = tentry["listen_host"].get<std::string>();
+                }
+                if (tentry.contains("listen_port") && tentry["listen_port"].is_number_integer()) {
+                    const int lp = tentry["listen_port"].get<int>();
+                    if (lp > 0 && lp <= 65535) r.listen_port = static_cast<std::uint16_t>(lp);
+                }
+                if (tentry.contains("target_host") && tentry["target_host"].is_string()) {
+                    r.target_host = tentry["target_host"].get<std::string>();
+                }
+                if (tentry.contains("target_port") && tentry["target_port"].is_number_integer()) {
+                    const int tp = tentry["target_port"].get<int>();
+                    if (tp > 0 && tp <= 65535) r.target_port = static_cast<std::uint16_t>(tp);
+                }
+                if (tentry.contains("auto_start") && tentry["auto_start"].is_boolean()) {
+                    r.auto_start = tentry["auto_start"].get<bool>();
+                }
+                if (r.id.empty()) r.id = panicle::ssh::MakeTunnelRuleId();
+                if (panicle::ssh::ValidateTunnelRule(r).ok) {
+                    item.tunnels.push_back(std::move(r));
+                }
+            }
+        }
         if (item.host.empty() || item.username.empty()) continue;
-        if (item.id.empty()) item.id = MakeHostId(item.host, item.port, item.username);
+        if (item.id.empty()) {
+            item.id = (item.protocol == SessionProtocol::Sftp)
+                ? MakeSftpHostId(item.host, item.port, item.username)
+                : MakeHostId(item.host, item.port, item.username);
+        }
         if (item.name.empty()) item.name = item.username + "@" + item.host;
         out.push_back(std::move(item));
     }
@@ -415,7 +459,11 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
             arr.push_back(std::move(obj));
             continue;
         }
-        obj["id"] = h.id.empty() ? MakeHostId(h.host, h.port, h.username) : h.id;
+        obj["id"] = h.id.empty()
+            ? ((h.protocol == SessionProtocol::Sftp)
+                   ? MakeSftpHostId(h.host, h.port, h.username)
+                   : MakeHostId(h.host, h.port, h.username))
+            : h.id;
         obj["name"] = h.name.empty() ? (h.username + "@" + h.host) : h.name;
         if (!h.group.empty()) obj["group"] = h.group;
         obj["host"] = h.host;
@@ -430,6 +478,21 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
         }
         if (!h.jump_host_id.empty()) {
             obj["jump_host_id"] = h.jump_host_id;
+        }
+        if (!h.tunnels.empty()) {
+            nlohmann::json tarr = nlohmann::json::array();
+            for (const auto& r : h.tunnels) {
+                nlohmann::json robj = nlohmann::json::object();
+                robj["id"] = r.id;
+                robj["kind"] = r.kind == panicle::ssh::TunnelKind::DynamicSocks5 ? "socks5" : "local";
+                robj["listen_host"] = r.listen_host;
+                robj["listen_port"] = r.listen_port;
+                if (!r.target_host.empty()) robj["target_host"] = r.target_host;
+                if (r.target_port != 0) robj["target_port"] = r.target_port;
+                if (r.auto_start) robj["auto_start"] = true;
+                tarr.push_back(std::move(robj));
+            }
+            obj["tunnels"] = std::move(tarr);
         }
         arr.push_back(std::move(obj));
     }

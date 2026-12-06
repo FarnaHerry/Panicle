@@ -17,6 +17,14 @@ export struct JumpTunnel {
     virtual void CloseSync() = 0;
 };
 
+export struct ActiveTunnelChannel {
+    virtual ~ActiveTunnelChannel() = default;
+    virtual void Pump() = 0;
+    virtual void CloseSync() = 0;
+    virtual bool WantsSessionRead() const noexcept = 0;
+    virtual bool IsClosed() const noexcept = 0;
+};
+
 export using WorkGuard = decltype(asio::make_work_guard(std::declval<asio::io_context&>()));
 
 export struct PendingRead {
@@ -58,6 +66,10 @@ export struct SshConnectionState : public std::enable_shared_from_this<SshConnec
     std::optional<huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<void>>> pending_terminal_close;
     std::optional<huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<void>>> pending_sftp_close;
     std::deque<std::function<bool()>> sftp_tasks;
+    std::deque<std::function<bool()>> tunnel_open_tasks;
+    std::vector<std::shared_ptr<ActiveTunnelChannel>> forward_channels;
+    std::size_t active_tunnel_listeners = 0;
+    std::function<void()> on_tunnels_shutdown;
     std::vector<std::shared_ptr<JumpTunnel>> jump_tunnels;
 
     SshConnectionState();
@@ -82,6 +94,7 @@ export std::string LastSessionError(OpaqueSession* session);
 export asio::awaitable<asio::error_code> WaitSessionIo(asio::ip::tcp::socket& sock, OpaqueSession* session);
 export std::unique_ptr<huxerui::terminal::TerminalBackend> MakeLibssh2TerminalBackend(std::shared_ptr<SshConnectionState> state);
 export std::shared_ptr<SftpClient> MakeLibssh2SftpClient(std::shared_ptr<SshConnectionState> state);
+export std::shared_ptr<SshTunnelManager> MakeLibssh2TunnelManager(std::shared_ptr<SshConnectionState> state);
 export asio::awaitable<std::string> OpenJumpTunnelChannel(
     std::shared_ptr<SshConnectionState> state,
     std::string next_host,

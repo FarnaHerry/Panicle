@@ -1,0 +1,567 @@
+module;
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+#include <libssh2.h>
+
+module panicle.ssh.state;
+
+import std;
+import asio;
+import huxerui;
+import huxerui.terminal;
+import panicle.ssh;
+
+namespace panicle::ssh::detail {
+
+namespace ht = huxerui::terminal;
+
+namespace {
+
+inline LIBSSH2_SESSION* Raw(OpaqueSession* s) noexcept {
+    return reinterpret_cast<LIBSSH2_SESSION*>(s);
+}
+
+class ForwardBridge final
+    : public ActiveTunnelChannel,
+      public std::enable_shared_from_this<ForwardBridge> {
+public:
+    ForwardBridge(
+        std::weak_ptr<SshConnectionState> state,
+        LIBSSH2_CHANNEL* channel,
+        asio::ip::tcp::socket local_sock,
+        std::string initial_to_local,
+        std::string initial_to_remote,
+        std::function<void()> on_closed)
+        : state_(std::move(state)),
+          channel_(channel),
+          local_sock_(std::move(local_sock)),
+          to_local_(std::move(initial_to_local)),
+          to_remote_(std::move(initial_to_remote)),
+          on_closed_(std::move(on_closed)) {}
+
+    bool WantsSessionRead() const noexcept override {
+        return !closed_ && !chan_eof_ && to_local_.empty();
+    }
+
+    bool IsClosed() const noexcept override {
+        return closed_;
+    }
+
+    void Pump() override {
+        if (closed_ || channel_ == nullptr) return;
+        const auto state = state_.lock();
+        if (!state || state->session_closed || state->session == nullptr) {
+            CloseSync();
+            return;
+        }
+
+        bool progress = true;
+        while (progress && !closed_) {
+            progress = false;
+
+            if (!to_remote_.empty()) {
+                const auto rc = libssh2_channel_write(
+                    channel_, to_remote_.data() + to_remote_off_, to_remote_.size() - to_remote_off_);
+                if (rc > 0) {
+                    to_remote_off_ += static_cast<std::size_t>(rc);
+                    if (to_remote_off_ >= to_remote_.size()) {
+                        to_remote_.clear();
+                        to_remote_off_ = 0;
+                    }
+                    progress = true;
+                } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+                    CloseSync();
+                    return;
+                }
+            } else if (local_eof_ && !remote_eof_sent_) {
+                const int rc = libssh2_channel_send_eof(channel_);
+                if (rc == 0) {
+                    remote_eof_sent_ = true;
+                } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+                    CloseSync();
+                    return;
+                }
+            } else if (!local_eof_ && local_sock_.is_open()) {
+                std::array<char, 16384> tmp{};
+                asio::error_code ec;
+                const std::size_t n = local_sock_.read_some(asio::buffer(tmp), ec);
+                if (n > 0) {
+                    to_remote_.assign(tmp.data(), n);
+                    to_remote_off_ = 0;
+                    progress = true;
+                } else if (ec == asio::error::eof) {
+                    local_eof_ = true;
+                    progress = true;
+                } else if (ec && ec != asio::error::would_block && ec != asio::error::try_again) {
+                    CloseSync();
+                    return;
+                }
+            }
+
+            if (!to_local_.empty()) {
+                asio::error_code ec;
+                const std::size_t n = local_sock_.write_some(
+                    asio::buffer(to_local_.data() + to_local_off_, to_local_.size() - to_local_off_), ec);
+                if (n > 0) {
+                    to_local_off_ += n;
+                    if (to_local_off_ >= to_local_.size()) {
+                        to_local_.clear();
+                        to_local_off_ = 0;
+                    }
+                    progress = true;
+                } else if (ec && ec != asio::error::would_block && ec != asio::error::try_again) {
+                    CloseSync();
+                    return;
+                }
+            } else if (chan_eof_ && !local_eof_sent_) {
+                asio::error_code ec;
+                local_sock_.shutdown(asio::ip::tcp::socket::shutdown_send, ec);
+                local_eof_sent_ = true;
+            } else if (!chan_eof_) {
+                std::array<char, 16384> tmp{};
+                const auto rc = libssh2_channel_read(channel_, tmp.data(), tmp.size());
+                if (rc > 0) {
+                    to_local_.assign(tmp.data(), static_cast<std::size_t>(rc));
+                    to_local_off_ = 0;
+                    progress = true;
+                } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+                    if (libssh2_channel_eof(channel_) != 0 || rc == 0) {
+                        chan_eof_ = true;
+                        progress = true;
+                    } else {
+                        CloseSync();
+                        return;
+                    }
+                }
+            }
+        }
+
+        if (local_eof_ && chan_eof_ && to_remote_.empty() && to_local_.empty()) {
+            CloseSync();
+            return;
+        }
+        ArmLocalWaits();
+    }
+
+    void CloseSync() override {
+        if (closed_) return;
+        closed_ = true;
+        if (channel_ != nullptr) {
+            (void)libssh2_channel_send_eof(channel_);
+            (void)libssh2_channel_close(channel_);
+            libssh2_channel_free(channel_);
+            channel_ = nullptr;
+        }
+        asio::error_code ec;
+        if (local_sock_.is_open()) {
+            local_sock_.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+            local_sock_.close(ec);
+        }
+        if (on_closed_) {
+            auto cb = std::move(on_closed_);
+            cb();
+        }
+    }
+
+private:
+    void ArmLocalWaits() {
+        if (closed_ || !local_sock_.is_open()) return;
+        auto self = shared_from_this();
+        if (!wait_local_read_ && to_remote_.empty() && !local_eof_) {
+            wait_local_read_ = true;
+            local_sock_.async_wait(asio::ip::tcp::socket::wait_read, [self](asio::error_code ec) {
+                self->wait_local_read_ = false;
+                if (self->closed_ || ec == asio::error::operation_aborted) return;
+                if (const auto state = self->state_.lock(); state && !state->session_closed) {
+                    self->Pump();
+                    state->ArmSocketWaits();
+                }
+            });
+        }
+        if (!wait_local_write_ && !to_local_.empty()) {
+            wait_local_write_ = true;
+            local_sock_.async_wait(asio::ip::tcp::socket::wait_write, [self](asio::error_code ec) {
+                self->wait_local_write_ = false;
+                if (self->closed_ || ec == asio::error::operation_aborted) return;
+                if (const auto state = self->state_.lock(); state && !state->session_closed) {
+                    self->Pump();
+                    state->ArmSocketWaits();
+                }
+            });
+        }
+    }
+
+    std::weak_ptr<SshConnectionState> state_;
+    LIBSSH2_CHANNEL* channel_ = nullptr;
+    asio::ip::tcp::socket local_sock_;
+    std::string to_local_;
+    std::size_t to_local_off_ = 0;
+    std::string to_remote_;
+    std::size_t to_remote_off_ = 0;
+    std::function<void()> on_closed_;
+
+    bool local_eof_ = false;
+    bool chan_eof_ = false;
+    bool remote_eof_sent_ = false;
+    bool local_eof_sent_ = false;
+    bool closed_ = false;
+    bool wait_local_read_ = false;
+    bool wait_local_write_ = false;
+};
+
+struct TunnelRegistry;
+
+struct TunnelListenerEntry : public std::enable_shared_from_this<TunnelListenerEntry> {
+    SshTunnelRule rule;
+    asio::ip::tcp::acceptor acceptor;
+    std::uint16_t bound_port = 0;
+    std::size_t active_connections = 0;
+    std::string last_error;
+    bool closed = false;
+    std::vector<std::weak_ptr<ForwardBridge>> channels;
+    std::weak_ptr<SshConnectionState> state_weak;
+    std::weak_ptr<TunnelRegistry> registry_weak;
+
+    TunnelListenerEntry(SshTunnelRule r, asio::ip::tcp::acceptor acc, std::uint16_t port)
+        : rule(std::move(r)), acceptor(std::move(acc)), bound_port(port) {}
+
+    ActiveTunnelInfo Snapshot() const {
+        return {
+            .id = rule.id,
+            .kind = rule.kind,
+            .listen_host = rule.listen_host,
+            .bound_port = bound_port,
+            .target_host = rule.target_host,
+            .target_port = rule.target_port,
+            .active_connections = active_connections,
+            .last_error = last_error,
+        };
+    }
+
+    void CloseAll() {
+        if (closed) return;
+        closed = true;
+        asio::error_code ec;
+        if (acceptor.is_open()) acceptor.close(ec);
+        for (const auto& wk : channels) {
+            if (const auto ch = wk.lock()) ch->CloseSync();
+        }
+        channels.clear();
+        active_connections = 0;
+    }
+};
+
+struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
+    explicit TunnelRegistry(std::shared_ptr<SshConnectionState> state)
+        : state(std::move(state)) {}
+
+    std::shared_ptr<SshConnectionState> state;
+    mutable std::mutex snapshot_mutex;
+    std::vector<ActiveTunnelInfo> snapshot;
+    std::vector<std::shared_ptr<TunnelListenerEntry>> listeners;
+    bool closed = false;
+
+    void RefreshSnapshotOnWorker() {
+        std::vector<ActiveTunnelInfo> next;
+        next.reserve(listeners.size());
+        for (const auto& entry : listeners) {
+            if (entry && !entry->closed) next.push_back(entry->Snapshot());
+        }
+        if (state) state->active_tunnel_listeners = next.size();
+        std::lock_guard lock(snapshot_mutex);
+        snapshot = std::move(next);
+    }
+
+    void EnqueueForwardOpen(
+        const std::shared_ptr<TunnelListenerEntry>& entry,
+        std::shared_ptr<asio::ip::tcp::socket> sock_ptr,
+        std::string target_host,
+        std::uint16_t target_port,
+        std::string initial_to_local,
+        std::string initial_to_remote,
+        bool send_socks_error_on_fail) {
+        if (!state || state->session_closed || entry->closed) return;
+        auto reg = shared_from_this();
+        std::weak_ptr<TunnelListenerEntry> entry_weak = entry;
+
+        state->tunnel_open_tasks.push_back(
+            [state = state, reg, entry_weak, sock_ptr,
+             target_host = std::move(target_host), target_port,
+             initial_to_local = std::move(initial_to_local),
+             initial_to_remote = std::move(initial_to_remote),
+             send_socks_error_on_fail]() mutable -> bool {
+                const auto entry = entry_weak.lock();
+                if (!entry || entry->closed || state->session_closed || state->session == nullptr) {
+                    return true;
+                }
+                LIBSSH2_SESSION* raw_session = Raw(state->session);
+                LIBSSH2_CHANNEL* ch = libssh2_channel_direct_tcpip_ex(
+                    raw_session, target_host.c_str(), static_cast<int>(target_port), "127.0.0.1", 0);
+                if (ch == nullptr) {
+                    if (libssh2_session_last_errno(raw_session) == LIBSSH2_ERROR_EAGAIN) {
+                        return false;
+                    }
+                    entry->last_error = "Forward open failed (" + target_host + ":" +
+                                        std::to_string(target_port) + "): " + LastSessionError(state->session);
+                    if (send_socks_error_on_fail && sock_ptr->is_open()) {
+                        const auto err_pkt = EncodeSocks5Reply(0x05);
+                        asio::error_code ignored;
+                        (void)asio::write(*sock_ptr, asio::buffer(err_pkt), ignored);
+                    }
+                    reg->RefreshSnapshotOnWorker();
+                    return true;
+                }
+
+                asio::error_code ec;
+                sock_ptr->non_blocking(true, ec);
+                ++entry->active_connections;
+                auto on_closed = [reg, entry_weak] {
+                    if (const auto e = entry_weak.lock(); e && e->active_connections > 0) {
+                        --e->active_connections;
+                    }
+                    reg->RefreshSnapshotOnWorker();
+                };
+                auto bridge = std::make_shared<ForwardBridge>(
+                    state, ch, std::move(*sock_ptr),
+                    std::move(initial_to_local), std::move(initial_to_remote), std::move(on_closed));
+                std::erase_if(entry->channels, [](const std::weak_ptr<ForwardBridge>& w) { return w.expired(); });
+                entry->channels.push_back(bridge);
+                state->forward_channels.push_back(bridge);
+                reg->RefreshSnapshotOnWorker();
+                bridge->Pump();
+                return true;
+            });
+        state->Pump();
+    }
+
+    asio::awaitable<void> HandleSocks5Client(
+        std::shared_ptr<TunnelListenerEntry> entry,
+        std::shared_ptr<asio::ip::tcp::socket> sock_ptr) {
+        std::vector<std::byte> rx;
+        std::array<std::byte, 1024> chunk{};
+        asio::error_code ec;
+
+        Socks5GreetingResult greeting;
+        while (true) {
+            greeting = ParseSocks5Greeting(rx);
+            if (greeting.complete) break;
+            const std::size_t n = co_await sock_ptr->async_read_some(
+                asio::buffer(chunk), asio::redirect_error(asio::use_awaitable, ec));
+            if (ec || n == 0 || rx.size() > 512) co_return;
+            rx.insert(rx.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
+        }
+
+        const auto sel = EncodeSocks5MethodSelection(greeting.accepted);
+        co_await asio::async_write(*sock_ptr, asio::buffer(sel), asio::redirect_error(asio::use_awaitable, ec));
+        if (ec || !greeting.accepted) co_return;
+        rx.erase(rx.begin(), rx.begin() + static_cast<std::ptrdiff_t>(greeting.consumed));
+
+        Socks5RequestResult req;
+        while (true) {
+            req = ParseSocks5ConnectRequest(rx);
+            if (req.complete) break;
+            const std::size_t n = co_await sock_ptr->async_read_some(
+                asio::buffer(chunk), asio::redirect_error(asio::use_awaitable, ec));
+            if (ec || n == 0 || rx.size() > 1024) co_return;
+            rx.insert(rx.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
+        }
+
+        if (!req.ok) {
+            const auto err_pkt = EncodeSocks5Reply(req.reply_code);
+            co_await asio::async_write(*sock_ptr, asio::buffer(err_pkt), asio::redirect_error(asio::use_awaitable, ec));
+            co_return;
+        }
+        rx.erase(rx.begin(), rx.begin() + static_cast<std::ptrdiff_t>(req.consumed));
+
+        const auto ok_pkt = EncodeSocks5Reply(0x00);
+        std::string init_local(reinterpret_cast<const char*>(ok_pkt.data()), ok_pkt.size());
+        std::string init_remote(reinterpret_cast<const char*>(rx.data()), rx.size());
+        EnqueueForwardOpen(
+            entry, sock_ptr, std::move(req.dest_host), req.dest_port,
+            std::move(init_local), std::move(init_remote), true);
+    }
+
+    void StartAcceptLoop(const std::shared_ptr<TunnelListenerEntry>& entry) {
+        if (!entry || entry->closed || closed || !state || state->session_closed) return;
+        auto reg = shared_from_this();
+        auto client = std::make_shared<asio::ip::tcp::socket>(state->io);
+        entry->acceptor.async_accept(*client, [reg, entry, client](asio::error_code ec) {
+            if (ec) {
+                if (ec != asio::error::operation_aborted && !entry->closed) {
+                    entry->last_error = ec.message();
+                    reg->RefreshSnapshotOnWorker();
+                }
+                return;
+            }
+            if (entry->rule.kind == TunnelKind::LocalForward) {
+                reg->EnqueueForwardOpen(
+                    entry, client, entry->rule.target_host, entry->rule.target_port, {}, {}, false);
+            } else {
+                asio::co_spawn(
+                    reg->state->io,
+                    [reg, entry, client]() -> asio::awaitable<void> {
+                        co_await reg->HandleSocks5Client(entry, client);
+                    },
+                    asio::detached);
+            }
+            reg->StartAcceptLoop(entry);
+        });
+    }
+
+    void CloseAllOnWorker() {
+        closed = true;
+        for (const auto& entry : listeners) {
+            if (entry) entry->CloseAll();
+        }
+        listeners.clear();
+        if (state) {
+            std::erase_if(state->forward_channels, [](const auto& ch) { return !ch || ch->IsClosed(); });
+            state->active_tunnel_listeners = 0;
+            state->MaybeCloseSessionIfIdle();
+        }
+        std::lock_guard lock(snapshot_mutex);
+        snapshot.clear();
+    }
+};
+
+class Libssh2TunnelManager final : public SshTunnelManager {
+public:
+    explicit Libssh2TunnelManager(std::shared_ptr<SshConnectionState> state)
+        : reg_(std::make_shared<TunnelRegistry>(std::move(state))) {
+        std::weak_ptr<TunnelRegistry> weak_reg = reg_;
+        reg_->state->on_tunnels_shutdown = [weak_reg] {
+            if (const auto r = weak_reg.lock()) r->CloseAllOnWorker();
+        };
+    }
+
+    ~Libssh2TunnelManager() override {
+        if (reg_ && reg_->state && !reg_->state->io.stopped()) {
+            asio::post(reg_->state->io, [reg = reg_] { reg->CloseAllOnWorker(); });
+        }
+    }
+
+    huxerui::Task<ht::TerminalResult<ActiveTunnelInfo>> StartTunnelAsync(SshTunnelRule rule) override {
+        if (rule.listen_host.empty()) rule.listen_host = "127.0.0.1";
+        if (rule.id.empty()) rule.id = MakeTunnelRuleId();
+        const auto valid = ValidateTunnelRule(rule, true);
+        if (!valid.ok) {
+            co_return ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                .code = ht::TerminalErrorCode::InvalidConfiguration,
+                .message = valid.error,
+            });
+        }
+        auto reg = reg_;
+        co_return co_await huxerui::AwaitCallback<ht::TerminalResult<ActiveTunnelInfo>>(
+            [reg, rule = std::move(rule)](
+                huxerui::CallbackCompletion<ht::TerminalResult<ActiveTunnelInfo>> done) mutable {
+                asio::post(reg->state->io, [reg, rule = std::move(rule), done = std::move(done)]() mutable {
+                    if (reg->closed || reg->state->session_closed || reg->state->session == nullptr) {
+                        done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                            .code = ht::TerminalErrorCode::Closed,
+                            .message = "SSH session is closed",
+                        }));
+                        return;
+                    }
+                    const auto existing = std::ranges::find_if(reg->listeners, [&](const auto& e) {
+                        return e && !e->closed && e->rule.id == rule.id;
+                    });
+                    if (existing != reg->listeners.end()) {
+                        done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Success((*existing)->Snapshot()));
+                        return;
+                    }
+
+                    asio::error_code ec;
+                    asio::ip::tcp::resolver resolver(reg->state->io);
+                    const auto resolved = resolver.resolve(
+                        rule.listen_host, std::to_string(rule.listen_port), ec);
+                    if (ec || resolved.begin() == resolved.end()) {
+                        done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                            .code = ht::TerminalErrorCode::StartFailed,
+                            .message = "Resolve listen host failed: " + (ec ? ec.message() : "no endpoint"),
+                        }));
+                        return;
+                    }
+                    const asio::ip::tcp::endpoint bind_ep = resolved.begin()->endpoint();
+                    asio::ip::tcp::acceptor acceptor(reg->state->io);
+                    acceptor.open(bind_ep.protocol(), ec);
+                    if (!ec) acceptor.set_option(asio::ip::tcp::acceptor::reuse_address(true), ec);
+                    if (!ec) acceptor.bind(bind_ep, ec);
+                    if (!ec) acceptor.listen(asio::socket_base::max_listen_connections, ec);
+                    if (ec) {
+                        done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                            .code = ht::TerminalErrorCode::StartFailed,
+                            .message = "Listen failed on " + rule.listen_host + ":" +
+                                       std::to_string(rule.listen_port) + ": " + ec.message(),
+                        }));
+                        return;
+                    }
+                    const std::uint16_t bound = acceptor.local_endpoint(ec).port();
+                    auto entry = std::make_shared<TunnelListenerEntry>(
+                        std::move(rule), std::move(acceptor), bound);
+                    entry->state_weak = reg->state;
+                    entry->registry_weak = reg;
+                    reg->listeners.push_back(entry);
+                    reg->RefreshSnapshotOnWorker();
+                    reg->StartAcceptLoop(entry);
+                    done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Success(entry->Snapshot()));
+                });
+                return std::function<void()>{};
+            });
+    }
+
+    huxerui::Task<ht::TerminalResult<void>> StopTunnelAsync(std::string id) override {
+        auto reg = reg_;
+        co_return co_await huxerui::AwaitCallback<ht::TerminalResult<void>>(
+            [reg, id = std::move(id)](huxerui::CallbackCompletion<ht::TerminalResult<void>> done) mutable {
+                asio::post(reg->state->io, [reg, id = std::move(id), done = std::move(done)]() mutable {
+                    for (auto& entry : reg->listeners) {
+                        if (entry && entry->rule.id == id) entry->CloseAll();
+                    }
+                    std::erase_if(reg->listeners, [](const auto& e) { return !e || e->closed; });
+                    if (reg->state) {
+                        std::erase_if(reg->state->forward_channels,
+                                      [](const auto& ch) { return !ch || ch->IsClosed(); });
+                    }
+                    reg->RefreshSnapshotOnWorker();
+                    if (reg->state) reg->state->MaybeCloseSessionIfIdle();
+                    done.Complete(ht::TerminalResult<void>::Success());
+                });
+                return std::function<void()>{};
+            });
+    }
+
+    std::vector<ActiveTunnelInfo> ListActiveTunnels() const override {
+        std::lock_guard lock(reg_->snapshot_mutex);
+        return reg_->snapshot;
+    }
+
+    huxerui::Task<ht::TerminalResult<void>> CloseAsync() override {
+        auto reg = reg_;
+        co_return co_await huxerui::AwaitCallback<ht::TerminalResult<void>>(
+            [reg](huxerui::CallbackCompletion<ht::TerminalResult<void>> done) mutable {
+                asio::post(reg->state->io, [reg, done = std::move(done)]() mutable {
+                    reg->CloseAllOnWorker();
+                    done.Complete(ht::TerminalResult<void>::Success());
+                });
+                return std::function<void()>{};
+            });
+    }
+
+private:
+    std::shared_ptr<TunnelRegistry> reg_;
+};
+
+} // namespace
+
+std::shared_ptr<SshTunnelManager> MakeLibssh2TunnelManager(std::shared_ptr<SshConnectionState> state) {
+    return std::make_shared<Libssh2TunnelManager>(std::move(state));
+}
+
+} // namespace panicle::ssh::detail

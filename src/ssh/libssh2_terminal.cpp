@@ -68,6 +68,15 @@ void SshConnectionState::ShutdownSync() {
             sftp_closed = true;
             SettlePendingTerminalAsClosed("SSH session closed");
             sftp_tasks.clear();
+            tunnel_open_tasks.clear();
+            if (on_tunnels_shutdown) {
+                auto cb = std::move(on_tunnels_shutdown);
+                cb();
+            }
+            for (const auto& ch : forward_channels) {
+                if (ch) ch->CloseSync();
+            }
+            forward_channels.clear();
             FreeChannel();
             FreeSftp();
             FreeSessionAndSocket();
@@ -77,6 +86,15 @@ void SshConnectionState::ShutdownSync() {
         work.reset();
         io.stop();
     } else {
+        tunnel_open_tasks.clear();
+        if (on_tunnels_shutdown) {
+            auto cb = std::move(on_tunnels_shutdown);
+            cb();
+        }
+        for (const auto& ch : forward_channels) {
+            if (ch) ch->CloseSync();
+        }
+        forward_channels.clear();
         FreeChannel();
         FreeSftp();
         FreeSessionAndSocket();
@@ -145,7 +163,8 @@ void SshConnectionState::SettlePendingTerminalAsClosed(std::string_view reason) 
 }
 
 void SshConnectionState::MaybeCloseSessionIfIdle() {
-    if (terminal_closed && sftp_closed && !session_closed) {
+    if (terminal_closed && sftp_closed && active_tunnel_listeners == 0 &&
+        forward_channels.empty() && tunnel_open_tasks.empty() && !session_closed) {
         FreeSessionAndSocket();
     }
 }
@@ -199,6 +218,15 @@ void SshConnectionState::FailAll(ht::TerminalErrorCode code, std::string message
         rz.done.Complete(ht::TerminalResult<void>::Failure(err));
     }
     sftp_tasks.clear();
+    tunnel_open_tasks.clear();
+    if (on_tunnels_shutdown) {
+        auto cb = std::move(on_tunnels_shutdown);
+        cb();
+    }
+    for (const auto& ch : forward_channels) {
+        if (ch) ch->CloseSync();
+    }
+    forward_channels.clear();
     FreeChannel();
     FreeSftp();
     FreeSessionAndSocket();
@@ -206,12 +234,20 @@ void SshConnectionState::FailAll(ht::TerminalErrorCode code, std::string message
 
 void SshConnectionState::ArmSocketWaits() {
     if (session_closed || session == nullptr || !sock.is_open()) return;
+    bool tunnel_wants_read = false;
+    for (const auto& ch : forward_channels) {
+        if (ch && !ch->IsClosed() && ch->WantsSessionRead()) {
+            tunnel_wants_read = true;
+            break;
+        }
+    }
     const bool need_any =
-        pending_read.has_value() || !pending_writes.empty() || pending_resize.has_value() || !sftp_tasks.empty();
+        pending_read.has_value() || !pending_writes.empty() || pending_resize.has_value() ||
+        !sftp_tasks.empty() || !tunnel_open_tasks.empty() || !forward_channels.empty();
     if (!need_any) return;
 
     const int dirs = libssh2_session_block_directions(Raw(session));
-    const bool want_read = (dirs & LIBSSH2_SESSION_BLOCK_INBOUND) != 0 || pending_read.has_value();
+    const bool want_read = (dirs & LIBSSH2_SESSION_BLOCK_INBOUND) != 0 || pending_read.has_value() || tunnel_wants_read;
     const bool want_write = (dirs & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0;
 
     auto self = shared_from_this();
@@ -338,6 +374,23 @@ void SshConnectionState::Pump() {
             break;
         }
         sftp_tasks.pop_front();
+    }
+
+    while (!session_closed && !tunnel_open_tasks.empty()) {
+        if (!tunnel_open_tasks.front()()) {
+            break;
+        }
+        tunnel_open_tasks.pop_front();
+    }
+
+    if (!session_closed && !forward_channels.empty()) {
+        const auto snapshot = forward_channels;
+        for (const auto& ch : snapshot) {
+            if (session_closed) break;
+            if (ch && !ch->IsClosed()) ch->Pump();
+        }
+        std::erase_if(forward_channels, [](const auto& ch) { return !ch || ch->IsClosed(); });
+        MaybeCloseSessionIfIdle();
     }
 
     ArmSocketWaits();

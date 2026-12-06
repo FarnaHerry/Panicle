@@ -8,6 +8,7 @@ namespace panicle::session {
 
 export enum class SessionProtocol {
     Ssh,
+    Sftp,
     Serial,
     Telnet,
     RawTcp,
@@ -29,6 +30,7 @@ export struct SavedHost {
     std::string private_key_path;
     std::string default_remote_dir;
     std::string jump_host_id;
+    std::vector<panicle::ssh::SshTunnelRule> tunnels;
     std::optional<panicle::transport::SerialConfig> serial_config;
     std::optional<panicle::transport::TcpConfig> tcp_config;
     std::optional<panicle::transport::UnixSocketConfig> unix_socket_config;
@@ -53,6 +55,7 @@ export bool SaveHostsToFile(
     const std::filesystem::path& path = DefaultHostsFilePath());
 
 export std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username);
+export std::string MakeSftpHostId(std::string_view host, std::uint16_t port, std::string_view username);
 export std::string MakeSerialHostId(std::string_view port_name);
 export std::string MakeTcpHostId(SessionProtocol protocol, std::string_view host, std::uint16_t port);
 export std::string MakeUnixSocketHostId(std::string_view socket_path);

@@ -429,6 +429,11 @@ asio::awaitable<std::string> AuthenticateAndOpenShell(
         co_return auth_err;
     }
 
+    if (!config.open_terminal_channel) {
+        state->terminal_closed = true;
+        co_return std::string();
+    }
+
     LIBSSH2_SESSION* raw_session = Raw(state->session);
     LIBSSH2_CHANNEL* channel = nullptr;
     while ((channel = libssh2_channel_open_session(raw_session)) == nullptr) {
@@ -683,6 +688,7 @@ ConnectSshAsync(ConnectOptions options) {
         });
     }
 
+    const bool want_terminal = options.config.open_terminal_channel;
     const std::string shell_err = co_await huxerui::AwaitCallback<std::string>(
         [state, cfg = std::move(options.config), size = options.initial_size, persist_hk = *persist_target_hk](
             huxerui::CallbackCompletion<std::string> done) mutable {
@@ -710,8 +716,9 @@ ConnectSshAsync(ConnectOptions options) {
     }
 
     co_return Return::Success(ConnectResult{
-        .backend = detail::MakeLibssh2TerminalBackend(state),
+        .backend = want_terminal ? detail::MakeLibssh2TerminalBackend(state) : nullptr,
         .sftp = detail::MakeLibssh2SftpClient(state),
+        .tunnels = detail::MakeLibssh2TunnelManager(state),
     });
 }
 
