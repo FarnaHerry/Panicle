@@ -55,7 +55,7 @@ jobs:
 
       - uses: mcpp-community/setup-mcpp@5c65c7d7258af3182188eda8aa070269475e3f32 # v1.0.1
         with:
-          version: '2026.11.27.1'
+          version: '2026.12.6.1'
           xlings-version: '2026.12.5.1'
           toolchains: ${{ matrix.toolchain }}
           cache: 'false'

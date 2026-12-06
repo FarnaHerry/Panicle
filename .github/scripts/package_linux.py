@@ -1,4 +1,4 @@
-"""Produce the official self-contained Paniterm Debian and RPM packages."""
+"""Produce the official Paniterm Debian and RPM packages (`mcpp --mode system`)."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tomllib
 
-from package_desktop import linux_runtime, refresh_metadata, require_file, verify_tree
+from package_desktop import linux_system_runtime, refresh_metadata, require_file, verify_tree
 
 
 SEMVER = re.compile(
@@ -51,15 +51,11 @@ def prepare_stage(root: Path, stage: Path) -> None:
         raise RuntimeError(f"mcpp did not provide a staged runtime directory: {stage}")
     verify_tree(stage)
     metadata = json.loads(require_file(stage / "mcpp-package.json").read_text(encoding="utf-8"))
-    if metadata.get("mode") != "self-contained":
-        raise RuntimeError("Native Linux packages require mcpp --mode self-contained")
-    for relative in ("lib/ld-linux-x86-64.so.2", "lib/libc.so.6", "lib/libm.so.6"):
-        require_file(stage / relative)
-    if not (stage / "lib/gconv").is_dir():
-        raise RuntimeError("Self-contained Linux payload is missing its glibc conversion modules")
+    if metadata.get("mode") != "system":
+        raise RuntimeError("Native Linux packages require mcpp --mode system")
     launcher_path = require_file(stage / "paniterm")
     if 'export HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"' not in launcher_path.read_text(encoding="utf-8"):
-        linux_runtime(stage, verbose=False)
+        linux_system_runtime(stage)
     legal_files = collect_legal_files(root)
     for relative in legal_files:
         source = require_file(root / relative)
@@ -69,9 +65,8 @@ def prepare_stage(root: Path, stage: Path) -> None:
     require_file(stage / "bin/paniterm.resources/huxerui/resources.bin")
     launcher = require_file(stage / "paniterm").read_text(encoding="utf-8")
     if ('HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"' not in launcher
-            or '"$here/lib/ld-linux-x86-64.so.2"' not in launcher
             or '"$here/bin/paniterm"' not in launcher):
-        raise RuntimeError("Native launcher does not resolve its bundled loader, program and resources")
+        raise RuntimeError("Native launcher does not resolve its program and resources")
     for path in stage.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
@@ -121,7 +116,7 @@ def main() -> None:
         environment = os.environ.copy()
         environment["PANITERM_NATIVE_PACKAGE_VERSION"] = normalized
         result = subprocess.run(
-            ["mcpp", "pack", "paniterm", "--profile", args.profile, "--mode", "self-contained",
+            ["mcpp", "pack", "paniterm", "--profile", args.profile, "--mode", "system",
              "--pkg-format", kind, "--message-format", "json"],
             env=environment, check=True, stdout=subprocess.PIPE, text=True,
         )

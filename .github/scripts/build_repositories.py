@@ -22,8 +22,6 @@ REQUIRED_FILES = (
     "/opt/paniterm/paniterm",
     "/opt/paniterm/bin/paniterm",
     "/opt/paniterm/bin/paniterm.resources/huxerui/resources.bin",
-    "/opt/paniterm/lib/ld-linux-x86-64.so.2",
-    "/opt/paniterm/lib/libc.so.6",
     "/opt/paniterm/LICENSE",
     "/opt/paniterm/NOTICE",
     "/opt/paniterm/licenses/HuxerUI.txt",
@@ -81,11 +79,10 @@ def check_launchers(contents, hashes, source: Path) -> None:
     launcher = contents["/opt/paniterm/paniterm"].decode("utf-8")
     for token in (
         'HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"',
-        '"$here/lib/ld-linux-x86-64.so.2"',
         '"$here/bin/paniterm"',
     ):
         if token not in launcher:
-            raise RuntimeError(f"Installed launcher cannot resolve its bundled runtime: {source}")
+            raise RuntimeError(f"Installed launcher cannot resolve its runtime: {source}")
     desktop = contents["/usr/share/applications/paniterm.desktop"].decode("utf-8").splitlines()
     if not {"[Desktop Entry]", "Exec=paniterm", "Icon=paniterm", "Terminal=false"}.issubset(desktop):
         raise RuntimeError(f"Invalid installed desktop entry: {source}")
@@ -95,7 +92,7 @@ def check_launchers(contents, hashes, source: Path) -> None:
         not match
         or metadata.get("name") != "paniterm"
         or metadata.get("version") != match[1]
-        or metadata.get("mode") != "self-contained"
+        or metadata.get("mode") != "system"
     ):
         raise RuntimeError(f"Staged package identity or runtime mode does not match {source.name}")
     for entry in metadata["files"]:
@@ -152,6 +149,18 @@ def check_payload(files, source) -> None:
         resolved = os.path.normpath(str(PurePosixPath(name).parent / target))
         return nonempty_file(resolved, visited | {name})
 
+    def resolves(name, visited):
+        if name not in files or name in visited:
+            return False
+        _, target = files[name]
+        if not target:
+            return True
+        resolved = os.path.normpath(str(PurePosixPath(name).parent / target))
+        return resolves(resolved, visited | {name})
+
+    for name, (_, target) in files.items():
+        if target and not resolves(name, set()):
+            raise RuntimeError(f"Missing or dangling payload file in {source}: {name}")
     for name in REQUIRED_FILES:
         if not nonempty_file(name, set()):
             raise RuntimeError(f"Missing, empty or dangling payload file in {source}: {name}")

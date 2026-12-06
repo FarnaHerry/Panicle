@@ -9,10 +9,20 @@ extern "C" void g_set_prgname(const char* program_name);
 
 namespace {
 
+bool HasBundledGtk() {
+    std::error_code ec;
+    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (ec || exe.empty()) {
+        return false;
+    }
+    return std::filesystem::exists(exe.parent_path().parent_path() / "lib" / "libgtk-4.so.1", ec);
+}
+
 void ConfigureLinuxRuntimeEnvironment() {
     const char* backend = std::getenv("GDK_BACKEND");
     const char* display = std::getenv("DISPLAY");
-    if ((backend == nullptr || *backend == '\0') &&
+    if (HasBundledGtk() &&
+        (backend == nullptr || *backend == '\0') &&
         display != nullptr && *display != '\0') {
         ::setenv("GDK_BACKEND", "x11,wayland", 0);
     }

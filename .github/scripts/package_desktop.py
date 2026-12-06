@@ -125,6 +125,26 @@ def linux_runtime(tree: Path, *, verbose: bool = True) -> None:
             raise RuntimeError(f"Runtime library does not resolve inside the bundle: {soname}\n{output}")
 
 
+def linux_system_runtime(tree: Path) -> None:
+    """Prepare launcher resource env for `mcpp pack --mode system` stage."""
+    program = require_file(tree / "bin" / "paniterm")
+    require_file(program.with_suffix(".resources") / "huxerui" / "resources.bin")
+    resource_export = 'export HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"'
+    for name in ("paniterm", "run.sh"):
+        launcher = tree / name
+        if not launcher.is_file():
+            if name == "paniterm":
+                raise RuntimeError(f"Missing launcher in system package stage: {launcher}")
+            continue
+        text = launcher.read_text(encoding="utf-8")
+        if resource_export not in text:
+            text, count = re.subn(r"^exec ", resource_export + "\nexec ", text, count=1, flags=re.MULTILINE)
+            if count != 1:
+                raise RuntimeError(f"Unrecognized system-mode launcher: {launcher}")
+            launcher.write_text(text, encoding="utf-8", newline="\n")
+        launcher.chmod(launcher.stat().st_mode | 0o111)
+
+
 def windows_runtime(tree: Path) -> None:
     program = find_program(tree, "paniterm.exe")
     require_file(program.with_suffix(".resources") / "huxerui" / "resources.bin")
