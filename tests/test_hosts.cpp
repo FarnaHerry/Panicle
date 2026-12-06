@@ -1,6 +1,7 @@
 import std;
 import mcpplibs.mtest;
 import panicle.hosts;
+import panicle.settings;
 import panicle.ssh;
 
 using namespace mcpplibs::mtest;
@@ -17,11 +18,14 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
         {
             .id = ps::MakeHostId("10.0.0.10", 2222, "deploy"),
             .name = "Prod Bastion",
+            .group = "Production",
             .host = "10.0.0.10",
             .port = 2222,
             .username = "deploy",
             .auth = pssh::AuthMethod::PublicKey,
             .private_key_path = "/tmp/fake_key",
+            .default_remote_dir = "/srv/app",
+            .jump_host_id = "ops@edge:22",
         },
     };
     expect(ps::SaveHostsToFile(input, file));
@@ -52,6 +56,49 @@ UTest hosts_handles_missing_and_corrupt{"LoadSavedHosts handles missing and corr
         out << "{ not valid json";
     }
     expect(ps::LoadSavedHosts(bad).empty());
+
+    std::filesystem::remove_all(dir, ec);
+}};
+
+UTest hosts_groups_filters_and_jump_chains{"Hosts group listing, search filtering, and jump chain resolution handle cycles", [] {
+    const std::vector<ps::SavedHost> hosts{
+        {.id = "j1", .name = "Edge", .group = "Bastions", .host = "edge.example", .username = "ops"},
+        {.id = "j2", .name = "Core", .group = "Bastions", .host = "core.internal", .username = "ops", .jump_host_id = "j1"},
+        {.id = "db", .name = "DB Node", .group = "Prod", .host = "db.internal", .username = "dba", .jump_host_id = "j2"},
+        {.id = "loopA", .name = "A", .host = "a.internal", .username = "u", .jump_host_id = "loopB"},
+        {.id = "loopB", .name = "B", .host = "b.internal", .username = "u", .jump_host_id = "loopA"},
+    };
+
+    const auto groups = ps::ListHostGroups(hosts);
+    expect(eq(groups.size(), std::size_t{2}));
+    expect(eq(groups[0], std::string("Bastions")));
+    expect(eq(groups[1], std::string("Prod")));
+
+    expect(ps::HostMatchesFilter(hosts[2], "DB.INT", "Prod"));
+    expect(!ps::HostMatchesFilter(hosts[2], "DB.INT", "Bastions"));
+
+    const auto chain = ps::ResolveJumpChain(hosts, hosts[2].jump_host_id, hosts[2].id);
+    expect(chain.ok);
+    expect(eq(chain.hops.size(), std::size_t{2}));
+    expect(eq(chain.hops[0].id, std::string("j1")));
+    expect(eq(chain.hops[1].id, std::string("j2")));
+
+    const auto cycle = ps::ResolveJumpChain(hosts, "loopA", "loopB");
+    expect(!cycle.ok);
+    expect(!cycle.error.empty());
+}};
+
+UTest settings_round_trip{"AppSettings theme and language round-trip safely", [] {
+    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_settings";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    const auto file = dir / "settings.json";
+
+    expect(ps::LoadAppSettings(file) == ps::AppSettings{});
+
+    const ps::AppSettings custom{.theme = ps::ThemePreference::Dark, .language = "zh"};
+    expect(ps::SaveAppSettings(custom, file));
+    expect(ps::LoadAppSettings(file) == custom);
 
     std::filesystem::remove_all(dir, ec);
 }};

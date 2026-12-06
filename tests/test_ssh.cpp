@@ -127,6 +127,22 @@ huxerui::Task<void> RunAsyncSshChecks(std::uint16_t unused_port, std::uint16_t b
             co_return;
         }
 
+        auto bad_jump = co_await pssh::ConnectSshAsync({
+            .config = {
+                .host = "10.0.0.2",
+                .port = 22,
+                .username = "app",
+                .connect_timeout_ms = 1500,
+                .jump_hosts = {
+                    {.host = "127.0.0.1", .port = unused_port, .username = "bastion", .connect_timeout_ms = 1500},
+                },
+            },
+        });
+        if (bad_jump.Succeeded() || bad_jump.Error().code != ht::TerminalErrorCode::StartFailed) {
+            g_runner->Finish("expected StartFailed on unreachable jump host");
+            co_return;
+        }
+
         g_runner->Finish();
     } catch (const std::exception& ex) {
         g_runner->Finish(ex.what());
@@ -166,6 +182,96 @@ UTest ssh_base64_encodes_rfc4648{"Base64Encode matches RFC 4648 test vectors", [
     const std::string input = "foobar";
     const auto span = std::as_bytes(std::span{input.data(), input.size()});
     expect(eq(pssh::Base64Encode(span), std::string("Zm9vYmFy")));
+}};
+
+UTest sftp_remote_path_helpers{"Remote path helpers guard single-segment names and resolve join/parent", [] {
+    expect(pssh::IsSafeSingleSegmentName("report.tar.gz"));
+    expect(pssh::IsSafeSingleSegmentName(".bashrc"));
+    expect(!pssh::IsSafeSingleSegmentName(""));
+    expect(!pssh::IsSafeSingleSegmentName("."));
+    expect(!pssh::IsSafeSingleSegmentName(".."));
+    expect(!pssh::IsSafeSingleSegmentName("a/b"));
+    expect(!pssh::IsSafeSingleSegmentName("a\\b"));
+
+    expect(eq(pssh::JoinRemotePath("/", "etc"), std::string("/etc")));
+    expect(eq(pssh::JoinRemotePath("/home/user", "file.txt"), std::string("/home/user/file.txt")));
+    expect(eq(pssh::JoinRemotePath("/home/user/", "file.txt"), std::string("/home/user/file.txt")));
+    expect(eq(pssh::ParentRemotePath("/home/user/file.txt"), std::string("/home/user")));
+    expect(eq(pssh::ParentRemotePath("/home"), std::string("/")));
+    expect(eq(pssh::ParentRemotePath("/"), std::string("/")));
+}};
+
+UTest ssh_validates_jump_hosts{"ValidateHostConfig validates target and jump_hosts entries", [] {
+    const auto bad = pssh::ValidateHostConfig({
+        .host = "db.internal",
+        .port = 22,
+        .username = "dba",
+        .jump_hosts = {{.host = "", .port = 22, .username = "ops"}},
+    });
+    expect(!bad.ok);
+
+    const auto good = pssh::ValidateHostConfig({
+        .host = "db.internal",
+        .port = 22,
+        .username = "dba",
+        .jump_hosts = {{.host = "bastion.example", .port = 2222, .username = "ops"}},
+    });
+    expect(good.ok);
+}};
+
+UTest ssh_ecdsa_keygen_discover_and_fingerprint{"GenerateEcdsaKeyPair creates valid PEM/OpenSSH pair and DiscoverSshKeys lists it", [] {
+    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_keys";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    const auto gen = pssh::GenerateEcdsaKeyPair(dir, "id_panicle_test", "ops@panicle");
+    expect(gen.Succeeded());
+    const auto& key = gen.Value();
+    expect(key.has_private);
+    expect(key.has_public);
+    expect(eq(key.key_type, std::string("ecdsa-sha2-nistp256")));
+    expect(key.fingerprint.starts_with("SHA256:"));
+    expect(key.public_key_line.starts_with("ecdsa-sha2-nistp256 "));
+    expect(key.public_key_line.ends_with(" ops@panicle"));
+
+    const auto discovered = pssh::DiscoverSshKeys(dir);
+    expect(eq(discovered.size(), std::size_t{1}));
+    expect(eq(discovered[0].name, std::string("id_panicle_test")));
+    expect(eq(discovered[0].fingerprint, key.fingerprint));
+    expect(eq(pssh::ComputeOpenSshPublicFingerprint(key.public_key_line), key.fingerprint));
+
+    std::filesystem::remove_all(dir, ec);
+}};
+
+UTest ssh_known_hosts_list_and_remove{"ListKnownHosts and RemoveKnownHostEntry manage OpenSSH known_hosts", [] {
+    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_known_hosts";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    const auto kh = dir / "known_hosts";
+    const auto key = pssh::GenerateEcdsaKeyPair(dir, "sample_hk", "test");
+    expect(key.Succeeded());
+    const auto sp1 = key.Value().public_key_line.find(' ');
+    const auto sp2 = key.Value().public_key_line.find(' ', sp1 + 1);
+    const std::string b64 = key.Value().public_key_line.substr(sp1 + 1, sp2 - sp1 - 1);
+    {
+        std::ofstream out(kh);
+        out << "alpha.example ecdsa-sha2-nistp256 " << b64 << "\n";
+        out << "beta.example ecdsa-sha2-nistp256 " << b64 << "\n";
+    }
+
+    const auto list1 = pssh::ListKnownHosts(kh);
+    expect(eq(list1.size(), std::size_t{2}));
+    expect(eq(list1[0].host_pattern, std::string("alpha.example")));
+    expect(eq(list1[1].host_pattern, std::string("beta.example")));
+
+    expect(pssh::RemoveKnownHostEntry(0, kh));
+    const auto list2 = pssh::ListKnownHosts(kh);
+    expect(eq(list2.size(), std::size_t{1}));
+    expect(eq(list2[0].host_pattern, std::string("beta.example")));
+
+    std::filesystem::remove_all(dir, ec);
 }};
 
 UTest ssh_connect_async_loopback_failures{"ConnectSshAsync handles invalid, closed, and non-SSH loopback cleanly", [] {

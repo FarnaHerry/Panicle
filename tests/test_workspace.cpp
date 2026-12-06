@@ -1,17 +1,21 @@
 import std;
 import mcpplibs.mtest;
+import panicle.ssh;
 import panicle.workspace;
 
 using namespace mcpplibs::mtest;
 namespace ps = panicle::session;
+namespace pssh = panicle::ssh;
 
 UTest workspace_tab_lifecycle{"WorkspaceTabs append, switch active, and remove correctly", [] {
     ps::WorkspaceTabs ws;
     const auto first = ws.AppendTab(ps::SessionKind::Console, "Console 1");
-    const auto second = ws.AppendTab(ps::SessionKind::Ssh, "alice@host");
+    const auto second = ws.AppendTab(
+        ps::SessionKind::Ssh, "alice@host", true, pssh::HostConfig{.host = "host", .username = "alice"});
     expect(ws.active == second);
     expect(ws.ActiveTab() != nullptr);
     expect(eq(ws.ActiveTab()->title, std::string("alice@host")));
+    expect(ws.ActiveTab()->ssh_config.has_value());
 
     (void)ws.RemoveTab(second);
     expect(ws.active == first);
@@ -20,4 +24,48 @@ UTest workspace_tab_lifecycle{"WorkspaceTabs append, switch active, and remove c
     (void)ws.RemoveTab(first);
     expect(!ws.active.has_value());
     expect(ws.tabs.empty());
+}};
+
+UTest workspace_tab_navigation_and_reorder{"WorkspaceTabs cycles, indexes, and moves tabs with bounds", [] {
+    ps::WorkspaceTabs ws;
+    const auto t1 = ws.AppendTab(ps::SessionKind::Console, "T1");
+    const auto t2 = ws.AppendTab(ps::SessionKind::LocalShell, "T2");
+    const auto t3 = ws.AppendTab(ps::SessionKind::Ssh, "T3");
+    expect(ws.active == t3);
+
+    expect(ws.SelectNextTab());
+    expect(ws.active == t1);
+    expect(ws.SelectPrevTab());
+    expect(ws.active == t3);
+
+    expect(ws.SelectTabByIndex(1));
+    expect(ws.active == t2);
+    expect(!ws.SelectTabByIndex(9));
+    expect(ws.active == t2);
+
+    expect(!ws.MoveTab(t1, -1));
+    expect(!ws.MoveTab(t3, 1));
+    expect(ws.MoveTab(t1, 1));
+    expect(ws.IndexOf(t1) == std::size_t{1});
+    expect(ws.IndexOf(t2) == std::size_t{0});
+}};
+
+UTest workspace_tab_bulk_close{"WorkspaceTabs closes other tabs and tabs to right cleanly", [] {
+    ps::WorkspaceTabs ws;
+    const auto t1 = ws.AppendTab(ps::SessionKind::Console, "T1");
+    const auto t2 = ws.AppendTab(ps::SessionKind::LocalShell, "T2");
+    const auto t3 = ws.AppendTab(ps::SessionKind::Ssh, "T3");
+    const auto t4 = ws.AppendTab(ps::SessionKind::Ssh, "T4");
+    expect(ws.active == t4);
+
+    (void)ws.RemoveTabsToRight(t2);
+    expect(eq(ws.tabs.size(), std::size_t{2}));
+    expect(ws.active == t2);
+    expect(ws.Find(t3) == nullptr);
+    expect(ws.Find(t4) == nullptr);
+
+    (void)ws.RemoveOtherTabs(t1);
+    expect(eq(ws.tabs.size(), std::size_t{1}));
+    expect(ws.active == t1);
+    expect(ws.Find(t2) == nullptr);
 }};

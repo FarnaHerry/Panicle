@@ -24,3 +24,11 @@
 
 ## 5. `huxerui.terminal` 模块生成开关说明
 - **事实**：上游 `Lib-Terminal 0.1.0` 因头文件中的数字分隔符 `10'000` 触发 `strip_noncode()` 解析问题，已在包内设置 `cpp_modules_gen = false` 并手写 `modules/terminal.cppm` 导出全部 25 个公开实体。本仓库直接 `import huxerui.terminal;` 即可使用。
+
+## 6. `compat.libssh2`（`compat.mbedtls` 后端）密钥算法支持边界
+- **事实**：`compat.libssh2@1.11.1` 内置 `mbedtls` 加密后端编译期配置为 `LIBSSH2_RSA = 1`、`LIBSSH2_ECDSA = 1`、`LIBSSH2_ED25519 = 0`。
+- **处理**：应用内密钥生成器生成 PEM `ECDSA P-256`（`ecdsa-sha2-nistp256`）密钥对与 OpenSSH `.pub` 文件，并提示用户使用 PEM 格式 RSA/ECDSA 私钥进行客户端认证。
+
+## 7. Clang 23.1.6 模块下避免重复导入具象化 `TextEditingValue::operator==` 的兄弟 UI 模块
+- **现象**：当两个均使用 `State<TextEditingValue>` 的 UI `.cppm` 模块存在直接导入关系时，Clang 23.1.6 在 LLVM IR 阶段合并默认 `TextEditingValue::operator==` 可能触发 `ASTContext::mergeExtParameterInfo` 崩溃。
+- **处理**：UI 面板模块之间尽量保持平行解耦，通过根组件（`app.cppm`）回调打开弹窗（如 `on_open_keys`），不让侧边栏 `.cppm` 直接 `import panicle.ui.keys;`。

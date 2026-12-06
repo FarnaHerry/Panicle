@@ -2,6 +2,7 @@ export module panicle.workspace;
 
 import std;
 import huxerui.terminal;
+import panicle.ssh;
 
 namespace panicle::session {
 
@@ -18,8 +19,17 @@ export struct SessionTab {
     SessionKind kind = SessionKind::Console;
     std::string title;
     bool connecting = false;
+    bool sftp_open = false;
+    std::optional<panicle::ssh::HostConfig> ssh_config;
+    std::string default_remote_dir;
     std::optional<huxerui::terminal::TerminalSession> terminal;
+    std::shared_ptr<panicle::ssh::SftpClient> sftp;
     std::string error;
+};
+
+export struct RemovedSessions {
+    std::vector<huxerui::terminal::TerminalSession> terminals;
+    std::vector<std::shared_ptr<panicle::ssh::SftpClient>> sftps;
 };
 
 export struct WorkspaceTabs {
@@ -27,13 +37,20 @@ export struct WorkspaceTabs {
     std::optional<TabId> active;
     TabId next_id = 1;
 
-    TabId AppendTab(SessionKind kind, std::string title, bool connecting = false) {
+    TabId AppendTab(
+        SessionKind kind,
+        std::string title,
+        bool connecting = false,
+        std::optional<panicle::ssh::HostConfig> ssh_config = std::nullopt,
+        std::string default_remote_dir = {}) {
         const TabId id = next_id++;
         tabs.push_back(SessionTab{
             .id = id,
             .kind = kind,
             .title = std::move(title),
             .connecting = connecting,
+            .ssh_config = std::move(ssh_config),
+            .default_remote_dir = std::move(default_remote_dir),
         });
         active = id;
         return id;
@@ -44,16 +61,60 @@ export struct WorkspaceTabs {
         return it == tabs.end() ? nullptr : &*it;
     }
 
-    const SessionTab* ActiveTab() const {
-        if (!active.has_value()) return nullptr;
-        const auto it = std::ranges::find(tabs, *active, &SessionTab::id);
+    const SessionTab* Find(TabId id) const {
+        const auto it = std::ranges::find(tabs, id, &SessionTab::id);
         return it == tabs.end() ? nullptr : &*it;
     }
 
-    std::optional<huxerui::terminal::TerminalSession> RemoveTab(TabId id) {
+    const SessionTab* ActiveTab() const {
+        if (!active.has_value()) return nullptr;
+        return Find(*active);
+    }
+
+    std::optional<std::size_t> IndexOf(TabId id) const {
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].id == id) return i;
+        }
+        return std::nullopt;
+    }
+
+    bool SelectNextTab() {
+        if (tabs.size() <= 1 || !active.has_value()) return false;
+        const auto idx = IndexOf(*active);
+        if (!idx.has_value()) return false;
+        active = tabs[(*idx + 1) % tabs.size()].id;
+        return true;
+    }
+
+    bool SelectPrevTab() {
+        if (tabs.size() <= 1 || !active.has_value()) return false;
+        const auto idx = IndexOf(*active);
+        if (!idx.has_value()) return false;
+        active = tabs[(*idx + tabs.size() - 1) % tabs.size()].id;
+        return true;
+    }
+
+    bool SelectTabByIndex(std::size_t index) {
+        if (index >= tabs.size()) return false;
+        active = tabs[index].id;
+        return true;
+    }
+
+    bool MoveTab(TabId id, int delta) {
+        const auto idx = IndexOf(id);
+        if (!idx.has_value() || delta == 0) return false;
+        const std::ptrdiff_t target = static_cast<std::ptrdiff_t>(*idx) + delta;
+        if (target < 0 || target >= static_cast<std::size_t>(tabs.size())) return false;
+        std::swap(tabs[*idx], tabs[static_cast<std::size_t>(target)]);
+        return true;
+    }
+
+    RemovedSessions RemoveTab(TabId id) {
+        RemovedSessions removed;
         const auto it = std::ranges::find(tabs, id, &SessionTab::id);
-        if (it == tabs.end()) return std::nullopt;
-        auto removed = std::move(it->terminal);
+        if (it == tabs.end()) return removed;
+        if (it->terminal) removed.terminals.push_back(std::move(*it->terminal));
+        if (it->sftp) removed.sftps.push_back(std::move(it->sftp));
         const auto next_it = tabs.erase(it);
         if (active == id) {
             if (tabs.empty()) {
@@ -63,6 +124,40 @@ export struct WorkspaceTabs {
             }
         }
         return removed;
+    }
+
+    RemovedSessions RemoveOtherTabs(TabId keep_id) {
+        RemovedSessions closed;
+        if (!Find(keep_id)) return closed;
+        std::vector<SessionTab> kept;
+        for (auto& tab : tabs) {
+            if (tab.id == keep_id) {
+                kept.push_back(std::move(tab));
+            } else {
+                if (tab.terminal) closed.terminals.push_back(std::move(*tab.terminal));
+                if (tab.sftp) closed.sftps.push_back(std::move(tab.sftp));
+            }
+        }
+        tabs = std::move(kept);
+        active = keep_id;
+        return closed;
+    }
+
+    RemovedSessions RemoveTabsToRight(TabId pivot_id) {
+        RemovedSessions closed;
+        const auto idx = IndexOf(pivot_id);
+        if (!idx.has_value() || *idx + 1 >= tabs.size()) return closed;
+        bool active_removed = false;
+        for (std::size_t i = *idx + 1; i < tabs.size(); ++i) {
+            if (active == tabs[i].id) active_removed = true;
+            if (tabs[i].terminal) closed.terminals.push_back(std::move(*tabs[i].terminal));
+            if (tabs[i].sftp) closed.sftps.push_back(std::move(tabs[i].sftp));
+        }
+        tabs.erase(tabs.begin() + static_cast<std::ptrdiff_t>(*idx + 1), tabs.end());
+        if (active_removed) {
+            active = pivot_id;
+        }
+        return closed;
     }
 };
 
