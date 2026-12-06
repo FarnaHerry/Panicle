@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ PAGES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PAGES)
 sys.path.insert(0, str(SCRIPT.parent))
 import build_repositories as REPOSITORIES
+import package_desktop as DESKTOP
 import package_linux as LINUX
 
 
@@ -155,6 +157,28 @@ class NativePackageBoundaries(unittest.TestCase):
                 files.update(change)
                 with self.assertRaisesRegex(RuntimeError, message):
                     REPOSITORIES.check_payload(files, "test package")
+
+    def test_refresh_metadata_updates_stripped_library_checksums(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "lib").mkdir()
+            lib_file = tree / "lib/libdemo.so.1"
+            lib_file.write_bytes(b"stripped-shared-lib")
+            (tree / "paniterm").write_bytes(b"#!/bin/sh\n")
+            (tree / "run.sh").write_bytes(b"#!/bin/sh\n")
+            (tree / "LICENSE").write_bytes(b"Apache-2.0\n")
+            (tree / "mcpp-package.json").write_text(
+                json.dumps({
+                    "name": "paniterm",
+                    "files": [{"leg": "x86_64-linux-gnu", "path": "lib/libdemo.so.1", "role": "library", "sha256": "stale"}],
+                }),
+                encoding="utf-8",
+            )
+            DESKTOP.refresh_metadata(tree, ["LICENSE"])
+            updated = json.loads((tree / "mcpp-package.json").read_text(encoding="utf-8"))
+            by_path = {entry["path"]: entry["sha256"] for entry in updated["files"]}
+            self.assertEqual(by_path["lib/libdemo.so.1"], hashlib.sha256(b"stripped-shared-lib").hexdigest())
+            self.assertEqual(by_path["LICENSE"], hashlib.sha256(b"Apache-2.0\n").hexdigest())
 
 
 if __name__ == "__main__":

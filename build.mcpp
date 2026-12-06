@@ -1,4 +1,5 @@
 #if defined(__linux__) || defined(__APPLE__)
+#include <cstdio>
 #include <cstdlib>
 #endif
 
@@ -113,6 +114,7 @@ int main() {
         if (::setenv("MCPP_PACK_FORMAT", "", 1) != 0) return 1;
         const bool configured = huxerui::rules::configure({ .resources = "resources" });
         if (::setenv("MCPP_PACK_FORMAT", format.c_str(), 1) != 0 || !configured) return 1;
+        (void)std::fflush(nullptr);
         if (std::system("cd \"$MCPP_MANIFEST_DIR\" && python3 .github/scripts/package_linux.py --prepare-stage") != 0)
             return 1;
         mcpp::dist::linux_package::options package;

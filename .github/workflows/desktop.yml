@@ -69,17 +69,17 @@ jobs:
           mcpp --version
 
       - name: Build application
-        run: mcpp build --release
+        run: mcpp build --profile release-size
 
       - name: Run unit tests
-        run: mcpp test --profile release
+        run: mcpp test --profile release-size
 
       - name: Package and verify portable archive
         env:
           DESKTOP_SLUG: ${{ matrix.slug }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/package_desktop.py "$DESKTOP_SLUG"
+          python3 .github/scripts/package_desktop.py "$DESKTOP_SLUG" --profile release-size
 
       - name: Install native Linux packaging tools
         if: runner.os == 'Linux'
@@ -89,7 +89,7 @@ jobs:
 
       - name: Package and verify deb and rpm
         if: runner.os == 'Linux'
-        run: python3 .github/scripts/package_linux.py
+        run: python3 .github/scripts/package_linux.py --profile release-size
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os == 'Linux'

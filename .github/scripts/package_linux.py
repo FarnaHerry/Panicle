@@ -59,7 +59,7 @@ def prepare_stage(root: Path, stage: Path) -> None:
         raise RuntimeError("Self-contained Linux payload is missing its glibc conversion modules")
     launcher_path = require_file(stage / "paniterm")
     if 'export HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"' not in launcher_path.read_text(encoding="utf-8"):
-        linux_runtime(stage)
+        linux_runtime(stage, verbose=False)
     legal_files = collect_legal_files(root)
     for relative in legal_files:
         source = require_file(root / relative)

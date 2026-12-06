@@ -32,3 +32,9 @@
 ## 7. Clang 23.1.6 模块下避免重复导入具象化 `TextEditingValue::operator==` 的兄弟 UI 模块
 - **现象**：当两个均使用 `State<TextEditingValue>` 的 UI `.cppm` 模块存在直接导入关系时，Clang 23.1.6 在 LLVM IR 阶段合并默认 `TextEditingValue::operator==` 可能触发 `ASTContext::mergeExtParameterInfo` 崩溃。
 - **处理**：UI 面板模块之间尽量保持平行解耦，通过根组件（`app.cppm`）回调打开弹窗（如 `on_open_keys`），不让侧边栏 `.cppm` 直接 `import paniterm.ui.keys;`。
+
+## 8. CI 打包 `libgtk-4.so.1`（4.16.13）在 KWin Wayland `zwp_linux_dmabuf_v1` v6 下段错误与 32 位 GIO 模块误加载
+- **现象**：Linux `.rpm`/`.deb` 安装后在 KDE Wayland 下启动立即于 `gdk_wayland_display_query_registry+0x23c`（`dmabuf_feedback_tranche_done`）空指针解引用崩溃（`SIGSEGV at 0x8`），且加载 `/usr/lib/gio/modules/libdconfsettings.so` 报 `wrong ELF class: ELFCLASS32`。原因是 CI 工具链打包的 `libgtk-4.so.1` 绑定了 `zwp_linux_dmabuf_v1` v6，而 v6 协议废弃 `main_device` 后 KWin 未再下发该事件，导致 GTK 4.16.13 未初始化反馈状态。
+- **处理**：
+  - 在 [platform/linux/main.cpp](../platform/linux/main.cpp) 的 GUI 启动路径中调用 `g_set_prgname("paniterm")`（对齐桌面 `app_id`/`WM_CLASS` 图标），当未显式指定 `GDK_BACKEND` 且 `DISPLAY` 存在时默认设置 `GDK_BACKEND=x11,wayland`（规避 Wayland `dmabuf` v6 崩溃并保留无 X11 时的 Wayland 回退），同时将未设置的 `GIO_MODULE_DIR` 指向首个存在的 64 位目录（`/usr/lib/x86_64-linux-gnu/gio/modules` 或 `/usr/lib64/gio/modules`）。
+  - 在 [package_desktop.py](../.github/scripts/package_desktop.py) 的 `linux_runtime()` 对捆绑的 `lib/**/*.so*` 执行 `strip --strip-debug` 剥离约 36 MiB DWARF 调试段，并在 `refresh_metadata()` 自动重算 `mcpp-package.json` 中的全部文件校验和。

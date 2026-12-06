@@ -1,6 +1,38 @@
+#include <cstdlib>
+
+import std;
 import huxerui;
 import paniterm.cli;
 import paniterm.single_instance;
+
+extern "C" void g_set_prgname(const char* program_name);
+
+namespace {
+
+void ConfigureLinuxRuntimeEnvironment() {
+    const char* backend = std::getenv("GDK_BACKEND");
+    const char* display = std::getenv("DISPLAY");
+    if ((backend == nullptr || *backend == '\0') &&
+        display != nullptr && *display != '\0') {
+        ::setenv("GDK_BACKEND", "x11,wayland", 0);
+    }
+
+    const char* gio_dir = std::getenv("GIO_MODULE_DIR");
+    if (gio_dir == nullptr || *gio_dir == '\0') {
+        std::error_code ec;
+        for (const char* candidate : {
+                 "/usr/lib/x86_64-linux-gnu/gio/modules",
+                 "/usr/lib64/gio/modules",
+             }) {
+            if (std::filesystem::is_directory(candidate, ec)) {
+                ::setenv("GIO_MODULE_DIR", candidate, 0);
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     if (const auto exit_code = paniterm::cli::TryRunCli(argc, argv)) {
@@ -10,5 +42,7 @@ int main(int argc, char** argv) {
     if (!paniterm::session::PrepareGuiSingleInstance(argc, argv, single_instance)) {
         return 0;
     }
+    ::g_set_prgname("paniterm");
+    ConfigureLinuxRuntimeEnvironment();
     return huxerui::RunApplication();
 }

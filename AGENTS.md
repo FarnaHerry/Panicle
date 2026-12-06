@@ -22,7 +22,7 @@
 
 | 任务/触及范围 | 必须先读 |
 | --- | --- |
-| 构建、依赖、模块图、测试、打包或修改后验证 | [paniterm-build-and-test](project-skills/paniterm-build-and-test/SKILL.md) |
+| 构建、依赖、模块图、测试、打包、修改后验证或调用 `mcpp` | [paniterm-build-and-test](project-skills/paniterm-build-and-test/SKILL.md) 并先在上下文载入 `mcpp --agent-skill-doc` |
 | HuxerUI 界面、状态、控件、布局、主题、文案或快捷键 | [paniterm-ui](project-skills/paniterm-ui/SKILL.md) 与官方 HuxerUI Skill |
 | SSH 协议、libssh2、认证、HostKey、PTY 或 `TerminalBackend` | [paniterm-ssh-terminal](project-skills/paniterm-ssh-terminal/SKILL.md) |
 | 版本升级、`docs/releases/`、打包校验与发布流水线 | [paniterm-release](project-skills/paniterm-release/SKILL.md) |
@@ -35,6 +35,7 @@
 - 单文件行数上限：源码与测试单文件不超过 **1,000 行**；超限按职责拆分，且 Composable `.cppm` 文件名 stem 全局唯一。
 - 非 Composable 文件（如 `build.mcpp`、`src/session/`、`src/ssh/`）禁止包含区分大小写的 `Use` 子串，防止 `hcg` 误扫描。
 - 保持 `[build] sources = []`，由 `huxerui.rules::configure` 接管源码发现与 `hcg` / `hrc`；不手改 `target/`、`.mcpp/`、`.huxerui/` 或 `mcpp.lock`。
+- 使用 `mcpp`（构建、测试、打包、依赖调整或排错）时，必须先执行 `mcpp --agent-skill-doc` 保证其在当前上下文中；涉及具体子命令、依赖包、构建决策或报错码时，按需补充 `mcpp <cmd> --agent-skill-doc`、`mcpp info <pkg> --agent-skill-doc`、`mcpp why` 与 `mcpp explain`。
 - 阻塞网络 I/O 与 SSH 握手放入任务线程/协程，不阻塞 UI 线程；回调捕获状态句柄或 `weak_ptr`，不在组合期写 `State`。
 - SSH 安全底线：不得为“连通”默认关闭服务器 HostKey 校验；已知主机校验失败须明确提示并交由用户确认；密钥口令与认证凭据不写入明文日志。
 - 错误必须明确传播，不吞异常、不伪造成功；未在目标平台实测的功能不得宣称为已验收。

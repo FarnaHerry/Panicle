@@ -5,7 +5,7 @@ description: 修改 Paniterm 构建配置、mcpp 依赖、模块图、平台入�
 
 # 构建、依赖与验证
 
-命令在仓库根执行；先读 [mcpp.toml](../../mcpp.toml) 与 [build.mcpp](../../build.mcpp)，不切换用户默认工具链。
+命令在仓库根执行；首次使用 `mcpp` 前先执行 `mcpp --agent-skill-doc` 载入工具契约，再读 [mcpp.toml](../../mcpp.toml) 与 [build.mcpp](../../build.mcpp)，不切换用户默认工具链；排错或查子命令时配合 `mcpp <cmd> --agent-skill-doc`、`mcpp why` 与 `mcpp explain`。
 
 ## 构建边界
 

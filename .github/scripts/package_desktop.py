@@ -41,9 +41,15 @@ def refresh_metadata(tree: Path, legal_files: list[str]) -> None:
     metadata_path = require_file(tree / "mcpp-package.json")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     entries = {entry["path"]: entry for entry in metadata["files"]}
+    for relative, entry in entries.items():
+        path = tree / relative
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            entry["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     for relative in ("paniterm", "run.sh", *legal_files):
         path = tree / relative
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -54,7 +60,35 @@ def refresh_metadata(tree: Path, legal_files: list[str]) -> None:
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
-def linux_runtime(tree: Path) -> None:
+def strip_linux_debug_info(library: Path, *, verbose: bool = True) -> None:
+    """Strip DWARF debug sections from bundled Linux shared libraries safely."""
+    strip_tool = shutil.which("strip") or shutil.which("llvm-strip")
+    if not strip_tool:
+        return
+    targets = []
+    before_bytes = 0
+    for path in sorted(library.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        before_bytes += path.stat().st_size
+        if not (path.stat().st_mode & 0o200):
+            path.chmod(path.stat().st_mode | 0o200)
+        targets.append(path)
+    if not targets:
+        return
+    for offset in range(0, len(targets), 64):
+        chunk = targets[offset : offset + 64]
+        subprocess.run([strip_tool, "--strip-debug", *(str(p) for p in chunk)], check=True)
+    after_bytes = sum(path.stat().st_size for path in targets)
+    saved_mib = max(0, before_bytes - after_bytes) / (1024 * 1024)
+    if verbose:
+        print(f"Stripped {saved_mib:.2f} MiB of debug sections across {len(targets)} Linux runtime libraries")
+
+
+def linux_runtime(tree: Path, *, verbose: bool = True) -> None:
     program = require_file(tree / "bin" / "paniterm")
     library = tree / "lib"
     loader = require_file(library / "ld-linux-x86-64.so.2")
@@ -63,6 +97,7 @@ def linux_runtime(tree: Path) -> None:
     require_file(program.with_suffix(".resources") / "huxerui" / "resources.bin")
     if not (library / "gconv").is_dir():
         raise RuntimeError("Self-contained Linux package is missing glibc gconv modules")
+    strip_linux_debug_info(library, verbose=verbose)
     old = '--library-path "$here/lib"'
     new = f'--library-path "$here/lib:{HOST_LIBRARIES}"'
     resource_export = 'export HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"'
@@ -189,7 +224,7 @@ def main() -> None:
             refresh_metadata(payload, legal_files)
         verify_tree(payload)
         if extension == ".zip":
-            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
                 for path in sorted(payload.rglob("*")):
                     archive.write(path, arcname=path.relative_to(work))
             with zipfile.ZipFile(output) as archive:
