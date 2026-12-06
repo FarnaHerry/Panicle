@@ -7,8 +7,8 @@
 - **处理**：在 [mcpp.toml](../mcpp.toml) 的 Linux workspace 显式声明 `xim:glib` 与 `xim:fontconfig`，并在 [build.mcpp](../build.mcpp) 通过 `link_linux_xpkg_closure()` 追加 `-L` 与 `-Wl,-rpath`。
 
 ## 2. `huxerui.huxerui` 补丁变体冲突与 macOS `mcpp test`
-- **原因**：`mcpp` 要求同一构建图中指向同一依赖的所有边必须拥有相同的 `patches`。因为 `huxerui.terminal@0.1.0` 依赖未打补丁的 `huxerui.huxerui@0.5.5`，根 `mcpp.toml` 不能单独为 `huxerui.huxerui` 附加 `patches`。
-- **注意**：在 macOS 上若遇到 HuxerUI `0.5.5` 在 `mcpp test` 阶段因未链接 app 目标而报错，需从上游 `huxerui` 包版本修复或统一全部边，不可只在根清单单边打补丁。
+- **原因**：`mcpp` 要求同一构建图中指向同一依赖的所有边必须拥有相同的 `patches`，故根 `mcpp.toml` 不能单边挂载补丁。此外在 macOS 上，`huxerui.rules@0.5.5` 会无条件读取 `graph.json` 中的 `panicle` app 目标并生成 `${mcpp.target_file:panicle}` bundle 边，但 `mcpp test` 激活的目标集合仅包含测试目标，从而触发 `unknown target(s): panicle`。
+- **处理**：在 [build.mcpp](../build.mcpp) 中识别 macOS 测试构建（`MCPP_DEP_MCPPLIBS_MTEST_DIR` 非空），临时将测试用 `graph-test.json` 副本中的根包 `targets` 置空后再调用 `configure()`，保留 `hcg`/`hrc` 同时跳过缺失的 app bundle 步骤；`mcpp build` 与打包流程不受影响。
 
 ## 3. Linux 下 `compat.libssh2` 静态 `zlib` 与运行时 `libz.so.1` 符号重叠
 - **现象**：若启用 `compat.libssh2` 默认 `zlib` 特性，静态 `compat.zlib@1.3.2` 会与 Linux GTK4 运行时加载的 `libz.so.1` 产生 10 个符号重叠告警。
