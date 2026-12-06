@@ -63,15 +63,15 @@ View KeyManagerDialogContent(
                         .LineLimit(1),
                     Row {
                         entry.has_private && on_select_private_key
-                            ? View(Button(app::strings::keys_use)
-                                       .OnClick([ctx, on_select_private_key, priv_utf8] {
+                            ? View(Chip(app::images::icon_key, app::strings::keys_use, false)
+                                       .OnChanged([ctx, on_select_private_key, priv_utf8](bool) {
                                            on_select_private_key(priv_utf8);
                                            (void)ctx.Dismiss();
                                        }))
                             : View{},
                         !entry.public_key_line.empty()
-                            ? View(Button(app::strings::keys_copy_pub)
-                                       .OnClick([application, feedback, feedback_error, pub = entry.public_key_line] {
+                            ? View(Chip(app::images::icon_copy, app::strings::keys_copy_pub, false)
+                                       .OnChanged([application, feedback, feedback_error, pub = entry.public_key_line](bool) {
                                            if (auto cb = application.Clipboard()) {
                                                (void)cb->WriteText(pub);
                                            }
@@ -102,7 +102,8 @@ View KeyManagerDialogContent(
                             .Style({Font::Monospace(11.0F), colors.on_surface_variant})
                             .LineLimit(1),
                     }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-                    Button(app::strings::known_hosts_remove)
+                    IconButton(app::images::icon_delete, app::strings::known_hosts_remove)
+                        .With(Tooltip(app::strings::known_hosts_remove))
                         .OnClick([known_hosts, feedback, feedback_error, idx = kh.index] {
                             if (pssh::RemoveKnownHostEntry(idx)) {
                                 feedback_error = false;
@@ -121,6 +122,7 @@ View KeyManagerDialogContent(
         }
     }
 
+    const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     View feedback_view = View{};
     if (status_msg == "COPIED") {
         feedback_view = Text(app::strings::keys_copied).Style({Font::System(12.0F), colors.primary});
@@ -131,13 +133,15 @@ View KeyManagerDialogContent(
     return Column {
         Row {
             Text(app::strings::keys_title, TextRole::Title).With(Grow(1.0F)),
-            Button(app::strings::keys_close).OnClick([ctx] { (void)ctx.Dismiss(); }),
+            IconButton(app::images::icon_close, app::strings::keys_close)
+                .With(Tooltip(app::strings::keys_close))
+                .OnClick([ctx] { (void)ctx.Dismiss(); }),
         }.With(CrossAlign(CrossAxisAlignment::Center)),
-        Row {
-            Chip(app::strings::keys_tab_keys, active_tab == 0).OnChanged([tab_index](bool on) {
+        Flow {
+            Chip(app::images::icon_key, app::strings::keys_tab_keys, active_tab == 0).OnChanged([tab_index](bool on) {
                 if (on) tab_index = 0;
             }),
-            Chip(app::strings::keys_tab_known_hosts, active_tab == 1).OnChanged([tab_index, known_hosts](bool on) {
+            Chip(app::images::icon_shield, app::strings::keys_tab_known_hosts, active_tab == 1).OnChanged([tab_index, known_hosts](bool on) {
                 if (on) {
                     tab_index = 1;
                     known_hosts = pssh::ListKnownHosts();
@@ -145,45 +149,63 @@ View KeyManagerDialogContent(
             }),
         }.With(Spacing(theme.spacing.small)),
         active_tab == 0
-            ? Column {
-                  Text(app::strings::keys_compat_hint)
-                      .Style({Font::System(11.0F), colors.on_surface_variant}),
-                  Text(app::strings::keys_generate_title, TextRole::Label),
-                  Row {
-                      TextField(filename_input.Get())
-                          .Placeholder(app::strings::keys_filename)
-                          .Variant(TextFieldVariant::Outlined)
-                          .OnChanged([filename_input](const TextEditingValue& v) { filename_input = v; })
-                          .With(Grow(1.0F)),
-                      TextField(comment_input.Get())
-                          .Placeholder(app::strings::keys_comment)
-                          .Variant(TextFieldVariant::Outlined)
-                          .OnChanged([comment_input](const TextEditingValue& v) { comment_input = v; })
-                          .With(Grow(1.0F)),
-                      Button(app::strings::keys_generate_btn)
-                          .OnClick([filename_input, comment_input, keys, feedback, feedback_error] {
-                              const auto res = pssh::GenerateEcdsaKeyPair(
-                                  pssh::DefaultSshDir(),
-                                  filename_input.Get().text,
-                                  comment_input.Get().text);
-                              if (!res.Succeeded()) {
-                                  feedback_error = true;
-                                  feedback = res.Error().message;
-                                  return;
-                              }
-                              feedback_error = false;
-                              feedback = res.Value().fingerprint;
-                              keys = pssh::DiscoverSshKeys();
-                          }),
-                  }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Center)),
-              }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch))
+            ? [&]() -> View {
+                  View filename_field = TextField(filename_input.Get())
+                      .Placeholder(app::strings::keys_filename)
+                      .Variant(TextFieldVariant::Outlined)
+                      .OnChanged([filename_input](const TextEditingValue& v) { filename_input = v; });
+                  View comment_field = TextField(comment_input.Get())
+                      .Placeholder(app::strings::keys_comment)
+                      .Variant(TextFieldVariant::Outlined)
+                      .OnChanged([comment_input](const TextEditingValue& v) { comment_input = v; });
+                  View generate_btn = Button(app::strings::keys_generate_btn)
+                      .OnClick([filename_input, comment_input, keys, feedback, feedback_error] {
+                          const auto res = pssh::GenerateEcdsaKeyPair(
+                              pssh::DefaultSshDir(),
+                              filename_input.Get().text,
+                              comment_input.Get().text);
+                          if (!res.Succeeded()) {
+                              feedback_error = true;
+                              feedback = res.Error().message;
+                              return;
+                          }
+                          feedback_error = false;
+                          feedback = res.Value().fingerprint;
+                          keys = pssh::DiscoverSshKeys();
+                      });
+                  return Column {
+                      Text(app::strings::keys_compat_hint)
+                          .Style({Font::System(11.0F), colors.on_surface_variant}),
+                      Text(app::strings::keys_generate_title, TextRole::Label),
+                      is_compact
+                          ? View(Column {
+                                std::move(filename_field),
+                                Row {
+                                    std::move(comment_field).With(Grow(1.0F)),
+                                    std::move(generate_btn),
+                                }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Center)),
+                            }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+                          : View(Row {
+                                std::move(filename_field).With(Grow(1.0F)),
+                                std::move(comment_field).With(Grow(1.0F)),
+                                std::move(generate_btn),
+                            }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Center))),
+                  }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
+              }()
             : View{},
         std::move(feedback_view),
         ScrollView(
             Column(std::move(list_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
             .With(Grow(1.0F), ScrollBar{}),
-    }.With(Frame{.width = 580.0F, .height = 480.0F}, Padding(theme.spacing.large),
-           Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Stretch));
+    }.With(
+        Frame{
+            .width = is_compact ? 336.0F : 560.0F,
+            .height = is_compact ? 420.0F : 480.0F,
+            .max_width = 580.0F,
+        },
+        Padding(is_compact ? theme.spacing.medium : theme.spacing.large),
+        Spacing(theme.spacing.small),
+        CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 } // namespace

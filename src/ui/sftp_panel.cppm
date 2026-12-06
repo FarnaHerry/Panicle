@@ -322,12 +322,14 @@ export View SftpPanel(
                 .With(Grow(1.0F)),
             Text(tag).Style({Font::Monospace(11.0F), colors.on_surface_variant}),
             is_file
-                ? View(Button(app::strings::sftp_download)
+                ? View(IconButton(app::images::icon_download, app::strings::sftp_download)
+                           .With(Tooltip(app::strings::sftp_download))
                            .OnClick([sftp, state, picker, application, app_tasks, entry] {
                                StartDownloadEntry(sftp, state, picker, application, app_tasks, entry);
                            }))
                 : View{},
-            Button("×")
+            IconButton(app::images::icon_delete, app::strings::action_delete)
+                .With(Tooltip(app::strings::action_delete))
                 .OnClick([dialogs, sftp, state, tasks, entry, current_dir = cur.current_path] {
                     dialogs.Show(
                         app::strings::action_delete,
@@ -376,9 +378,11 @@ export View SftpPanel(
             Text(std::move(status_text))
                 .Style({Font::Monospace(11.0F), t.error.empty() ? colors.on_surface_variant : colors.error}),
             (!t.finished && t.cancel_flag)
-                ? View(Button(app::strings::sftp_cancel).OnClick([flag = t.cancel_flag] {
-                      flag->store(true, std::memory_order_release);
-                  }))
+                ? View(IconButton(app::images::icon_close, app::strings::sftp_cancel)
+                           .With(Tooltip(app::strings::sftp_cancel))
+                           .OnClick([flag = t.cancel_flag] {
+                               flag->store(true, std::memory_order_release);
+                           }))
                 : View{},
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)).Key(t.id));
     }
@@ -386,12 +390,16 @@ export View SftpPanel(
     return Column {
         Row {
             Text(app::strings::sftp_title, TextRole::Title).With(Grow(1.0F)),
-            Button(app::strings::sftp_up).OnClick([sftp, state, path_input, tasks, cur_path = cur.current_path] {
-                RefreshRemoteDir(sftp, state, path_input, tasks, pssh::ParentRemotePath(cur_path));
-            }),
-            Button(app::strings::sftp_refresh).OnClick([sftp, state, path_input, tasks, cur_path = cur.current_path] {
-                RefreshRemoteDir(sftp, state, path_input, tasks, cur_path);
-            }),
+            IconButton(app::images::icon_up, app::strings::sftp_up)
+                .With(Tooltip(app::strings::sftp_up))
+                .OnClick([sftp, state, path_input, tasks, cur_path = cur.current_path] {
+                    RefreshRemoteDir(sftp, state, path_input, tasks, pssh::ParentRemotePath(cur_path));
+                }),
+            IconButton(app::images::icon_refresh, app::strings::sftp_refresh)
+                .With(Tooltip(app::strings::sftp_refresh))
+                .OnClick([sftp, state, path_input, tasks, cur_path = cur.current_path] {
+                    RefreshRemoteDir(sftp, state, path_input, tasks, cur_path);
+                }),
         }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
         Row {
             TextField(path_input.Get())
@@ -402,19 +410,19 @@ export View SftpPanel(
                 })
                 .With(Grow(1.0F)),
         },
-        Row {
-            Button(app::strings::sftp_upload)
-                .OnClick([picker, sftp, state, path_input, app_tasks, tasks] {
+        Flow {
+            Chip(app::images::icon_upload, app::strings::sftp_upload, false)
+                .OnChanged([picker, sftp, state, path_input, app_tasks, tasks](bool) {
                     if (!picker || !picker->CanOpenFiles()) return;
                     tasks.Launch([picker, sftp, state, path_input, app_tasks]() -> Task<void> {
                         auto picked = co_await picker->OpenFilesAsync();
                         StartUploadFiles(sftp, state, path_input, app_tasks, std::move(picked));
                     });
-                })
-                .With(Grow(1.0F)),
-            Button(app::strings::sftp_mkdir).OnClick([dialogs, sftp, state, tasks] {
-                PromptNewFolder(dialogs, sftp, state, tasks);
-            }),
+                }),
+            Chip(app::images::icon_folder_add, app::strings::sftp_mkdir, false)
+                .OnChanged([dialogs, sftp, state, tasks](bool) {
+                    PromptNewFolder(dialogs, sftp, state, tasks);
+                }),
         }.With(Spacing(theme.spacing.small)),
         !cur.error.empty()
             ? View(Text(cur.error).Style({Font::System(12.0F), colors.error}))
@@ -426,17 +434,19 @@ export View SftpPanel(
         Divider(),
         Row {
             Text(app::strings::sftp_transfers, TextRole::Label).With(Grow(1.0F)),
-            Button(app::strings::sftp_clear_done).OnClick([state] {
-                state.Update([](SftpBrowserState& s) {
-                    std::erase_if(s.transfers, [](const TransferItem& item) { return item.finished; });
-                });
-            }),
+            IconButton(app::images::icon_delete, app::strings::sftp_clear_done)
+                .With(Tooltip(app::strings::sftp_clear_done))
+                .OnClick([state] {
+                    state.Update([](SftpBrowserState& s) {
+                        std::erase_if(s.transfers, [](const TransferItem& item) { return item.finished; });
+                    });
+                }),
         }.With(CrossAlign(CrossAxisAlignment::Center)),
         ScrollView(Column(std::move(transfer_rows)).With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)))
             .With(Frame{.height = 120.0F}, ScrollBar{}),
     }
         .With(
-            Frame{.width = 340.0F},
+            Grow(1.0F),
             Padding(theme.spacing.medium),
             Spacing(theme.spacing.small),
             CrossAlign(CrossAxisAlignment::Stretch),

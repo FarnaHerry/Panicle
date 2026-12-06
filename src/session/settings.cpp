@@ -30,6 +30,16 @@ std::string NormalizeLanguage(std::string_view lang) {
 
 } // namespace
 
+AppSettings NormalizeAppSettings(AppSettings settings) {
+    settings.language = NormalizeLanguage(settings.language);
+    settings.terminal_font_size = std::clamp(settings.terminal_font_size, 10, 24);
+    if (settings.default_username.empty()) settings.default_username = "root";
+    if (settings.default_port == 0) settings.default_port = 22;
+    settings.connect_timeout_ms = std::clamp(settings.connect_timeout_ms, 2000, 60'000);
+    if (settings.default_sftp_dir.empty()) settings.default_sftp_dir = ".";
+    return settings;
+}
+
 std::filesystem::path DefaultSettingsFilePath() {
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
         return *cfg / "panicle" / "settings.json";
@@ -54,16 +64,42 @@ AppSettings LoadAppSettings(const std::filesystem::path& path) {
         out.theme = ParseTheme(doc["theme"].get<std::string>());
     }
     if (doc.contains("language") && doc["language"].is_string()) {
-        out.language = NormalizeLanguage(doc["language"].get<std::string>());
+        out.language = doc["language"].get<std::string>();
     }
-    return out;
+    if (doc.contains("terminal_font_size") && doc["terminal_font_size"].is_number_integer()) {
+        out.terminal_font_size = doc["terminal_font_size"].get<int>();
+    }
+    if (doc.contains("default_username") && doc["default_username"].is_string()) {
+        out.default_username = doc["default_username"].get<std::string>();
+    }
+    if (doc.contains("default_port") && doc["default_port"].is_number_integer()) {
+        const int p = doc["default_port"].get<int>();
+        if (p > 0 && p <= 65535) out.default_port = static_cast<std::uint16_t>(p);
+    }
+    if (doc.contains("connect_timeout_ms") && doc["connect_timeout_ms"].is_number_integer()) {
+        out.connect_timeout_ms = doc["connect_timeout_ms"].get<int>();
+    }
+    if (doc.contains("default_sftp_dir") && doc["default_sftp_dir"].is_string()) {
+        out.default_sftp_dir = doc["default_sftp_dir"].get<std::string>();
+    }
+    if (doc.contains("close_to_tray") && doc["close_to_tray"].is_boolean()) {
+        out.close_to_tray = doc["close_to_tray"].get<bool>();
+    }
+    return NormalizeAppSettings(std::move(out));
 }
 
 bool SaveAppSettings(const AppSettings& settings, const std::filesystem::path& path) {
+    const AppSettings clean = NormalizeAppSettings(settings);
     nlohmann::json root = nlohmann::json::object();
     root["version"] = 1;
-    root["theme"] = std::string(ThemeToString(settings.theme));
-    root["language"] = NormalizeLanguage(settings.language);
+    root["theme"] = std::string(ThemeToString(clean.theme));
+    root["language"] = clean.language;
+    root["terminal_font_size"] = clean.terminal_font_size;
+    root["default_username"] = clean.default_username;
+    root["default_port"] = clean.default_port;
+    root["connect_timeout_ms"] = clean.connect_timeout_ms;
+    root["default_sftp_dir"] = clean.default_sftp_dir;
+    root["close_to_tray"] = clean.close_to_tray;
 
     std::error_code ec;
     const auto parent = path.parent_path();

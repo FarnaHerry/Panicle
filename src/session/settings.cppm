@@ -13,9 +13,17 @@ export enum class ThemePreference {
 export struct AppSettings {
     ThemePreference theme = ThemePreference::System;
     std::string language;
+    int terminal_font_size = 14;
+    std::string default_username = "root";
+    std::uint16_t default_port = 22;
+    int connect_timeout_ms = 10'000;
+    std::string default_sftp_dir = ".";
+    bool close_to_tray = true;
 
     bool operator==(const AppSettings&) const = default;
 };
+
+export AppSettings NormalizeAppSettings(AppSettings settings);
 
 export std::filesystem::path DefaultSettingsFilePath();
 

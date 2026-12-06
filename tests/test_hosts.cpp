@@ -96,9 +96,33 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
 
     expect(ps::LoadAppSettings(file) == ps::AppSettings{});
 
-    const ps::AppSettings custom{.theme = ps::ThemePreference::Dark, .language = "zh"};
+    const ps::AppSettings custom{
+        .theme = ps::ThemePreference::Dark,
+        .language = "zh",
+        .terminal_font_size = 16,
+        .default_username = "deploy",
+        .default_port = 2222,
+        .connect_timeout_ms = 15'000,
+        .default_sftp_dir = "/srv",
+        .close_to_tray = false,
+    };
     expect(ps::SaveAppSettings(custom, file));
     expect(ps::LoadAppSettings(file) == custom);
+
+    const ps::AppSettings clamped = ps::NormalizeAppSettings(ps::AppSettings{
+        .language = "fr",
+        .terminal_font_size = 4,
+        .default_username = "",
+        .default_port = 0,
+        .connect_timeout_ms = 500,
+        .default_sftp_dir = "",
+    });
+    expect(clamped.language.empty());
+    expect(eq(clamped.terminal_font_size, 10));
+    expect(eq(clamped.default_username, std::string("root")));
+    expect(eq(clamped.default_port, std::uint16_t{22}));
+    expect(eq(clamped.connect_timeout_ms, 2000));
+    expect(eq(clamped.default_sftp_dir, std::string(".")));
 
     std::filesystem::remove_all(dir, ec);
 }};
