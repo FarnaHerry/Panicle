@@ -46,6 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m py_compile .github/scripts/*.py
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
           if rg -n '^#' src/ui/ src/session/ src/ssh/*.cppm; then
             echo "ERROR: preprocessor directive found in pure module unit" >&2
             exit 1

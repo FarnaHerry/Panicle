@@ -3,6 +3,7 @@ target/
 compile_commands.json
 .huxerui/
 dist/
+_site/
 __pycache__/
 *.py[cod]
 .DS_Store

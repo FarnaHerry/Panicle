@@ -1,0 +1,175 @@
+"""Build the Pages download site and signed repositories from public stable Releases."""
+
+import argparse
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from urllib.parse import quote
+
+
+STABLE_VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+LABELS = {
+    "linux-x86_64.tar.gz": "Linux x86_64 · 便携归档",
+    "linux-amd64.deb": "Debian / Ubuntu amd64 · deb",
+    "linux-x86_64.rpm": "Fedora / RPM x86_64 · rpm",
+    "windows-x86_64.zip": "Windows x86_64 · zip",
+    "macos-arm64.tar.gz": "macOS arm64 · 未公证归档",
+}
+
+
+def stable_releases(releases):
+    selected = []
+    tags = set()
+    for release in releases:
+        if release["draft"] or release["prerelease"]:
+            continue
+        tag = release["tag_name"]
+        if not STABLE_VERSION.fullmatch(tag):
+            continue
+        if tag in tags:
+            raise ValueError(f"Duplicate stable release: {tag}")
+        tags.add(tag)
+        selected.append(release)
+    return sorted(selected, key=lambda item: tuple(map(int, item["tag_name"][1:].split("."))), reverse=True)
+
+
+def parse_checksums(text: str):
+    sums = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]*)", line)
+        if match is None or match[2] in sums:
+            raise ValueError("Malformed or duplicate SHA256SUMS entry")
+        sums[match[2]] = match[1]
+    if not sums:
+        raise ValueError("Empty SHA256SUMS")
+    return sums
+
+
+def verify_package(path: Path, expected: str) -> None:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+        raise ValueError(f"Missing, empty or symlinked release asset: {path}")
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != expected:
+        raise ValueError(f"Release checksum mismatch: {path.name}")
+
+
+def download_assets(repository: str, release, destination: Path, names) -> None:
+    command = ["gh", "release", "download", release["tag_name"], "--repo", repository, "--dir", str(destination)]
+    for name in names:
+        command += ["--pattern", name]
+    subprocess.run(command, check=True)
+
+
+def collect_releases(repository: str, releases, directory: Path):
+    """Download only repository packages; leave large portable archives on Releases."""
+    selected = stable_releases(releases)
+    for release in selected:
+        version = release["tag_name"][1:]
+        assets = {asset["name"] for asset in release["assets"]}
+        if len(assets) != len(release["assets"]):
+            raise ValueError(f"Duplicate assets in {release['tag_name']}")
+        expected = {f"panicle-{version}-{suffix}" for suffix in LABELS}
+        visible = sorted(assets & expected)
+        if not visible:
+            raise ValueError(f"Stable release has no recognized Panicle assets: {version}")
+        native = {f"panicle-{version}-linux-amd64.deb", f"panicle-{version}-linux-x86_64.rpm"}
+        if assets & native and not native <= assets:
+            raise ValueError(f"Incomplete deb/rpm release: {version}")
+        if "SHA256SUMS" not in assets:
+            raise ValueError(f"Missing SHA256SUMS for stable release: {version}")
+        folder = directory / version
+        folder.mkdir(parents=True)
+        download_assets(repository, release, folder, ["SHA256SUMS", *sorted(assets & native)])
+        sums = parse_checksums((folder / "SHA256SUMS").read_text(encoding="utf-8"))
+        if not set(visible) <= sums.keys():
+            raise ValueError(f"Release assets are missing checksums: {version}")
+        for name in sorted(assets & native):
+            verify_package(folder / name, sums[name])
+        release["downloads"] = visible
+    return selected
+
+
+def render_site(repository: str, base_url: str, releases, output: Path, fingerprint: str) -> None:
+    source = Path(__file__).resolve().parents[2]
+    shutil.copy2(source / "website/style.css", output / "style.css")
+    shutil.copy2(source / "platform/linux/package/panicle.svg", output / "icon.svg")
+    shutil.copy2(source / "LICENSE", output / "LICENSE")
+    shutil.copy2(source / "NOTICE", output / "NOTICE")
+    (output / "licenses").mkdir()
+    for path in sorted((source / "licenses").glob("*.txt")):
+        shutil.copy2(path, output / "licenses" / path.name)
+    template = (source / "website/index.html").read_text(encoding="utf-8")
+    cards = []
+    if releases:
+        release = releases[0]
+        version = release["tag_name"][1:]
+        status = f"最新稳定版：v{version}。请先核对同一 Release 的 SHA256SUMS。"
+        for name in release["downloads"]:
+            label = LABELS[name.removeprefix(f"panicle-{version}-")]
+            url = f"https://github.com/{repository}/releases/download/v{version}/{quote(name)}"
+            cards.append(f'<li><a href="{html.escape(url, quote=True)}">{html.escape(label)}</a></li>')
+        sums_url = f"https://github.com/{repository}/releases/download/v{version}/SHA256SUMS"
+        cards.append(f'<li><a href="{sums_url}">SHA256SUMS · v{version}</a></li>')
+    else:
+        status = "尚无公开的稳定版本。签名仓库已就绪；首个稳定 Release 发布后会自动收录安装包。"
+    replacements = {
+        "@BASE_URL@": html.escape(base_url, quote=True),
+        "@REPOSITORY@": html.escape(repository, quote=True),
+        "@STATUS@": html.escape(status),
+        "@DOWNLOADS@": f'<ul class="downloads" role="list">{"".join(cards)}</ul>' if cards else "",
+        "@FINGERPRINT@": html.escape(fingerprint),
+    }
+    for token, value in replacements.items():
+        template = template.replace(token, value)
+    (output / "index.html").write_text(template, encoding="utf-8", newline="\n")
+    (output / ".nojekyll").touch()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--base-url", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--downloads", type=Path, required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
+        parser.error("Expected an owner/repository GitHub identity")
+    base_url = args.base_url.rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_.-]+)*", base_url):
+        parser.error("Pages base URL must be an HTTPS origin/path without query, fragment or shell characters")
+    if args.output.exists() or args.downloads.exists():
+        parser.error("Output and download directories must be new to prevent publishing stale packages")
+    fingerprint = os.environ["REPOSITORY_GPG_FINGERPRINT"]
+    if not re.fullmatch(r"[0-9A-F]{40}", fingerprint):
+        parser.error("Expected a full OpenPGP v4 signing-key fingerprint")
+    response = subprocess.check_output(
+        ["gh", "api", "--paginate", "--slurp", f"repos/{args.repository}/releases"],
+        text=True,
+    )
+    releases = [release for page in json.loads(response) for release in page]
+    args.downloads.mkdir(parents=True)
+    selected = collect_releases(args.repository, releases, args.downloads)
+    subprocess.run(
+        [
+            "python3",
+            str(Path(__file__).with_name("build_repositories.py")),
+            "--input",
+            str(args.downloads),
+            "--output",
+            str(args.output),
+            "--base-url",
+            base_url,
+        ],
+        check=True,
+    )
+    render_site(args.repository, base_url, selected, args.output, fingerprint)
+
+
+if __name__ == "__main__":
+    main()

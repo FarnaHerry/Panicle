@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Panicle 跨平台 SSH 客户端下载、签名 Debian/Ubuntu APT 与 Fedora/RHEL RPM 软件仓库。">
+  <meta name="color-scheme" content="light dark">
+  <title>下载与软件仓库 · Panicle</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a class="skip-link" href="#content">跳到正文</a>
+    <a class="brand" href="./"><img src="icon.svg" width="40" height="40" alt="">Panicle</a>
+    <nav aria-label="主导航">
+      <a href="#downloads">下载</a>
+      <a href="#repositories">Linux 软件仓库</a>
+      <a href="https://github.com/@REPOSITORY@">源码</a>
+    </nav>
+  </header>
+  <main>
+    <h1 id="content" tabindex="-1">跨平台模块化 SSH 客户端。</h1>
+    <p class="intro">基于 C++23 Modules、mcpp、HuxerUI、Lib-Terminal 与 libssh2 构建，支持多标签终端会话、已知主机指纹确认与本地主机书签。</p>
+
+    <section id="downloads">
+      <h2>下载</h2>
+      <p>@STATUS@</p>
+      @DOWNLOADS@
+      <p><a href="https://github.com/@REPOSITORY@/releases">全部版本与发行说明</a> · <a href="https://github.com/@REPOSITORY@/actions/workflows/ci.yml">查看 CI 结果</a></p>
+      <ul>
+        <li>macOS 归档未使用 Developer ID 签名，也未经公证。</li>
+        <li>CI 构建与单元测试覆盖模块边界、主机配置持久化与隔离回环验证。</li>
+      </ul>
+    </section>
+
+    <section id="repositories">
+      <h2>Linux 软件仓库</h2>
+      <p>仅收录公开的稳定 Release；预发布版本不会进入稳定仓库。当前架构为 amd64 / x86_64。</p>
+      <p>仓库签名密钥指纹：<code class="fingerprint">@FINGERPRINT@</code>。请从源码仓库中的 <a href="https://github.com/@REPOSITORY@/blob/main/website/panicle.asc">公开密钥</a>独立核对，不要禁用签名检查。</p>
+
+      <h3 id="apt-title">Debian / Ubuntu · APT</h3>
+      <p>先安装 <code>curl</code> 与 <code>ca-certificates</code>，再执行：</p>
+      <pre tabindex="0" role="region" aria-labelledby="apt-title"><code>sudo install -d -m 0755 /etc/apt/keyrings
+curl --fail --location --proto '=https' '@BASE_URL@/apt/panicle.asc' \
+  | sudo tee /etc/apt/keyrings/panicle.asc &gt; /dev/null
+sudo chmod 0644 /etc/apt/keyrings/panicle.asc
+printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/panicle.asc] @BASE_URL@/apt stable main' \
+  | sudo tee /etc/apt/sources.list.d/panicle.list
+sudo apt update
+sudo apt install panicle</code></pre>
+      <p><a href="apt/dists/stable/InRelease">APT 签名索引</a> · <a href="apt/panicle.asc">APT 公开密钥</a></p>
+
+      <h3 id="rpm-title">Fedora / RPM · DNF</h3>
+      <pre tabindex="0" role="region" aria-labelledby="rpm-title"><code>sudo curl --fail --location --proto '=https' \
+  '@BASE_URL@/rpm/panicle.repo' --output /etc/yum.repos.d/panicle.repo
+sudo dnf install panicle</code></pre>
+      <p>首次导入密钥时核对上方指纹。配置同时启用包签名 <code>gpgcheck=1</code> 和元数据签名 <code>repo_gpgcheck=1</code>。</p>
+      <p><a href="rpm/panicle.repo">DNF 仓库配置</a> · <a href="rpm/x86_64/repodata/repomd.xml.asc">RPM 元数据签名</a> · <a href="rpm/panicle.asc">RPM 公开密钥</a></p>
+    </section>
+  </main>
+  <footer>
+    <p>Panicle contributors · <a href="LICENSE">Apache-2.0</a> · <a href="NOTICE">第三方归属与许可</a> · <a href="https://github.com/@REPOSITORY@/blob/main/README.md">使用与发布说明</a></p>
+  </footer>
+</body>
+</html>

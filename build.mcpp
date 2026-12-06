@@ -1,6 +1,12 @@
+#if defined(__linux__)
+#include <cstdlib>
+#endif
+
 import std;
 import mcpp;
 import huxerui.rules;
+import mcpp.dist.deb;
+import mcpp.dist.rpm;
 
 namespace {
 
@@ -28,5 +34,33 @@ void link_linux_xpkg_closure() {
 
 int main() {
     link_linux_xpkg_closure();
+    mcpp::rerun_if_changed(".github/scripts/package_linux.py");
+    mcpp::rerun_if_changed(".github/scripts/package_desktop.py");
+    mcpp::rerun_if_env_changed("PANICLE_NATIVE_PACKAGE_VERSION");
+#if defined(__linux__)
+    const std::string format = mcpp::pack_format();
+    if (format == "deb" || format == "rpm") {
+        if (::setenv("MCPP_PACK_FORMAT", "", 1) != 0) return 1;
+        const bool configured = huxerui::rules::configure({ .resources = "resources" });
+        if (::setenv("MCPP_PACK_FORMAT", format.c_str(), 1) != 0 || !configured) return 1;
+        if (std::system("cd \"$MCPP_MANIFEST_DIR\" && python3 .github/scripts/package_linux.py --prepare-stage") != 0)
+            return 1;
+        mcpp::dist::linux_package::options package;
+        package.target = "panicle";
+        package.name = "panicle";
+        package.app_name = "Panicle";
+        package.categories = {"Network", "System", "TerminalEmulator"};
+        package.icon = std::string(mcpp::manifest_dir()) + "/platform/linux/package/panicle.svg";
+        if (format == "rpm") package.depends = {"/bin/sh"};
+        if (const char* version = std::getenv("PANICLE_NATIVE_PACKAGE_VERSION")) package.version = version;
+        auto plan = mcpp::dist::linux_package::plan_for(format, package);
+        if (plan) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(mcpp::pack_stage_dir())) {
+                if (entry.is_regular_file() || entry.is_symlink()) plan.inputs.push_back(entry.path().string());
+            }
+        }
+        return mcpp::dist::linux_package::submit(plan) ? 0 : 1;
+    }
+#endif
     return huxerui::rules::configure({ .resources = "resources" }) ? 0 : 1;
 }

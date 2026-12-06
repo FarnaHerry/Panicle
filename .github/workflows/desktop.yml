@@ -81,6 +81,26 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/package_desktop.py "$DESKTOP_SLUG"
 
+      - name: Install native Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y binutils dpkg-dev rpm rpm2cpio cpio
+
+      - name: Package and verify deb and rpm
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/package_linux.py
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Linux'
+        with:
+          name: panicle-linux-packages
+          path: |
+            dist/panicle-*-linux-amd64.deb
+            dist/panicle-*-linux-x86_64.rpm
+          if-no-files-found: error
+          compression-level: 0
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: panicle-${{ matrix.slug }}

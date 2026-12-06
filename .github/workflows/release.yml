@@ -88,6 +88,8 @@ jobs:
           version = os.environ['RELEASE_VERSION']
           expected = {
               f'panicle-{version}-linux-x86_64.tar.gz',
+              f'panicle-{version}-linux-amd64.deb',
+              f'panicle-{version}-linux-x86_64.rpm',
               f'panicle-{version}-windows-x86_64.zip',
               f'panicle-{version}-macos-arm64.tar.gz',
           }
@@ -126,3 +128,16 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" "${args[@]}" dist/*
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$latest"
+
+  pages:
+    name: Update stable download site and Linux repositories
+    needs: [validate, publish]
+    if: needs.validate.outputs.prerelease == 'false'
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    secrets:
+      REPOSITORY_GPG_PRIVATE_KEY: ${{ secrets.REPOSITORY_GPG_PRIVATE_KEY }}
+      REPOSITORY_GPG_PASSPHRASE: ${{ secrets.REPOSITORY_GPG_PASSPHRASE }}

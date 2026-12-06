@@ -16,7 +16,7 @@
 | [resources/strings/](resources/strings/) | 中英文界面文案，由 `hrc` 编译为 `app.resources` 模块 |
 | [tests/](tests/) | `mcpplibs.mtest` 单元测试与无头布局/传输验证 |
 | [project-memory/](project-memory/README.md) | 架构现状、设计决策与已验证坑点 |
-| [.github/workflows/](.github/workflows/) | 三平台 CI 验证（`ci.yml`）与 Tag 自动发布（`release.yml`） |
+| [.github/workflows/](.github/workflows/) | 三平台 CI（`ci.yml`）、Tag 发布（`release.yml`）与 Pages / APT / RPM 源（`pages.yml`） |
 
 ## 按任务必读
 
