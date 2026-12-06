@@ -1,8 +1,8 @@
-export module panicle.settings;
+export module paniterm.settings;
 
 import std;
 
-namespace panicle::session {
+namespace paniterm::session {
 
 export enum class ThemePreference {
     System,
@@ -33,4 +33,4 @@ export bool SaveAppSettings(
     const AppSettings& settings,
     const std::filesystem::path& path = DefaultSettingsFilePath());
 
-} // namespace panicle::session
+} // namespace paniterm::session

@@ -1,18 +1,18 @@
-export module panicle.ui.settings;
+export module paniterm.ui.settings;
 
 import std;
 import mcpplibs.os;
 import huxerui;
 import app.resources;
-import panicle.hosts;
-import panicle.settings;
-import panicle.ssh;
+import paniterm.hosts;
+import paniterm.settings;
+import paniterm.ssh;
 
 using namespace huxerui;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 namespace {
 
@@ -317,4 +317,4 @@ export View SettingsPage(
         .With(Grow(1.0F), ScrollBar{}, Background(colors.background));
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

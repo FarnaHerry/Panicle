@@ -1,10 +1,10 @@
-export module panicle.hosts;
+export module paniterm.hosts;
 
 import std;
-import panicle.ssh;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.transport;
 
-namespace panicle::session {
+namespace paniterm::session {
 
 export enum class SessionProtocol {
     Ssh,
@@ -26,16 +26,16 @@ export struct SavedHost {
     std::string host;
     std::uint16_t port = 22;
     std::string username;
-    panicle::ssh::AuthMethod auth = panicle::ssh::AuthMethod::Auto;
+    paniterm::ssh::AuthMethod auth = paniterm::ssh::AuthMethod::Auto;
     std::string private_key_path;
     std::string default_remote_dir;
     std::string jump_host_id;
-    std::vector<panicle::ssh::SshTunnelRule> tunnels;
-    std::optional<panicle::transport::SerialConfig> serial_config;
-    std::optional<panicle::transport::TcpConfig> tcp_config;
-    std::optional<panicle::transport::UnixSocketConfig> unix_socket_config;
-    std::optional<panicle::transport::ContainerConfig> container_config;
-    std::optional<panicle::transport::WslConfig> wsl_config;
+    std::vector<paniterm::ssh::SshTunnelRule> tunnels;
+    std::optional<paniterm::transport::SerialConfig> serial_config;
+    std::optional<paniterm::transport::TcpConfig> tcp_config;
+    std::optional<paniterm::transport::UnixSocketConfig> unix_socket_config;
+    std::optional<paniterm::transport::ContainerConfig> container_config;
+    std::optional<paniterm::transport::WslConfig> wsl_config;
 
     bool operator==(const SavedHost&) const = default;
 };
@@ -60,7 +60,7 @@ export std::string MakeSerialHostId(std::string_view port_name);
 export std::string MakeTcpHostId(SessionProtocol protocol, std::string_view host, std::uint16_t port);
 export std::string MakeUnixSocketHostId(std::string_view socket_path);
 export std::string MakeContainerHostId(
-    panicle::transport::ContainerRuntime runtime,
+    paniterm::transport::ContainerRuntime runtime,
     std::string_view container_name);
 export std::string MakeWslHostId(std::string_view distro);
 
@@ -76,4 +76,4 @@ export JumpChainResult ResolveJumpChain(
     std::string_view first_jump_id,
     std::string_view target_host_id = {});
 
-} // namespace panicle::session
+} // namespace paniterm::session

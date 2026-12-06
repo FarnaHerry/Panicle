@@ -10,12 +10,12 @@ module;
 #endif
 #include <libssh2.h>
 
-module panicle.ssh.state;
+module paniterm.ssh.state;
 
 import std;
 import asio;
 
-namespace panicle::ssh::detail {
+namespace paniterm::ssh::detail {
 
 namespace {
 
@@ -276,4 +276,4 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
     co_return std::string();
 }
 
-} // namespace panicle::ssh::detail
+} // namespace paniterm::ssh::detail

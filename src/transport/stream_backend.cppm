@@ -1,10 +1,10 @@
-export module panicle.transport.detail;
+export module paniterm.transport.detail;
 
 import std;
 import huxerui;
 import huxerui.terminal;
 
-namespace panicle::transport::detail {
+namespace paniterm::transport::detail {
 
 namespace ht = huxerui::terminal;
 
@@ -47,4 +47,4 @@ export std::unique_ptr<ht::TerminalBackend> CreateStreamTerminalBackend(
     std::unique_ptr<ByteStreamAdapter> adapter,
     StreamLineOptions options = {});
 
-} // namespace panicle::transport::detail
+} // namespace paniterm::transport::detail

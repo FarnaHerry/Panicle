@@ -1,14 +1,14 @@
-module panicle.hosts;
+module paniterm.hosts;
 
 import std;
 import mcpplibs.os;
 import nlohmann.json;
-import panicle.ssh;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.transport;
 
-namespace panicle::session {
+namespace paniterm::session {
 
-namespace pt = panicle::transport;
+namespace pt = paniterm::transport;
 
 namespace {
 
@@ -102,33 +102,33 @@ pt::SerialFlowControl ParseFlow(std::string_view text) noexcept {
     return pt::SerialFlowControl::None;
 }
 
-std::string_view AuthToString(panicle::ssh::AuthMethod auth) noexcept {
+std::string_view AuthToString(paniterm::ssh::AuthMethod auth) noexcept {
     switch (auth) {
-        case panicle::ssh::AuthMethod::Auto: return "auto";
-        case panicle::ssh::AuthMethod::PublicKey: return "publickey";
-        case panicle::ssh::AuthMethod::Password: return "password";
-        case panicle::ssh::AuthMethod::KeyboardInteractive: return "keyboard-interactive";
+        case paniterm::ssh::AuthMethod::Auto: return "auto";
+        case paniterm::ssh::AuthMethod::PublicKey: return "publickey";
+        case paniterm::ssh::AuthMethod::Password: return "password";
+        case paniterm::ssh::AuthMethod::KeyboardInteractive: return "keyboard-interactive";
     }
     return "auto";
 }
 
-panicle::ssh::AuthMethod ParseAuth(std::string_view text) noexcept {
-    if (text == "publickey") return panicle::ssh::AuthMethod::PublicKey;
-    if (text == "password") return panicle::ssh::AuthMethod::Password;
-    if (text == "keyboard-interactive") return panicle::ssh::AuthMethod::KeyboardInteractive;
-    return panicle::ssh::AuthMethod::Auto;
+paniterm::ssh::AuthMethod ParseAuth(std::string_view text) noexcept {
+    if (text == "publickey") return paniterm::ssh::AuthMethod::PublicKey;
+    if (text == "password") return paniterm::ssh::AuthMethod::Password;
+    if (text == "keyboard-interactive") return paniterm::ssh::AuthMethod::KeyboardInteractive;
+    return paniterm::ssh::AuthMethod::Auto;
 }
 
 } // namespace
 
 std::filesystem::path DefaultHostsFilePath() {
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "panicle" / "hosts.json";
+        return *cfg / "paniterm" / "hosts.json";
     }
     if (const auto home = mcpplibs::os::dirs::home(); home.has_value() && !home->empty()) {
-        return *home / ".config" / "panicle" / "hosts.json";
+        return *home / ".config" / "paniterm" / "hosts.json";
     }
-    return mcpplibs::os::dirs::temp() / "panicle" / "hosts.json";
+    return mcpplibs::os::dirs::temp() / "paniterm" / "hosts.json";
 }
 
 std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username) {
@@ -338,13 +338,13 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
         if (entry.contains("tunnels") && entry["tunnels"].is_array()) {
             for (const auto& tentry : entry["tunnels"]) {
                 if (!tentry.is_object()) continue;
-                panicle::ssh::SshTunnelRule r;
+                paniterm::ssh::SshTunnelRule r;
                 if (tentry.contains("id") && tentry["id"].is_string()) {
                     r.id = tentry["id"].get<std::string>();
                 }
                 if (tentry.contains("kind") && tentry["kind"].is_string() &&
                     tentry["kind"].get<std::string>() == "socks5") {
-                    r.kind = panicle::ssh::TunnelKind::DynamicSocks5;
+                    r.kind = paniterm::ssh::TunnelKind::DynamicSocks5;
                 }
                 if (tentry.contains("listen_host") && tentry["listen_host"].is_string()) {
                     r.listen_host = tentry["listen_host"].get<std::string>();
@@ -363,8 +363,8 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
                 if (tentry.contains("auto_start") && tentry["auto_start"].is_boolean()) {
                     r.auto_start = tentry["auto_start"].get<bool>();
                 }
-                if (r.id.empty()) r.id = panicle::ssh::MakeTunnelRuleId();
-                if (panicle::ssh::ValidateTunnelRule(r).ok) {
+                if (r.id.empty()) r.id = paniterm::ssh::MakeTunnelRuleId();
+                if (paniterm::ssh::ValidateTunnelRule(r).ok) {
                     item.tunnels.push_back(std::move(r));
                 }
             }
@@ -484,7 +484,7 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
             for (const auto& r : h.tunnels) {
                 nlohmann::json robj = nlohmann::json::object();
                 robj["id"] = r.id;
-                robj["kind"] = r.kind == panicle::ssh::TunnelKind::DynamicSocks5 ? "socks5" : "local";
+                robj["kind"] = r.kind == paniterm::ssh::TunnelKind::DynamicSocks5 ? "socks5" : "local";
                 robj["listen_host"] = r.listen_host;
                 robj["listen_port"] = r.listen_port;
                 if (!r.target_host.empty()) robj["target_host"] = r.target_host;
@@ -612,4 +612,4 @@ JumpChainResult ResolveJumpChain(
     return result;
 }
 
-} // namespace panicle::session
+} // namespace paniterm::session

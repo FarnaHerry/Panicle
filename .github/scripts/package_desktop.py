@@ -41,7 +41,7 @@ def refresh_metadata(tree: Path, legal_files: list[str]) -> None:
     metadata_path = require_file(tree / "mcpp-package.json")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     entries = {entry["path"]: entry for entry in metadata["files"]}
-    for relative in ("panicle", "run.sh", *legal_files):
+    for relative in ("paniterm", "run.sh", *legal_files):
         path = tree / relative
         if not path.is_file():
             continue
@@ -55,7 +55,7 @@ def refresh_metadata(tree: Path, legal_files: list[str]) -> None:
 
 
 def linux_runtime(tree: Path) -> None:
-    program = require_file(tree / "bin" / "panicle")
+    program = require_file(tree / "bin" / "paniterm")
     library = tree / "lib"
     loader = require_file(library / "ld-linux-x86-64.so.2")
     require_file(library / "libc.so.6")
@@ -65,8 +65,8 @@ def linux_runtime(tree: Path) -> None:
         raise RuntimeError("Self-contained Linux package is missing glibc gconv modules")
     old = '--library-path "$here/lib"'
     new = f'--library-path "$here/lib:{HOST_LIBRARIES}"'
-    resource_export = 'export HUXERUI_RESOURCES_DIR="$here/bin/panicle.resources"'
-    for name in ("panicle", "run.sh"):
+    resource_export = 'export HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"'
+    for name in ("paniterm", "run.sh"):
         launcher = require_file(tree / name)
         text = launcher.read_text(encoding="utf-8")
         if old not in text:
@@ -91,7 +91,7 @@ def linux_runtime(tree: Path) -> None:
 
 
 def windows_runtime(tree: Path) -> None:
-    program = find_program(tree, "panicle.exe")
+    program = find_program(tree, "paniterm.exe")
     require_file(program.with_suffix(".resources") / "huxerui" / "resources.bin")
     filenames = {path.name.lower() for path in program.parent.iterdir() if path.is_file()}
     for name in ("vcruntime140.dll", "msvcp140.dll"):
@@ -101,7 +101,7 @@ def windows_runtime(tree: Path) -> None:
 
 def macos_bundle(work: Path, payload: Path, profile: str) -> None:
     result = subprocess.run(
-        ["mcpp", "pack", "panicle", "--profile", profile, "--pkg-format", "dmg", "--message-format", "json"],
+        ["mcpp", "pack", "paniterm", "--profile", profile, "--pkg-format", "dmg", "--message-format", "json"],
         check=True,
         stdout=subprocess.PIPE,
         text=True,
@@ -118,7 +118,7 @@ def macos_bundle(work: Path, payload: Path, profile: str) -> None:
         if len(apps) != 1:
             raise RuntimeError(f"Expected one .app bundle in {mount}, found {apps}")
         app_src = apps[0]
-        require_file(app_src / "Contents" / "MacOS" / "panicle")
+        require_file(app_src / "Contents" / "MacOS" / "paniterm")
         shutil.copytree(app_src, payload / app_src.name, symlinks=True)
     finally:
         subprocess.run(["hdiutil", "detach", str(mount)], check=True)
@@ -126,7 +126,7 @@ def macos_bundle(work: Path, payload: Path, profile: str) -> None:
     require_file(app / "Contents" / "Info.plist")
     with (app / "Contents" / "Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
-    if info.get("CFBundleExecutable") != "panicle" or info.get("CFBundleIdentifier") != "io.github.farnaherry.panicle":
+    if info.get("CFBundleExecutable") != "paniterm" or info.get("CFBundleIdentifier") != "io.github.paniterm.paniterm":
         raise RuntimeError("Incorrect macOS bundle identity")
     resources = list((app / "Contents" / "Resources").rglob("resources.bin"))
     if len(resources) != 1:
@@ -146,11 +146,11 @@ def main() -> None:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
         raise RuntimeError(f"Unsafe package version: {version!r}")
     extension = ".zip" if args.platform == "windows-x86_64" else ".tar.gz"
-    stem = f"panicle-{version}-{args.platform}"
+    stem = f"paniterm-{version}-{args.platform}"
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     output = dist / f"{stem}{extension}"
-    with tempfile.TemporaryDirectory(prefix="panicle-package-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="paniterm-package-") as temporary:
         work = Path(temporary)
         payload = work / stem
         if args.platform == "macos-arm64":
@@ -158,7 +158,7 @@ def main() -> None:
             macos_bundle(work, payload, args.profile)
         else:
             command = [
-                "mcpp", "pack", "panicle", "--profile", args.profile, "--pkg-format", "dir",
+                "mcpp", "pack", "paniterm", "--profile", args.profile, "--pkg-format", "dir",
                 "--message-format", "json",
             ]
             if args.platform == "linux-x86_64":

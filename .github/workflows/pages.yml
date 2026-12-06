@@ -12,7 +12,7 @@ on:
       - 'LICENSE'
       - 'NOTICE'
       - 'licenses/**'
-      - 'platform/linux/package/panicle.svg'
+      - 'platform/linux/package/paniterm.svg'
   release:
     types: [published, edited, deleted]
   workflow_dispatch:
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: panicle-pages
+  group: paniterm-pages
   cancel-in-progress: false
 
 jobs:
@@ -58,15 +58,15 @@ jobs:
       - name: Import dedicated repository signing key
         env:
           PRIVATE_KEY: ${{ secrets.REPOSITORY_GPG_PRIVATE_KEY }}
-          GNUPGHOME: ${{ runner.temp }}/panicle-gnupg
+          GNUPGHOME: ${{ runner.temp }}/paniterm-gnupg
         shell: bash
         run: |
           set -euo pipefail
           test -n "$PRIVATE_KEY" || { echo 'Repository signing key is required' >&2; exit 1; }
-          test -f website/panicle.asc || { echo 'Committed public key website/panicle.asc is missing' >&2; exit 1; }
+          test -f website/paniterm.asc || { echo 'Committed public key website/paniterm.asc is missing' >&2; exit 1; }
           install -d -m 0700 "$GNUPGHOME"
           printf '%s\n' "$PRIVATE_KEY" | gpg --batch --import
-          expected=$(gpg --batch --show-keys --with-colons website/panicle.asc | awk -F: '$1 == "fpr" {print $10; exit}')
+          expected=$(gpg --batch --show-keys --with-colons website/paniterm.asc | awk -F: '$1 == "fpr" {print $10; exit}')
           actual=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" {print $10; exit}')
           if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
             echo 'Signing key does not match the committed public key' >&2
@@ -84,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/build_pages.py --repository "$REPOSITORY" --base-url "$BASE_URL" \
-            --output _site --downloads "$RUNNER_TEMP/panicle-release-downloads"
+            --output _site --downloads "$RUNNER_TEMP/paniterm-release-downloads"
 
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
@@ -93,7 +93,7 @@ jobs:
       - name: Remove imported signing key
         if: always()
         env:
-          GNUPGHOME: ${{ runner.temp }}/panicle-gnupg
+          GNUPGHOME: ${{ runner.temp }}/paniterm-gnupg
         run: |
           gpgconf --kill gpg-agent || true
           rm -rf "$GNUPGHOME"

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="Panicle 跨平台 SSH 客户端下载、一键配置签名 Debian/Ubuntu APT 与 Fedora/RHEL/openSUSE RPM 软件仓库。">
+  <meta name="description" content="Paniterm 跨平台 SSH 客户端下载、一键配置签名 Debian/Ubuntu APT 与 Fedora/RHEL/openSUSE RPM 软件仓库。">
   <meta name="color-scheme" content="light dark">
-  <title>Panicle — 跨平台终端、多协议连接与 SSH 工作台</title>
+  <title>Paniterm — 跨平台终端、多协议连接与 SSH 工作台</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -16,7 +16,7 @@
     <header class="topbar">
       <a class="brand" href="./">
         <img src="icon.svg" alt="" width="36" height="36">
-        <span>Panicle</span>
+        <span>Paniterm</span>
         <span class="badge">@VERSION_TAG@</span>
       </a>
       <div class="top-actions">
@@ -33,7 +33,7 @@
         <div class="hero-links">
           <a class="btn-link primary" href="#install" data-i18n="ctaInstall">安装与软件源</a>
           <a class="btn-link" href="#downloads" data-i18n="ctaDownloads">直接下载</a>
-          <a class="btn-link" href="panicle.asc" data-i18n="ctaGpg">GPG 公钥</a>
+          <a class="btn-link" href="paniterm.asc" data-i18n="ctaGpg">GPG 公钥</a>
           <a class="btn-link" href="setup-repo.sh">setup-repo.sh</a>
         </div>
       </section>
@@ -50,7 +50,7 @@
           <div class="panels">
             <div role="tabpanel" id="panel-repo" aria-labelledby="tab-repo" tabindex="0">
               <div class="panel-card">
-                <p class="panel-desc" data-i18n="descRepo">一条指令导入并校验 Panicle 官方 GPG 签名公钥、配置系统软件源并安装（支持 Ubuntu/Debian apt、Fedora/RHEL dnf 与 openSUSE zypper，随系统自动更新）：</p>
+                <p class="panel-desc" data-i18n="descRepo">一条指令导入并校验 Paniterm 官方 GPG 签名公钥、配置系统软件源并安装（支持 Ubuntu/Debian apt、Fedora/RHEL dnf 与 openSUSE zypper，随系统自动更新）：</p>
                 <div class="copyable">
                   <pre tabindex="0"><code id="cmd-repo">curl -fsSL @BASE_URL@/setup-repo.sh | sudo bash</code></pre>
                   <span class="copy">
@@ -61,16 +61,16 @@
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <p class="meta-row"><span data-i18n="gpgLabel">GPG 公钥指纹：</span><code class="fingerprint">@FINGERPRINT@</code> &middot; <a href="panicle.asc">panicle.asc</a> &middot; <span data-i18n="repoOptions">仅配置源加 <code>--repo-only</code>，移除加 <code>--uninstall</code></span></p>
+                <p class="meta-row"><span data-i18n="gpgLabel">GPG 公钥指纹：</span><code class="fingerprint">@FINGERPRINT@</code> &middot; <a href="paniterm.asc">paniterm.asc</a> &middot; <span data-i18n="repoOptions">仅配置源加 <code>--repo-only</code>，移除加 <code>--uninstall</code></span></p>
                 <details>
                   <summary data-i18n="manualRepoSummary">查看手动配置 Debian/Ubuntu (apt)、Fedora/RHEL (dnf) 与 openSUSE (zypper) 命令</summary>
                   <div class="copyable">
                     <pre tabindex="0"><code id="cmd-apt"># Debian / Ubuntu (amd64)
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL --proto '=https' '@BASE_URL@/apt/panicle.asc' | sudo tee /etc/apt/keyrings/panicle.asc &gt; /dev/null
-sudo chmod 0644 /etc/apt/keyrings/panicle.asc
-echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/panicle.asc] @BASE_URL@/apt stable main" | sudo tee /etc/apt/sources.list.d/panicle.list
-sudo apt update &amp;&amp; sudo apt install -y panicle</code></pre>
+curl -fsSL --proto '=https' '@BASE_URL@/apt/paniterm.asc' | sudo tee /etc/apt/keyrings/paniterm.asc &gt; /dev/null
+sudo chmod 0644 /etc/apt/keyrings/paniterm.asc
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/paniterm.asc] @BASE_URL@/apt stable main" | sudo tee /etc/apt/sources.list.d/paniterm.list
+sudo apt update &amp;&amp; sudo apt install -y paniterm</code></pre>
                     <span class="copy">
                       <button type="button" class="copy-button" command="--copy" commandfor="cmd-apt" aria-label="复制 apt 手动源配置命令">
                         <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -81,8 +81,8 @@ sudo apt update &amp;&amp; sudo apt install -y panicle</code></pre>
                   </div>
                   <div class="copyable">
                     <pre tabindex="0"><code id="cmd-dnf"># Fedora / RHEL (x86_64)
-sudo curl -fsSL --proto '=https' '@BASE_URL@/rpm/panicle.repo' -o /etc/yum.repos.d/panicle.repo
-sudo dnf install -y panicle</code></pre>
+sudo curl -fsSL --proto '=https' '@BASE_URL@/rpm/paniterm.repo' -o /etc/yum.repos.d/paniterm.repo
+sudo dnf install -y paniterm</code></pre>
                     <span class="copy">
                       <button type="button" class="copy-button" command="--copy" commandfor="cmd-dnf" aria-label="复制 dnf 手动源配置命令">
                         <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -93,18 +93,18 @@ sudo dnf install -y panicle</code></pre>
                   </div>
                   <div class="copyable">
                     <pre tabindex="0"><code id="cmd-zypper"># openSUSE (x86_64)
-sudo rpm --import @BASE_URL@/panicle.asc
-sudo tee /etc/zypp/repos.d/panicle.repo &lt;&lt;'REPO'
-[panicle]
-name=Panicle stable
+sudo rpm --import @BASE_URL@/paniterm.asc
+sudo tee /etc/zypp/repos.d/paniterm.repo &lt;&lt;'REPO'
+[paniterm]
+name=Paniterm stable
 baseurl=@BASE_URL@/rpm/$basearch/
 enabled=1
 autorefresh=1
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=@BASE_URL@/rpm/panicle.asc
+gpgkey=@BASE_URL@/rpm/paniterm.asc
 REPO
-sudo zypper refresh panicle &amp;&amp; sudo zypper install -y panicle</code></pre>
+sudo zypper refresh paniterm &amp;&amp; sudo zypper install -y paniterm</code></pre>
                     <span class="copy">
                       <button type="button" class="copy-button" command="--copy" commandfor="cmd-zypper" aria-label="复制 zypper 手动源配置命令">
                         <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -121,9 +121,9 @@ sudo zypper refresh panicle &amp;&amp; sudo zypper install -y panicle</code></pr
               <div class="panel-card">
                 <p class="panel-desc" data-i18n="descPortable">无需管理员权限，从 GitHub Releases 下载并校验 SHA256SUMS 后解压运行自包含 Linux x86_64 归档：</p>
                 <div class="copyable">
-                  <pre tabindex="0"><code id="cmd-portable">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/panicle-@LATEST_VERSION@-linux-x86_64.tar.gz
-tar -xzf panicle-@LATEST_VERSION@-linux-x86_64.tar.gz
-./panicle-@LATEST_VERSION@-linux-x86_64/panicle</code></pre>
+                  <pre tabindex="0"><code id="cmd-portable">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-linux-x86_64.tar.gz
+tar -xzf paniterm-@LATEST_VERSION@-linux-x86_64.tar.gz
+./paniterm-@LATEST_VERSION@-linux-x86_64/paniterm</code></pre>
                   <span class="copy">
                     <button type="button" class="copy-button" command="--copy" commandfor="cmd-portable" aria-label="复制 Linux 便携包命令">
                       <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -132,7 +132,7 @@ tar -xzf panicle-@LATEST_VERSION@-linux-x86_64.tar.gz
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <p class="meta-row" data-i18n="portableChecksum">所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./panicle --help --json</code>）。</p>
+                <p class="meta-row" data-i18n="portableChecksum">所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./paniterm --help --json</code>）。</p>
               </div>
             </div>
 
@@ -140,10 +140,10 @@ tar -xzf panicle-@LATEST_VERSION@-linux-x86_64.tar.gz
               <div class="panel-card">
                 <p class="panel-desc" data-i18n="descMacos">支持 Apple Silicon (arm64)，从 GitHub Releases 下载便携归档；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：</p>
                 <div class="copyable">
-                  <pre tabindex="0"><code id="cmd-macos">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/panicle-@LATEST_VERSION@-macos-arm64.tar.gz
-tar -xzf panicle-@LATEST_VERSION@-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine panicle-@LATEST_VERSION@-macos-arm64/Panicle.app
-open panicle-@LATEST_VERSION@-macos-arm64/Panicle.app</code></pre>
+                  <pre tabindex="0"><code id="cmd-macos">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-macos-arm64.tar.gz
+tar -xzf paniterm-@LATEST_VERSION@-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine paniterm-@LATEST_VERSION@-macos-arm64/Paniterm.app
+open paniterm-@LATEST_VERSION@-macos-arm64/Paniterm.app</code></pre>
                   <span class="copy">
                     <button type="button" class="copy-button" command="--copy" commandfor="cmd-macos" aria-label="复制 macOS 安装命令">
                       <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -152,7 +152,7 @@ open panicle-@LATEST_VERSION@-macos-arm64/Panicle.app</code></pre>
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <p class="meta-row" data-i18n="macosExtras">包内 CLI 入口位于 <code>Panicle.app/Contents/MacOS/panicle</code>，可直接加入 PATH 或软链使用。</p>
+                <p class="meta-row" data-i18n="macosExtras">包内 CLI 入口位于 <code>Paniterm.app/Contents/MacOS/paniterm</code>，可直接加入 PATH 或软链使用。</p>
               </div>
             </div>
 
@@ -160,8 +160,8 @@ open panicle-@LATEST_VERSION@-macos-arm64/Panicle.app</code></pre>
               <div class="panel-card">
                 <p class="panel-desc" data-i18n="descWin">提供自包含 Windows x86_64 便携归档（内含 MSVC 运行库），支持原生终端与 WSL 自动发现：</p>
                 <div class="copyable">
-                  <pre tabindex="0"><code id="cmd-win">curl.exe -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/panicle-@LATEST_VERSION@-windows-x86_64.zip
-Expand-Archive panicle-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</code></pre>
+                  <pre tabindex="0"><code id="cmd-win">curl.exe -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-windows-x86_64.zip
+Expand-Archive paniterm-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</code></pre>
                   <span class="copy">
                     <button type="button" class="copy-button" command="--copy" commandfor="cmd-win" aria-label="复制 Windows 下载命令">
                       <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -170,7 +170,7 @@ Expand-Archive panicle-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</c
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <p class="meta-row" data-i18n="winExtras">解压后直接运行其中的 <code>panicle.exe</code>；命令行传入子命令（如 <code>panicle.exe --help --json</code>）将附着控制台输出。</p>
+                <p class="meta-row" data-i18n="winExtras">解压后直接运行其中的 <code>paniterm.exe</code>；命令行传入子命令（如 <code>paniterm.exe --help --json</code>）将附着控制台输出。</p>
               </div>
             </div>
           </div>
@@ -216,13 +216,13 @@ Expand-Archive panicle-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</c
     </main>
 
     <footer>
-      <span>Panicle &middot; @VERSION_TAG@</span>
+      <span>Paniterm &middot; @VERSION_TAG@</span>
       <div class="footer-links">
         <a href="https://github.com/@REPOSITORY@">Source</a>
         <a href="https://github.com/@REPOSITORY@/releases">Releases</a>
-        <a href="panicle.asc">panicle.asc</a>
+        <a href="paniterm.asc">paniterm.asc</a>
         <a href="setup-repo.sh">setup-repo.sh</a>
-        <a href="rpm/panicle.repo">panicle.repo</a>
+        <a href="rpm/paniterm.repo">paniterm.repo</a>
         <a href="rpm/x86_64/repodata/repomd.xml.asc">RPM (repomd.xml.asc)</a>
         <a href="apt/dists/stable/InRelease">APT (InRelease)</a>
         <a href="LICENSE">Apache-2.0</a>
@@ -246,16 +246,16 @@ Expand-Archive panicle-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</c
           tabPortable: 'Linux 便携包',
           tabMacos: 'macOS',
           tabWin: 'Windows',
-          descRepo: '一条指令导入并校验 Panicle 官方 GPG 签名公钥、配置系统软件源并安装（支持 Ubuntu/Debian apt、Fedora/RHEL dnf 与 openSUSE zypper，随系统自动更新）：',
+          descRepo: '一条指令导入并校验 Paniterm 官方 GPG 签名公钥、配置系统软件源并安装（支持 Ubuntu/Debian apt、Fedora/RHEL dnf 与 openSUSE zypper，随系统自动更新）：',
           gpgLabel: 'GPG 公钥指纹：',
           repoOptions: '仅配置源加 <code>--repo-only</code>，移除加 <code>--uninstall</code>',
           manualRepoSummary: '查看手动配置 Debian/Ubuntu (apt)、Fedora/RHEL (dnf) 与 openSUSE (zypper) 命令',
           descPortable: '无需管理员权限，从 GitHub Releases 下载并校验 SHA256SUMS 后解压运行自包含 Linux x86_64 归档：',
-          portableChecksum: '所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./panicle --help --json</code>）。',
+          portableChecksum: '所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./paniterm --help --json</code>）。',
           descMacos: '支持 Apple Silicon (arm64)，从 GitHub Releases 下载便携归档；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：',
-          macosExtras: '包内 CLI 入口位于 <code>Panicle.app/Contents/MacOS/panicle</code>，可直接加入 PATH 或软链使用。',
+          macosExtras: '包内 CLI 入口位于 <code>Paniterm.app/Contents/MacOS/paniterm</code>，可直接加入 PATH 或软链使用。',
           descWin: '提供自包含 Windows x86_64 便携归档（内含 MSVC 运行库），支持原生终端与 WSL 自动发现：',
-          winExtras: '解压后直接运行其中的 <code>panicle.exe</code>；命令行传入子命令（如 <code>panicle.exe --help --json</code>）将附着控制台输出。',
+          winExtras: '解压后直接运行其中的 <code>paniterm.exe</code>；命令行传入子命令（如 <code>paniterm.exe --help --json</code>）将附着控制台输出。',
           downloadsHeading: '发行资产与校验',
           allReleases: '全部版本与发行说明',
           ciStatus: '查看 CI 构建结果',
@@ -288,16 +288,16 @@ Expand-Archive panicle-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</c
           tabPortable: 'Linux Portable',
           tabMacos: 'macOS',
           tabWin: 'Windows',
-          descRepo: 'Run one command to verify the Panicle signing key, configure your system repository, and install panicle (supports apt on Debian/Ubuntu, dnf on Fedora/RHEL, and zypper on openSUSE):',
+          descRepo: 'Run one command to verify the Paniterm signing key, configure your system repository, and install paniterm (supports apt on Debian/Ubuntu, dnf on Fedora/RHEL, and zypper on openSUSE):',
           gpgLabel: 'GPG Fingerprint:',
           repoOptions: 'Pass <code>--repo-only</code> to configure without installing, or <code>--uninstall</code> to remove the repo',
           manualRepoSummary: 'View manual commands for Debian/Ubuntu (apt), Fedora/RHEL (dnf), and openSUSE (zypper)',
           descPortable: 'No root required. Download and unpack the self-contained Linux x86_64 archive from GitHub Releases:',
-          portableChecksum: 'Verify packages against <code>SHA256SUMS</code> with <code>sha256sum -c --ignore-missing SHA256SUMS</code>. The same binary also provides a headless CLI (<code>./panicle --help --json</code>).',
+          portableChecksum: 'Verify packages against <code>SHA256SUMS</code> with <code>sha256sum -c --ignore-missing SHA256SUMS</code>. The same binary also provides a headless CLI (<code>./paniterm --help --json</code>).',
           descMacos: 'Supports Apple Silicon (arm64). Because the archive is unsigned and unnotarized, clear quarantine attributes before launching:',
-          macosExtras: 'The CLI binary lives at <code>Panicle.app/Contents/MacOS/panicle</code>.',
+          macosExtras: 'The CLI binary lives at <code>Paniterm.app/Contents/MacOS/paniterm</code>.',
           descWin: 'Self-contained Windows x86_64 portable archive with bundled MSVC runtime and automatic WSL discovery:',
-          winExtras: 'Launch <code>panicle.exe</code> for the desktop app, or pass CLI subcommands such as <code>panicle.exe --help --json</code>.',
+          winExtras: 'Launch <code>paniterm.exe</code> for the desktop app, or pass CLI subcommands such as <code>paniterm.exe --help --json</code>.',
           downloadsHeading: 'Release Assets & Checksums',
           allReleases: 'All releases & release notes',
           ciStatus: 'Inspect CI workflows',

@@ -2,12 +2,12 @@ module;
 
 #include <cstdio>
 
-module panicle.transport;
+module paniterm.transport;
 
 import std;
 import mcpplibs.os;
 
-namespace panicle::transport {
+namespace paniterm::transport {
 
 namespace {
 
@@ -250,4 +250,4 @@ CommandLaunchSpec BuildWslLaunchSpec(const WslConfig& config) {
     return spec;
 }
 
-} // namespace panicle::transport
+} // namespace paniterm::transport

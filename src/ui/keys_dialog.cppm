@@ -1,15 +1,15 @@
-export module panicle.ui.keys;
+export module paniterm.ui.keys;
 
 import std;
 import mcpplibs.os;
 import huxerui;
 import app.resources;
-import panicle.ssh;
+import paniterm.ssh;
 
 using namespace huxerui;
-namespace pssh = panicle::ssh;
+namespace pssh = paniterm::ssh;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 namespace {
 
@@ -24,8 +24,8 @@ View KeyManagerDialogContent(
     const State<int> tab_index = UseState(0);
     const State<std::vector<pssh::SshKeyEntry>> keys = UseState(pssh::DiscoverSshKeys());
     const State<std::vector<pssh::KnownHostEntry>> known_hosts = UseState(pssh::ListKnownHosts());
-    const State<TextEditingValue> filename_input = UseState(TextEditingValue{.text = "id_ecdsa_panicle"});
-    const State<TextEditingValue> comment_input = UseState(TextEditingValue{.text = "panicle"});
+    const State<TextEditingValue> filename_input = UseState(TextEditingValue{.text = "id_ecdsa_paniterm"});
+    const State<TextEditingValue> comment_input = UseState(TextEditingValue{.text = "paniterm"});
     const State<std::string> feedback = UseState(std::string{});
     const State<bool> feedback_error = UseState(false);
 
@@ -218,4 +218,4 @@ export void ShowKeyManagerDialog(
     });
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

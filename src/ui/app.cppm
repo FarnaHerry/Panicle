@@ -5,28 +5,28 @@ import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
 import app.resources;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.settings;
-import panicle.single_instance;
-import panicle.transport;
-import panicle.workspace;
-import panicle.ui.connect;
-import panicle.ui.launcher;
-import panicle.ui.session_dialog;
-import panicle.ui.keys;
-import panicle.ui.settings;
-import panicle.ui.tabs;
-import panicle.ui.sftp;
-import panicle.ui.tunnel_dialog;
-import panicle.ui.theme;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.settings;
+import paniterm.single_instance;
+import paniterm.transport;
+import paniterm.workspace;
+import paniterm.ui.connect;
+import paniterm.ui.launcher;
+import paniterm.ui.session_dialog;
+import paniterm.ui.keys;
+import paniterm.ui.settings;
+import paniterm.ui.tabs;
+import paniterm.ui.sftp;
+import paniterm.ui.tunnel_dialog;
+import paniterm.ui.theme;
 
 using namespace huxerui;
 namespace ht = huxerui::terminal;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
-namespace pui = panicle::ui;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
+namespace pui = paniterm::ui;
 
 using pui::CloseRemovedSessionsAsync;
 using pui::CloseTab;
@@ -39,7 +39,7 @@ using pui::ReconnectTab;
 namespace {
 
 const WindowOptions main_window_options{
-    .title = "Panicle",
+    .title = "Paniterm",
     .initial_size = {1280.0F, 760.0F},
     .minimum_size = Size{420.0F, 480.0F},
     .content_mode = WindowContentMode::EdgeToEdge,
@@ -173,7 +173,7 @@ View SessionPane(
     const std::string dims =
         std::to_string(snap.size.columns) + " \xC3\x97 " + std::to_string(snap.size.rows);
     return Column {
-        ht::Terminal(session, pui::BuildPanicleTerminalStyle(theme, terminal_font_size))
+        ht::Terminal(session, pui::BuildPanitermTerminalStyle(theme, terminal_font_size))
             .Key(tab.id)
             .With(Grow(1.0F), focus),
         Row {
@@ -480,7 +480,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
     }();
 
     Environment drawer_env;
-    drawer_env.Set(pui::BuildPanicleDrawerStyle(theme, viewport));
+    drawer_env.Set(pui::BuildPanitermDrawerStyle(theme, viewport));
 
     View main_content = in_settings
         ? pui::SettingsPage(
@@ -652,7 +652,7 @@ export View App() {
     return ProvideEnvironment(
         std::move(env),
         MaterialTheme {
-            pui::BuildPanicleThemeSpec(brightness),
+            pui::BuildPanitermThemeSpec(brightness),
             Workspace(settings),
         });
 }

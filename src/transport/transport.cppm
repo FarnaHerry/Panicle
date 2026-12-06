@@ -1,10 +1,10 @@
-export module panicle.transport;
+export module paniterm.transport;
 
 import std;
 import huxerui;
 import huxerui.terminal;
 
-namespace panicle::transport {
+namespace paniterm::transport {
 
 export enum class SerialParity {
     None,
@@ -179,4 +179,4 @@ ConnectTcpAsync(TcpConnectOptions options);
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectUnixSocketAsync(UnixSocketConfig config);
 
-} // namespace panicle::transport
+} // namespace paniterm::transport

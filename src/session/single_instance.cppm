@@ -1,8 +1,8 @@
-export module panicle.single_instance;
+export module paniterm.single_instance;
 
 import std;
 
-namespace panicle::session {
+namespace paniterm::session {
 
 export enum class InstanceAcquireResult {
     Acquired,
@@ -55,4 +55,4 @@ export bool PrepareGuiSingleInstance(
     const char* const* argv,
     SingleInstanceGuard& guard);
 
-} // namespace panicle::session
+} // namespace paniterm::session

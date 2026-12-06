@@ -33,8 +33,8 @@ void link_linux_xpkg_closure() {
 #if defined(__APPLE__)
 // Workaround for huxerui.rules 0.5.5 on macOS: during `mcpp test`, app targets
 // are absent from the active build set, yet plan_resources/dist-apple still
-// reference `${mcpp.target_file:panicle}` when the root package targets list
-// includes `panicle`. Stripping root targets into a test-only graph copy
+// reference `${mcpp.target_file:paniterm}` when the root package targets list
+// includes `paniterm`. Stripping root targets into a test-only graph copy
 // keeps codegen/hrc intact while skipping the missing bundle step.
 std::optional<std::string> prepare_macos_test_graph() {
     if (std::string_view(mcpp::target_os()) != "macos") {
@@ -105,7 +105,7 @@ int main() {
     link_linux_xpkg_closure();
     mcpp::rerun_if_changed(".github/scripts/package_linux.py");
     mcpp::rerun_if_changed(".github/scripts/package_desktop.py");
-    mcpp::rerun_if_env_changed("PANICLE_NATIVE_PACKAGE_VERSION");
+    mcpp::rerun_if_env_changed("PANITERM_NATIVE_PACKAGE_VERSION");
     mcpp::rerun_if_env_changed("MCPP_DEP_MCPPLIBS_MTEST_DIR");
 #if defined(__linux__)
     const std::string format = mcpp::pack_format();
@@ -116,13 +116,13 @@ int main() {
         if (std::system("cd \"$MCPP_MANIFEST_DIR\" && python3 .github/scripts/package_linux.py --prepare-stage") != 0)
             return 1;
         mcpp::dist::linux_package::options package;
-        package.target = "panicle";
-        package.name = "panicle";
-        package.app_name = "Panicle";
+        package.target = "paniterm";
+        package.name = "paniterm";
+        package.app_name = "Paniterm";
         package.categories = {"Network", "System", "TerminalEmulator"};
-        package.icon = std::string(mcpp::manifest_dir()) + "/platform/linux/package/panicle.svg";
+        package.icon = std::string(mcpp::manifest_dir()) + "/platform/linux/package/paniterm.svg";
         if (format == "rpm") package.depends = {"/bin/sh"};
-        if (const char* version = std::getenv("PANICLE_NATIVE_PACKAGE_VERSION")) package.version = version;
+        if (const char* version = std::getenv("PANITERM_NATIVE_PACKAGE_VERSION")) package.version = version;
         auto plan = mcpp::dist::linux_package::plan_for(format, package);
         if (plan) {
             for (const auto& entry : std::filesystem::recursive_directory_iterator(mcpp::pack_stage_dir())) {

@@ -11,15 +11,15 @@ module;
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 
-module panicle.ssh.state;
+module paniterm.ssh.state;
 
 import std;
 import asio;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh;
+import paniterm.ssh;
 
-namespace panicle::ssh::detail {
+namespace paniterm::ssh::detail {
 
 namespace ht = huxerui::terminal;
 
@@ -530,4 +530,4 @@ asio::awaitable<asio::error_code> WaitSessionIo(asio::ip::tcp::socket& sock, Opa
     co_return ec;
 }
 
-} // namespace panicle::ssh::detail
+} // namespace paniterm::ssh::detail

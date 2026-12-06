@@ -3,10 +3,10 @@ import asio;
 import huxerui;
 import huxerui.terminal;
 import mcpplibs.mtest;
-import panicle.ssh;
+import paniterm.ssh;
 
 using namespace mcpplibs::mtest;
-namespace pssh = panicle::ssh;
+namespace pssh = paniterm::ssh;
 namespace ht = huxerui::terminal;
 
 namespace {
@@ -220,11 +220,11 @@ UTest ssh_validates_jump_hosts{"ValidateHostConfig validates target and jump_hos
 }};
 
 UTest ssh_ecdsa_keygen_discover_and_fingerprint{"GenerateEcdsaKeyPair creates valid PEM/OpenSSH pair and DiscoverSshKeys lists it", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_keys";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_keys";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 
-    const auto gen = pssh::GenerateEcdsaKeyPair(dir, "id_panicle_test", "ops@panicle");
+    const auto gen = pssh::GenerateEcdsaKeyPair(dir, "id_paniterm_test", "ops@paniterm");
     expect(gen.Succeeded());
     const auto& key = gen.Value();
     expect(key.has_private);
@@ -232,11 +232,11 @@ UTest ssh_ecdsa_keygen_discover_and_fingerprint{"GenerateEcdsaKeyPair creates va
     expect(eq(key.key_type, std::string("ecdsa-sha2-nistp256")));
     expect(key.fingerprint.starts_with("SHA256:"));
     expect(key.public_key_line.starts_with("ecdsa-sha2-nistp256 "));
-    expect(key.public_key_line.ends_with(" ops@panicle"));
+    expect(key.public_key_line.ends_with(" ops@paniterm"));
 
     const auto discovered = pssh::DiscoverSshKeys(dir);
     expect(eq(discovered.size(), std::size_t{1}));
-    expect(eq(discovered[0].name, std::string("id_panicle_test")));
+    expect(eq(discovered[0].name, std::string("id_paniterm_test")));
     expect(eq(discovered[0].fingerprint, key.fingerprint));
     expect(eq(pssh::ComputeOpenSshPublicFingerprint(key.public_key_line), key.fingerprint));
 
@@ -244,7 +244,7 @@ UTest ssh_ecdsa_keygen_discover_and_fingerprint{"GenerateEcdsaKeyPair creates va
 }};
 
 UTest ssh_known_hosts_list_and_remove{"ListKnownHosts and RemoveKnownHostEntry manage OpenSSH known_hosts", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_known_hosts";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_known_hosts";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir, ec);
@@ -334,60 +334,60 @@ UTest ssh_connect_async_loopback_failures{"ConnectSshAsync handles invalid, clos
 
 UTest socks5_and_tunnel_helpers{
     "ValidateTunnelRule and RFC 1928 SOCKS5 parsers/encoders work cleanly", [] {
-        const std::string id1 = panicle::ssh::MakeTunnelRuleId();
-        const std::string id2 = panicle::ssh::MakeTunnelRuleId();
+        const std::string id1 = paniterm::ssh::MakeTunnelRuleId();
+        const std::string id2 = paniterm::ssh::MakeTunnelRuleId();
         expect(!id1.empty() && id1 != id2);
 
-        expect(!panicle::ssh::ValidateTunnelRule({
-            .kind = panicle::ssh::TunnelKind::LocalForward,
+        expect(!paniterm::ssh::ValidateTunnelRule({
+            .kind = paniterm::ssh::TunnelKind::LocalForward,
             .listen_host = "",
             .listen_port = 8080,
             .target_host = "127.0.0.1",
             .target_port = 80,
         }).ok);
-        expect(!panicle::ssh::ValidateTunnelRule({
-            .kind = panicle::ssh::TunnelKind::LocalForward,
+        expect(!paniterm::ssh::ValidateTunnelRule({
+            .kind = paniterm::ssh::TunnelKind::LocalForward,
             .listen_host = "127.0.0.1",
             .listen_port = 0,
             .target_host = "127.0.0.1",
             .target_port = 80,
         }).ok);
-        expect(panicle::ssh::ValidateTunnelRule({
-            .kind = panicle::ssh::TunnelKind::LocalForward,
+        expect(paniterm::ssh::ValidateTunnelRule({
+            .kind = paniterm::ssh::TunnelKind::LocalForward,
             .listen_host = "127.0.0.1",
             .listen_port = 0,
             .target_host = "127.0.0.1",
             .target_port = 80,
         }, true).ok);
-        expect(!panicle::ssh::ValidateTunnelRule({
-            .kind = panicle::ssh::TunnelKind::LocalForward,
+        expect(!paniterm::ssh::ValidateTunnelRule({
+            .kind = paniterm::ssh::TunnelKind::LocalForward,
             .listen_host = "127.0.0.1",
             .listen_port = 8080,
             .target_host = "",
             .target_port = 80,
         }).ok);
-        expect(panicle::ssh::ValidateTunnelRule({
-            .kind = panicle::ssh::TunnelKind::DynamicSocks5,
+        expect(paniterm::ssh::ValidateTunnelRule({
+            .kind = paniterm::ssh::TunnelKind::DynamicSocks5,
             .listen_host = "127.0.0.1",
             .listen_port = 1080,
         }).ok);
 
         // Greeting: partial, NO_AUTH, no acceptable, bad version
         const std::array<std::byte, 2> partial_g{std::byte{0x05}, std::byte{0x02}};
-        expect(!panicle::ssh::ParseSocks5Greeting(partial_g).complete);
+        expect(!paniterm::ssh::ParseSocks5Greeting(partial_g).complete);
 
         const std::array<std::byte, 4> valid_g{std::byte{0x05}, std::byte{0x02}, std::byte{0x02}, std::byte{0x00}};
-        const auto g_ok = panicle::ssh::ParseSocks5Greeting(valid_g);
+        const auto g_ok = paniterm::ssh::ParseSocks5Greeting(valid_g);
         expect(g_ok.complete && g_ok.accepted);
         expect(eq(g_ok.consumed, std::size_t{4}));
 
         const std::array<std::byte, 3> no_auth_g{std::byte{0x05}, std::byte{0x01}, std::byte{0x02}};
-        const auto g_rej = panicle::ssh::ParseSocks5Greeting(no_auth_g);
+        const auto g_rej = paniterm::ssh::ParseSocks5Greeting(no_auth_g);
         expect(g_rej.complete && !g_rej.accepted);
 
-        const auto sel_ok = panicle::ssh::EncodeSocks5MethodSelection(true);
+        const auto sel_ok = paniterm::ssh::EncodeSocks5MethodSelection(true);
         expect(sel_ok[0] == std::byte{0x05} && sel_ok[1] == std::byte{0x00});
-        const auto sel_no = panicle::ssh::EncodeSocks5MethodSelection(false);
+        const auto sel_no = paniterm::ssh::EncodeSocks5MethodSelection(false);
         expect(sel_no[0] == std::byte{0x05} && sel_no[1] == std::byte{0xFF});
 
         // CONNECT IPv4 10.20.30.40:8080
@@ -396,7 +396,7 @@ UTest socks5_and_tunnel_helpers{
             std::byte{10}, std::byte{20}, std::byte{30}, std::byte{40},
             std::byte{0x1F}, std::byte{0x90},
         };
-        const auto r4 = panicle::ssh::ParseSocks5ConnectRequest(ipv4_req);
+        const auto r4 = paniterm::ssh::ParseSocks5ConnectRequest(ipv4_req);
         expect(r4.complete && r4.ok);
         expect(eq(r4.dest_host, std::string("10.20.30.40")));
         expect(eq(r4.dest_port, std::uint16_t{8080}));
@@ -409,7 +409,7 @@ UTest socks5_and_tunnel_helpers{
             std::byte{'l'}, std::byte{'e'}, std::byte{'.'}, std::byte{'c'}, std::byte{'o'}, std::byte{'m'},
             std::byte{0x01}, std::byte{0xBB},
         };
-        const auto rd = panicle::ssh::ParseSocks5ConnectRequest(dom_req);
+        const auto rd = paniterm::ssh::ParseSocks5ConnectRequest(dom_req);
         expect(rd.complete && rd.ok);
         expect(eq(rd.dest_host, std::string("example.com")));
         expect(eq(rd.dest_port, std::uint16_t{443}));
@@ -423,7 +423,7 @@ UTest socks5_and_tunnel_helpers{
             std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1},
             std::byte{0x00}, std::byte{22},
         };
-        const auto r6 = panicle::ssh::ParseSocks5ConnectRequest(ipv6_req);
+        const auto r6 = paniterm::ssh::ParseSocks5ConnectRequest(ipv6_req);
         expect(r6.complete && r6.ok);
         expect(eq(r6.dest_host, std::string("::1")));
         expect(eq(r6.dest_port, std::uint16_t{22}));
@@ -432,11 +432,11 @@ UTest socks5_and_tunnel_helpers{
         const std::array<std::byte, 4> bad_cmd{
             std::byte{0x05}, std::byte{0x03}, std::byte{0x00}, std::byte{0x01},
         };
-        const auto rc = panicle::ssh::ParseSocks5ConnectRequest(bad_cmd);
+        const auto rc = paniterm::ssh::ParseSocks5ConnectRequest(bad_cmd);
         expect(rc.complete && !rc.ok);
         expect(eq(rc.reply_code, std::uint8_t{0x07}));
 
-        const auto rep = panicle::ssh::EncodeSocks5Reply(0x00);
+        const auto rep = paniterm::ssh::EncodeSocks5Reply(0x00);
         expect(rep[0] == std::byte{0x05} && rep[1] == std::byte{0x00} && rep[3] == std::byte{0x01});
     }};
 
@@ -465,13 +465,13 @@ UTest ssh_exec_error_handling{"ExecSshCommandAsync validates command and fails c
                 []() -> huxerui::View { return huxerui::Spacer(); },
                 {.application_hooks = {[&](huxerui::ApplicationContext&) {
                     huxerui::UseApplicationTaskScope().Launch([&]() -> huxerui::Task<void> {
-                        auto r1 = co_await panicle::ssh::ExecSshCommandAsync({
+                        auto r1 = co_await paniterm::ssh::ExecSshCommandAsync({
                             .config = {.host = "127.0.0.1", .port = 22, .username = "root"},
                             .command = "",
                         });
                         if (r1.Succeeded()) { err = "expected empty command to fail"; }
                         else {
-                            auto r2 = co_await panicle::ssh::ExecSshCommandAsync({
+                            auto r2 = co_await paniterm::ssh::ExecSshCommandAsync({
                                 .config = {.host = "127.0.0.1", .port = 1, .username = "root", .connect_timeout_ms = 1000},
                                 .command = "uname -a",
                             });

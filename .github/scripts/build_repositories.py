@@ -17,30 +17,30 @@ from urllib.parse import urlsplit
 from package_linux import package_versions, parse_version
 
 
-ASSET = re.compile(r"panicle-(.+)-linux-(amd64\.deb|x86_64\.rpm)\Z")
+ASSET = re.compile(r"paniterm-(.+)-linux-(amd64\.deb|x86_64\.rpm)\Z")
 REQUIRED_FILES = (
-    "/opt/panicle/panicle",
-    "/opt/panicle/bin/panicle",
-    "/opt/panicle/bin/panicle.resources/huxerui/resources.bin",
-    "/opt/panicle/lib/ld-linux-x86-64.so.2",
-    "/opt/panicle/lib/libc.so.6",
-    "/opt/panicle/LICENSE",
-    "/opt/panicle/NOTICE",
-    "/opt/panicle/licenses/HuxerUI.txt",
-    "/opt/panicle/licenses/Lib-Terminal.txt",
-    "/opt/panicle/licenses/libssh2.txt",
-    "/opt/panicle/licenses/mbedtls.txt",
-    "/opt/panicle/mcpp-package.json",
-    "/usr/bin/panicle",
-    "/usr/share/applications/panicle.desktop",
-    "/usr/share/icons/hicolor/scalable/apps/panicle.svg",
+    "/opt/paniterm/paniterm",
+    "/opt/paniterm/bin/paniterm",
+    "/opt/paniterm/bin/paniterm.resources/huxerui/resources.bin",
+    "/opt/paniterm/lib/ld-linux-x86-64.so.2",
+    "/opt/paniterm/lib/libc.so.6",
+    "/opt/paniterm/LICENSE",
+    "/opt/paniterm/NOTICE",
+    "/opt/paniterm/licenses/HuxerUI.txt",
+    "/opt/paniterm/licenses/Lib-Terminal.txt",
+    "/opt/paniterm/licenses/libssh2.txt",
+    "/opt/paniterm/licenses/mbedtls.txt",
+    "/opt/paniterm/mcpp-package.json",
+    "/usr/bin/paniterm",
+    "/usr/share/applications/paniterm.desktop",
+    "/usr/share/icons/hicolor/scalable/apps/paniterm.svg",
 )
 
 TEXT_FILES = (
-    "/opt/panicle/mcpp-package.json",
-    "/opt/panicle/panicle",
-    "/usr/bin/panicle",
-    "/usr/share/applications/panicle.desktop",
+    "/opt/paniterm/mcpp-package.json",
+    "/opt/paniterm/paniterm",
+    "/usr/bin/paniterm",
+    "/usr/share/applications/paniterm.desktop",
 )
 
 
@@ -74,32 +74,32 @@ def resolve_hashes(files, hashes) -> None:
 
 
 def check_launchers(contents, hashes, source: Path) -> None:
-    wrapper = contents["/usr/bin/panicle"].decode("utf-8")
+    wrapper = contents["/usr/bin/paniterm"].decode("utf-8")
     commands = [line for line in wrapper.splitlines() if line.startswith("exec ")]
-    if commands != ['exec "/opt/panicle/panicle" "$@"']:
-        raise RuntimeError(f"Installed launcher does not resolve /opt/panicle/panicle: {source}")
-    launcher = contents["/opt/panicle/panicle"].decode("utf-8")
+    if commands != ['exec "/opt/paniterm/paniterm" "$@"']:
+        raise RuntimeError(f"Installed launcher does not resolve /opt/paniterm/paniterm: {source}")
+    launcher = contents["/opt/paniterm/paniterm"].decode("utf-8")
     for token in (
-        'HUXERUI_RESOURCES_DIR="$here/bin/panicle.resources"',
+        'HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"',
         '"$here/lib/ld-linux-x86-64.so.2"',
-        '"$here/bin/panicle"',
+        '"$here/bin/paniterm"',
     ):
         if token not in launcher:
             raise RuntimeError(f"Installed launcher cannot resolve its bundled runtime: {source}")
-    desktop = contents["/usr/share/applications/panicle.desktop"].decode("utf-8").splitlines()
-    if not {"[Desktop Entry]", "Exec=panicle", "Icon=panicle", "Terminal=false"}.issubset(desktop):
+    desktop = contents["/usr/share/applications/paniterm.desktop"].decode("utf-8").splitlines()
+    if not {"[Desktop Entry]", "Exec=paniterm", "Icon=paniterm", "Terminal=false"}.issubset(desktop):
         raise RuntimeError(f"Invalid installed desktop entry: {source}")
-    metadata = json.loads(contents["/opt/panicle/mcpp-package.json"])
+    metadata = json.loads(contents["/opt/paniterm/mcpp-package.json"])
     match = ASSET.fullmatch(source.name)
     if (
         not match
-        or metadata.get("name") != "panicle"
+        or metadata.get("name") != "paniterm"
         or metadata.get("version") != match[1]
         or metadata.get("mode") != "self-contained"
     ):
         raise RuntimeError(f"Staged package identity or runtime mode does not match {source.name}")
     for entry in metadata["files"]:
-        name = "/opt/panicle/" + entry["path"]
+        name = "/opt/paniterm/" + entry["path"]
         if entry.get("sha256") and hashes.get(name) != entry["sha256"]:
             raise RuntimeError(f"Stale or missing staged-file checksum in {source}: {entry['path']}")
 
@@ -112,8 +112,8 @@ def check_payload(files, source) -> None:
             raise RuntimeError(f"Unsafe payload path in {source}: {name!r}")
         allowed = (
             name == "/opt"
-            or name.startswith("/opt/panicle/")
-            or name == "/opt/panicle"
+            or name.startswith("/opt/paniterm/")
+            or name == "/opt/paniterm"
             or name in REQUIRED_FILES
             or name
             in {
@@ -140,7 +140,7 @@ def check_payload(files, source) -> None:
                     resolved.pop()
                 elif part != ".":
                     resolved.append(part)
-            if tuple(resolved[:3]) != ("/", "opt", "panicle"):
+            if tuple(resolved[:3]) != ("/", "opt", "paniterm"):
                 raise RuntimeError(f"Escaping package symlink in {source}: {name}")
 
     def nonempty_file(name, visited):
@@ -168,9 +168,9 @@ def validate_deb(path: Path, version: str) -> None:
     values = fields.splitlines()
     if (
         len(values) != 5
-        or values[:3] != ["panicle", expected, "amd64"]
+        or values[:3] != ["paniterm", expected, "amd64"]
         or not re.fullmatch(r"[^<>\r\n]+ <[^<>\s]+@[^<>\s]+>", values[3])
-        or values[4] != "https://github.com/FarnaHerry/Panicle"
+        or values[4] != "https://github.com/Paniterm/Paniterm"
     ):
         raise RuntimeError(f"Debian metadata does not match {path.name}: {fields!r}")
     process = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(path)], stdout=subprocess.PIPE)
@@ -219,8 +219,8 @@ def validate_rpm(path: Path, version: str) -> None:
     values = fields.splitlines()
     if (
         len(values) != 8
-        or values[:5] != ["panicle", expected_version, expected_release, "x86_64", "0"]
-        or values[5:7] != ["Apache-2.0", "https://github.com/FarnaHerry/Panicle"]
+        or values[:5] != ["paniterm", expected_version, expected_release, "x86_64", "0"]
+        or values[5:7] != ["Apache-2.0", "https://github.com/Paniterm/Paniterm"]
         or not re.fullmatch(r"[^<>\r\n]+ <[^<>\s]+@[^<>\s]+>", values[7])
     ):
         raise RuntimeError(f"RPM metadata does not match {path.name}: {fields!r}")
@@ -241,7 +241,7 @@ def validate_rpm(path: Path, version: str) -> None:
             hashes[name] = checksum
     check_payload(files, path)
     resolve_hashes(files, hashes)
-    with tempfile.TemporaryDirectory(prefix="panicle-rpm-metadata-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="paniterm-rpm-metadata-") as temporary:
         process = subprocess.Popen(["rpm2cpio", str(path)], stdout=subprocess.PIPE)
         try:
             patterns = [prefix + name.lstrip("/") for name in TEXT_FILES for prefix in ("", "./", "/")]
@@ -306,7 +306,7 @@ def gpg_sign(source: Path, destination: Path, fingerprint: str, clear=False) -> 
 
 
 def build_apt(root: Path, fingerprint: str) -> None:
-    pool = root / "pool/main/p/panicle"
+    pool = root / "pool/main/p/paniterm"
     pool.mkdir(parents=True, exist_ok=True)
     binary = root / "dists/stable/main/binary-amd64"
     binary.mkdir(parents=True)
@@ -317,13 +317,13 @@ def build_apt(root: Path, fingerprint: str) -> None:
     release = run(
         [
             "apt-ftparchive",
-            "-o", "APT::FTPArchive::Release::Origin=Panicle",
-            "-o", "APT::FTPArchive::Release::Label=Panicle",
+            "-o", "APT::FTPArchive::Release::Origin=Paniterm",
+            "-o", "APT::FTPArchive::Release::Label=Paniterm",
             "-o", "APT::FTPArchive::Release::Suite=stable",
             "-o", "APT::FTPArchive::Release::Codename=stable",
             "-o", "APT::FTPArchive::Release::Architectures=amd64",
             "-o", "APT::FTPArchive::Release::Components=main",
-            "-o", "APT::FTPArchive::Release::Description=Panicle stable packages",
+            "-o", "APT::FTPArchive::Release::Description=Paniterm stable packages",
             "release", ".",
         ],
         cwd=suite,
@@ -362,11 +362,11 @@ def build_rpm(root: Path, fingerprint: str, public_key: Path, base_url: str, wor
     run(["createrepo_c", "--checksum", "sha256", "--general-compress-type", "gz", str(architecture)])
     metadata = architecture / "repodata/repomd.xml"
     gpg_sign(metadata, metadata.with_suffix(".xml.asc"), fingerprint)
-    (root / "panicle.repo").write_text(
-        "[panicle]\nname=Panicle stable\n"
+    (root / "paniterm.repo").write_text(
+        "[paniterm]\nname=Paniterm stable\n"
         f"baseurl={base_url}/rpm/x86_64/\n"
         "enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\n"
-        f"gpgkey={base_url}/rpm/panicle.asc\n",
+        f"gpgkey={base_url}/rpm/paniterm.asc\n",
         encoding="utf-8",
     )
 
@@ -401,23 +401,23 @@ def main() -> None:
         raise RuntimeError("Input and site output must be separate, non-overlapping directories")
     assets = collect_assets(source)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="panicle-repositories-", dir=output.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix="paniterm-repositories-", dir=output.parent) as temporary:
         work = Path(temporary)
         site = work / "site"
         apt = site / "apt"
         rpm = site / "rpm"
-        (apt / "pool/main/p/panicle").mkdir(parents=True)
+        (apt / "pool/main/p/paniterm").mkdir(parents=True)
         (rpm / "x86_64").mkdir(parents=True)
         public_key = run(["gpg", "--batch", "--armor", "--export", fingerprint], stdout=subprocess.PIPE).stdout
         if not public_key:
             raise RuntimeError("Signing public key is not available in the GPG keyring")
-        (apt / "panicle.asc").write_bytes(public_key)
-        (rpm / "panicle.asc").write_bytes(public_key)
+        (apt / "paniterm.asc").write_bytes(public_key)
+        (rpm / "paniterm.asc").write_bytes(public_key)
         for path, kind in assets:
-            destination = apt / "pool/main/p/panicle" if kind == "deb" else rpm / "x86_64"
+            destination = apt / "pool/main/p/paniterm" if kind == "deb" else rpm / "x86_64"
             shutil.copyfile(path, destination / path.name)
         build_apt(apt, fingerprint)
-        build_rpm(rpm, fingerprint, rpm / "panicle.asc", base_url, work)
+        build_rpm(rpm, fingerprint, rpm / "paniterm.asc", base_url, work)
         output.mkdir(parents=True, exist_ok=True)
         for name in ("apt", "rpm"):
             destination = output / name

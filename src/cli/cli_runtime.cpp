@@ -14,13 +14,13 @@ module;
 #include <cstdio>
 #include <cstdlib>
 
-module panicle.cli;
+module paniterm.cli;
 
 import std;
 import huxerui;
-import panicle.ssh;
+import paniterm.ssh;
 
-namespace panicle::cli {
+namespace paniterm::cli {
 
 namespace {
 
@@ -250,7 +250,7 @@ ParsedTarget ParseTargetSpec(std::string_view raw) {
     return out;
 }
 
-ForwardParseResult ParseForwardSpec(std::string_view raw, panicle::ssh::TunnelKind kind) {
+ForwardParseResult ParseForwardSpec(std::string_view raw, paniterm::ssh::TunnelKind kind) {
     ForwardParseResult out{.kind = kind};
     if (raw.empty()) {
         out.error = "Forwarding specification cannot be empty";
@@ -292,7 +292,7 @@ ForwardParseResult ParseForwardSpec(std::string_view raw, panicle::ssh::TunnelKi
         parts.push_back(std::move(tok));
     }
 
-    if (kind == panicle::ssh::TunnelKind::DynamicSocks5) {
+    if (kind == paniterm::ssh::TunnelKind::DynamicSocks5) {
         if (parts.size() == 1) {
             const auto p = ParseU16Strict(parts[0]);
             if (!p) { out.error = "Invalid SOCKS5 listen port"; return out; }
@@ -385,4 +385,4 @@ int RunCliTaskSync(std::function<huxerui::Task<int>(const huxerui::TaskScope&)> 
     return rt.RunTask(std::move(fn));
 }
 
-} // namespace panicle::cli
+} // namespace paniterm::cli

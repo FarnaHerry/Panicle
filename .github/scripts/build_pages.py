@@ -68,18 +68,22 @@ def download_assets(repository: str, release, destination: Path, names) -> None:
 
 
 def collect_releases(repository: str, releases, directory: Path):
-    """Download only repository packages; leave large portable archives on Releases."""
+    """Download only Paniterm repository packages; skip historical Panicle releases."""
     selected = stable_releases(releases)
+    published = []
     for release in selected:
         version = release["tag_name"][1:]
         assets = {asset["name"] for asset in release["assets"]}
         if len(assets) != len(release["assets"]):
             raise ValueError(f"Duplicate assets in {release['tag_name']}")
-        expected = {f"panicle-{version}-{suffix}" for suffix in LABELS}
+        expected = {f"paniterm-{version}-{suffix}" for suffix in LABELS}
+        legacy_expected = {f"panicle-{version}-{suffix}" for suffix in LABELS}
         visible = sorted(assets & expected)
         if not visible:
-            raise ValueError(f"Stable release has no recognized Panicle assets: {version}")
-        native = {f"panicle-{version}-linux-amd64.deb", f"panicle-{version}-linux-x86_64.rpm"}
+            if assets & legacy_expected:
+                continue
+            raise ValueError(f"Stable release has no recognized Paniterm assets: {version}")
+        native = {f"paniterm-{version}-linux-amd64.deb", f"paniterm-{version}-linux-x86_64.rpm"}
         if assets & native and not native <= assets:
             raise ValueError(f"Incomplete deb/rpm release: {version}")
         if "SHA256SUMS" not in assets:
@@ -93,14 +97,15 @@ def collect_releases(repository: str, releases, directory: Path):
         for name in sorted(assets & native):
             verify_package(folder / name, sums[name])
         release["downloads"] = visible
-    return selected
+        published.append(release)
+    return published
 
 
 def render_site(repository: str, base_url: str, releases, output: Path, fingerprint: str) -> None:
     source = Path(__file__).resolve().parents[2]
     shutil.copy2(source / "website/style.css", output / "style.css")
-    shutil.copy2(source / "website/panicle.asc", output / "panicle.asc")
-    shutil.copy2(source / "platform/linux/package/panicle.svg", output / "icon.svg")
+    shutil.copy2(source / "website/paniterm.asc", output / "paniterm.asc")
+    shutil.copy2(source / "platform/linux/package/paniterm.svg", output / "icon.svg")
     shutil.copy2(source / "LICENSE", output / "LICENSE")
     shutil.copy2(source / "NOTICE", output / "NOTICE")
     (output / "licenses").mkdir(exist_ok=True)
@@ -116,7 +121,7 @@ def render_site(repository: str, base_url: str, releases, output: Path, fingerpr
         version_tag = f"v{version}"
         status = f"最新稳定版：{version_tag}。请先核对同一 Release 的 SHA256SUMS。"
         for name in release["downloads"]:
-            label = LABELS[name.removeprefix(f"panicle-{version}-")]
+            label = LABELS[name.removeprefix(f"paniterm-{version}-")]
             url = f"https://github.com/{repository}/releases/download/v{version}/{quote(name)}"
             cards.append(f'<li><a href="{html.escape(url, quote=True)}">{html.escape(label)}</a></li>')
         sums_url = f"https://github.com/{repository}/releases/download/v{version}/SHA256SUMS"
@@ -124,7 +129,7 @@ def render_site(repository: str, base_url: str, releases, output: Path, fingerpr
     else:
         version = manifest_version
         version_tag = f"v{manifest_version}"
-        status = "尚无公开的稳定版本。签名仓库已就绪；首个稳定 Release 发布后会自动收录安装包。"
+        status = "尚无公开的 Paniterm 稳定版本（v0.2.1 及此前版本以 Panicle 归档于 GitHub Releases）；首个 Paniterm 稳定 Release 发布后会自动收录安装包。"
 
     script_replacements = {
         "@BASE_URL@": base_url,

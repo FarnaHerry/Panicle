@@ -11,15 +11,15 @@ module;
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 
-module panicle.ssh.state;
+module paniterm.ssh.state;
 
 import std;
 import asio;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh;
+import paniterm.ssh;
 
-namespace panicle::ssh::detail {
+namespace paniterm::ssh::detail {
 
 namespace ht = huxerui::terminal;
 
@@ -380,7 +380,7 @@ public:
         TransferProgressFn on_progress,
         std::shared_ptr<std::atomic<bool>> cancel_flag) override {
         using Return = ht::TerminalResult<std::uint64_t>;
-        const huxerui::File part_file(local_file.Path() + ".panicle.part");
+        const huxerui::File part_file(local_file.Path() + ".paniterm.part");
         auto out_res = co_await part_file.OpenWriteAsync(huxerui::FileWriteMode::Truncate);
         if (!out_res.Succeeded()) {
             co_return Return::Failure({
@@ -569,4 +569,4 @@ std::shared_ptr<SftpClient> MakeLibssh2SftpClient(std::shared_ptr<SshConnectionS
     return std::make_shared<Libssh2SftpClient>(std::move(state));
 }
 
-} // namespace panicle::ssh::detail
+} // namespace paniterm::ssh::detail

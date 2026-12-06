@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: panicle-release-${{ github.ref }}
+  group: paniterm-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -73,7 +73,7 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: panicle-*
+          pattern: paniterm-*
           path: dist
           merge-multiple: true
 
@@ -87,11 +87,11 @@ jobs:
 
           version = os.environ['RELEASE_VERSION']
           expected = {
-              f'panicle-{version}-linux-x86_64.tar.gz',
-              f'panicle-{version}-linux-amd64.deb',
-              f'panicle-{version}-linux-x86_64.rpm',
-              f'panicle-{version}-windows-x86_64.zip',
-              f'panicle-{version}-macos-arm64.tar.gz',
+              f'paniterm-{version}-linux-x86_64.tar.gz',
+              f'paniterm-{version}-linux-amd64.deb',
+              f'paniterm-{version}-linux-x86_64.rpm',
+              f'paniterm-{version}-windows-x86_64.zip',
+              f'paniterm-{version}-macos-arm64.tar.gz',
           }
           directory = Path('dist')
           actual = {path.name for path in directory.iterdir()}
@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           notes_file="docs/releases/$GITHUB_REF_NAME.md"
-          args=(--verify-tag --draft --title "Panicle $GITHUB_REF_NAME")
+          args=(--verify-tag --draft --title "Paniterm $GITHUB_REF_NAME")
           if [ -f "$notes_file" ]; then
             args+=(--notes-file "$notes_file")
           else

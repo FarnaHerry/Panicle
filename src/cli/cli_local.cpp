@@ -1,21 +1,21 @@
-module panicle.cli;
+module paniterm.cli;
 
 import std;
 import nlohmann.json;
 import mcpplibs.os;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.transport;
 
-namespace panicle::cli::detail {
+namespace paniterm::cli::detail {
 
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 
 namespace {
 
-constexpr const char* kPanicleVersion = "0.2.1";
+constexpr const char* kPanitermVersion = "0.2.1";
 
 std::string_view ProtocolName(ps::SessionProtocol p) noexcept {
     switch (p) {
@@ -136,8 +136,8 @@ nlohmann::json HostToJson(const ps::SavedHost& h) {
 
 nlohmann::json HelpSchemaJson() {
     return {
-        {"name", "panicle"},
-        {"version", kPanicleVersion},
+        {"name", "paniterm"},
+        {"version", kPanitermVersion},
         {"libssh2_version", pssh::Libssh2Version()},
         {"global_flags", {"--json", "--help", "--version", "--gui"}},
         {"target_formats", {
@@ -151,30 +151,30 @@ nlohmann::json HelpSchemaJson() {
             "serial:///dev/ttyUSB0?baud=115200",
         }},
         {"commands", {
-            {{"name", "version"}, {"usage", "panicle version [--json]"}},
-            {{"name", "host list"}, {"usage", "panicle host list [--group G] [--query Q] [--hosts-file P] [--json]"}},
-            {{"name", "host show"}, {"usage", "panicle host show <id-or-name> [--hosts-file P] [--json]"}},
-            {{"name", "host remove"}, {"usage", "panicle host remove <id-or-name> [--hosts-file P] [--json]"}},
-            {{"name", "discover"}, {"usage", "panicle discover <serial|containers|wsl|keys|known-hosts> [--ssh-dir D] [--known-hosts P] [--json]"}},
-            {{"name", "exec"}, {"usage", "panicle exec <target> <command> [-u USER] [-p PORT] [-i KEY] [-J JUMP] [--host-key strict|tofu|accept] [--trust-fingerprint FP] [--password-env VAR] [--passphrase-env VAR] [--timeout MS] [--hosts-file P] [--known-hosts P] [--json]"}},
-            {{"name", "sftp ls|realpath|get|put|mkdir|rm|mv"}, {"usage", "panicle sftp <op> <target> [args...] [--dir] [ssh flags...] [--json]"}},
-            {{"name", "send"}, {"usage", "panicle send <target-or-uri> <payload> [--hex] [--crlf] [--wait-ms MS] [--read-bytes N] [--tls-verify strict|accept] [--tls-fingerprint FP] [--json]"}},
-            {{"name", "tunnel"}, {"usage", "panicle tunnel <target> <-L [bind:]lp:th:tp | -D [bind:]lp> [--duration-ms MS] [ssh flags...] [--json]"}},
+            {{"name", "version"}, {"usage", "paniterm version [--json]"}},
+            {{"name", "host list"}, {"usage", "paniterm host list [--group G] [--query Q] [--hosts-file P] [--json]"}},
+            {{"name", "host show"}, {"usage", "paniterm host show <id-or-name> [--hosts-file P] [--json]"}},
+            {{"name", "host remove"}, {"usage", "paniterm host remove <id-or-name> [--hosts-file P] [--json]"}},
+            {{"name", "discover"}, {"usage", "paniterm discover <serial|containers|wsl|keys|known-hosts> [--ssh-dir D] [--known-hosts P] [--json]"}},
+            {{"name", "exec"}, {"usage", "paniterm exec <target> <command> [-u USER] [-p PORT] [-i KEY] [-J JUMP] [--host-key strict|tofu|accept] [--trust-fingerprint FP] [--password-env VAR] [--passphrase-env VAR] [--timeout MS] [--hosts-file P] [--known-hosts P] [--json]"}},
+            {{"name", "sftp ls|realpath|get|put|mkdir|rm|mv"}, {"usage", "paniterm sftp <op> <target> [args...] [--dir] [ssh flags...] [--json]"}},
+            {{"name", "send"}, {"usage", "paniterm send <target-or-uri> <payload> [--hex] [--crlf] [--wait-ms MS] [--read-bytes N] [--tls-verify strict|accept] [--tls-fingerprint FP] [--json]"}},
+            {{"name", "tunnel"}, {"usage", "paniterm tunnel <target> <-L [bind:]lp:th:tp | -D [bind:]lp> [--duration-ms MS] [ssh flags...] [--json]"}},
         }},
     };
 }
 
 std::string HelpText() {
     return
-        "Panicle CLI v" + std::string(kPanicleVersion) + " (GUI launches when invoked with no arguments)\n\n"
+        "Paniterm CLI v" + std::string(kPanitermVersion) + " (GUI launches when invoked with no arguments)\n\n"
         "Commands:\n"
-        "  panicle version [--json]\n"
-        "  panicle host list|show|remove ... [--json]\n"
-        "  panicle discover serial|containers|wsl|keys|known-hosts [--json]\n"
-        "  panicle exec <target> <command> [ssh flags...] [--json]\n"
-        "  panicle sftp ls|realpath|get|put|mkdir|rm|mv <target> ... [--json]\n"
-        "  panicle send <target-or-uri> <payload> [--hex] [--crlf] [--wait-ms MS] [--json]\n"
-        "  panicle tunnel <target> -L [bind:]lp:th:tp | -D [bind:]lp [--duration-ms MS] [--json]\n\n"
+        "  paniterm version [--json]\n"
+        "  paniterm host list|show|remove ... [--json]\n"
+        "  paniterm discover serial|containers|wsl|keys|known-hosts [--json]\n"
+        "  paniterm exec <target> <command> [ssh flags...] [--json]\n"
+        "  paniterm sftp ls|realpath|get|put|mkdir|rm|mv <target> ... [--json]\n"
+        "  paniterm send <target-or-uri> <payload> [--hex] [--crlf] [--wait-ms MS] [--json]\n"
+        "  paniterm tunnel <target> -L [bind:]lp:th:tp | -D [bind:]lp [--duration-ms MS] [--json]\n\n"
         "Common SSH Flags:\n"
         "  -u, --user <user>        -p, --port <port>       -i, --key <path>\n"
         "  -J, --jump <host-id>     --password-env <VAR>    --passphrase-env <VAR>\n"
@@ -195,17 +195,17 @@ int HandleHelpCommand(const CliIo& io, CliFormat fmt) {
 int HandleVersionCommand(const CliIo& io, CliFormat fmt) {
     if (fmt == CliFormat::Json) {
         return EmitJsonOk(io, {
-            {"name", "panicle"},
-            {"version", kPanicleVersion},
+            {"name", "paniterm"},
+            {"version", kPanitermVersion},
             {"libssh2_version", pssh::Libssh2Version()},
         });
     }
-    WriteOut(io, "panicle " + std::string(kPanicleVersion) + " (libssh2 " + pssh::Libssh2Version() + ")\n");
+    WriteOut(io, "paniterm " + std::string(kPanitermVersion) + " (libssh2 " + pssh::Libssh2Version() + ")\n");
     return 0;
 }
 
 int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, CliFormat fmt) {
-    if (args.empty()) return EmitError(io, fmt, "invalid_args", "Usage: panicle host <list|show|remove>");
+    if (args.empty()) return EmitError(io, fmt, "invalid_args", "Usage: paniterm host <list|show|remove>");
     const std::string_view sub = args[0];
     std::filesystem::path hosts_file = ps::DefaultHostsFilePath();
     std::string group;
@@ -238,7 +238,7 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
         return 0;
     }
     if (sub == "show") {
-        if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: panicle host show <id-or-name>");
+        if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: paniterm host show <id-or-name>");
         const auto* h = FindSavedHost(hosts, pos[0]);
         if (!h) return EmitError(io, fmt, "not_found", "Host not found: " + std::string(pos[0]));
         if (fmt == CliFormat::Json) return EmitJsonOk(io, {{"host", HostToJson(*h)}});
@@ -246,7 +246,7 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
         return 0;
     }
     if (sub == "remove") {
-        if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: panicle host remove <id-or-name>");
+        if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: paniterm host remove <id-or-name>");
         const auto* h = FindSavedHost(hosts, pos[0]);
         if (!h) return EmitError(io, fmt, "not_found", "Host not found: " + std::string(pos[0]));
         const std::string removed_id = h->id;
@@ -263,7 +263,7 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
 
 int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& io, CliFormat fmt) {
     if (args.empty()) {
-        return EmitError(io, fmt, "invalid_args", "Usage: panicle discover <serial|containers|wsl|keys|known-hosts>");
+        return EmitError(io, fmt, "invalid_args", "Usage: paniterm discover <serial|containers|wsl|keys|known-hosts>");
     }
     const std::string_view sub = args[0];
     std::filesystem::path ssh_dir = pssh::DefaultSshDir();
@@ -352,4 +352,4 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
     return EmitError(io, fmt, "invalid_args", "Unknown discover target: " + std::string(sub));
 }
 
-} // namespace panicle::cli::detail
+} // namespace paniterm::cli::detail

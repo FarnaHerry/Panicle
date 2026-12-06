@@ -1,16 +1,16 @@
 [package]
-name        = "panicle"
+name        = "paniterm"
 version     = "0.2.1"
 standard    = "c++23"
 description = "A cross-platform SSH client built with HuxerUI, Lib-Terminal, and mcpp"
 license     = "Apache-2.0"
-repo        = "https://github.com/FarnaHerry/Panicle"
-authors     = ["Panicle contributors <108510510+FarnaHerry@users.noreply.github.com>"]
+repo        = "https://github.com/Paniterm/Paniterm"
+authors     = ["Paniterm contributors <108510510+FarnaHerry@users.noreply.github.com>"]
 platforms   = ["linux", "windows", "macos"]
 
 [package.metadata.huxerui]
-name = "Panicle"
-id   = "io.github.farnaherry.panicle"
+name = "Paniterm"
+id   = "io.github.paniterm.paniterm"
 
 [dependencies]
 huxerui.huxerui    = "0.5.5"
@@ -30,15 +30,15 @@ mcpplibs.mtest = "0.11.3"
 "xim:glib"       = "2.88.3"
 "xim:fontconfig" = "2.15.0.1"
 
-[targets.panicle]
+[targets.paniterm]
 kind              = "app"
 main              = "platform/linux/main.cpp"
 windows_subsystem = "windows"
 
-[target.'cfg(os = "windows")'.targets.panicle]
+[target.'cfg(os = "windows")'.targets.paniterm]
 main = "platform/windows/main.cpp"
 
-[target.'cfg(os = "macos")'.targets.panicle]
+[target.'cfg(os = "macos")'.targets.paniterm]
 main = "platform/macos/main.cpp"
 
 [build]

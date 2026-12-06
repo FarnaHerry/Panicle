@@ -1,12 +1,12 @@
-export module panicle.cli;
+export module paniterm.cli;
 
 import std;
 import huxerui;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.transport;
 
-namespace panicle::cli {
+namespace paniterm::cli {
 
 export enum class CliFormat {
     Text,
@@ -48,7 +48,7 @@ export struct ParsedTarget {
 
 export struct ForwardParseResult {
     bool ok = false;
-    panicle::ssh::TunnelKind kind = panicle::ssh::TunnelKind::LocalForward;
+    paniterm::ssh::TunnelKind kind = paniterm::ssh::TunnelKind::LocalForward;
     std::string listen_host = "127.0.0.1";
     std::uint16_t listen_port = 0;
     std::string target_host;
@@ -69,7 +69,7 @@ export ParsedTarget ParseTargetSpec(std::string_view raw);
 
 export ForwardParseResult ParseForwardSpec(
     std::string_view raw,
-    panicle::ssh::TunnelKind kind);
+    paniterm::ssh::TunnelKind kind);
 
 export std::optional<std::vector<std::byte>> DecodePayloadBytes(
     std::string_view payload,
@@ -102,4 +102,4 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
 
 } // namespace detail
 
-} // namespace panicle::cli
+} // namespace paniterm::cli

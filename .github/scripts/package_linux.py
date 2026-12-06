@@ -1,4 +1,4 @@
-"""Produce the official self-contained Panicle Debian and RPM packages."""
+"""Produce the official self-contained Paniterm Debian and RPM packages."""
 
 import argparse
 import json
@@ -57,8 +57,8 @@ def prepare_stage(root: Path, stage: Path) -> None:
         require_file(stage / relative)
     if not (stage / "lib/gconv").is_dir():
         raise RuntimeError("Self-contained Linux payload is missing its glibc conversion modules")
-    launcher_path = require_file(stage / "panicle")
-    if 'export HUXERUI_RESOURCES_DIR="$here/bin/panicle.resources"' not in launcher_path.read_text(encoding="utf-8"):
+    launcher_path = require_file(stage / "paniterm")
+    if 'export HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"' not in launcher_path.read_text(encoding="utf-8"):
         linux_runtime(stage)
     legal_files = collect_legal_files(root)
     for relative in legal_files:
@@ -66,11 +66,11 @@ def prepare_stage(root: Path, stage: Path) -> None:
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(source.read_bytes())
-    require_file(stage / "bin/panicle.resources/huxerui/resources.bin")
-    launcher = require_file(stage / "panicle").read_text(encoding="utf-8")
-    if ('HUXERUI_RESOURCES_DIR="$here/bin/panicle.resources"' not in launcher
+    require_file(stage / "bin/paniterm.resources/huxerui/resources.bin")
+    launcher = require_file(stage / "paniterm").read_text(encoding="utf-8")
+    if ('HUXERUI_RESOURCES_DIR="$here/bin/paniterm.resources"' not in launcher
             or '"$here/lib/ld-linux-x86-64.so.2"' not in launcher
-            or '"$here/bin/panicle"' not in launcher):
+            or '"$here/bin/paniterm"' not in launcher):
         raise RuntimeError("Native launcher does not resolve its bundled loader, program and resources")
     for path in stage.rglob("*"):
         if not path.is_file() or path.is_symlink():
@@ -108,7 +108,7 @@ def main() -> None:
     authors = package.get("authors", [])
     if not authors or not re.fullmatch(r"[^<>\r\n]+ <[^<>\s]+@[^<>\s]+>", authors[0]):
         raise RuntimeError("[package] authors must start with the authoritative maintainer name and email")
-    require_file(root / "platform/linux/package/panicle.svg")
+    require_file(root / "platform/linux/package/paniterm.svg")
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     from build_repositories import validate_deb, validate_rpm
@@ -117,11 +117,11 @@ def main() -> None:
         ("deb", "amd64", versions[0].removesuffix("-1"), validate_deb),
         ("rpm", "x86_64", versions[1], validate_rpm),
     ):
-        output = dist / f"panicle-{version}-linux-{architecture}.{kind}"
+        output = dist / f"paniterm-{version}-linux-{architecture}.{kind}"
         environment = os.environ.copy()
-        environment["PANICLE_NATIVE_PACKAGE_VERSION"] = normalized
+        environment["PANITERM_NATIVE_PACKAGE_VERSION"] = normalized
         result = subprocess.run(
-            ["mcpp", "pack", "panicle", "--profile", args.profile, "--mode", "self-contained",
+            ["mcpp", "pack", "paniterm", "--profile", args.profile, "--mode", "self-contained",
              "--pkg-format", kind, "--message-format", "json"],
             env=environment, check=True, stdout=subprocess.PIPE, text=True,
         )

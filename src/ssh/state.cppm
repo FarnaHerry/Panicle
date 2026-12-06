@@ -1,12 +1,12 @@
-export module panicle.ssh.state;
+export module paniterm.ssh.state;
 
 import std;
 import asio;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh;
+import paniterm.ssh;
 
-namespace panicle::ssh::detail {
+namespace paniterm::ssh::detail {
 
 export struct OpaqueSession;
 export struct OpaqueChannel;
@@ -100,4 +100,4 @@ export asio::awaitable<std::string> OpenJumpTunnelChannel(
     std::string next_host,
     std::uint16_t next_port);
 
-} // namespace panicle::ssh::detail
+} // namespace paniterm::ssh::detail

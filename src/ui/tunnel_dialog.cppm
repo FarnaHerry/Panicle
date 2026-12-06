@@ -1,15 +1,15 @@
-export module panicle.ui.tunnel_dialog;
+export module paniterm.ui.tunnel_dialog;
 
 import std;
 import huxerui;
 import app.resources;
-import panicle.ssh;
-import panicle.ui.connect;
+import paniterm.ssh;
+import paniterm.ui.connect;
 
 using namespace huxerui;
-namespace pssh = panicle::ssh;
+namespace pssh = paniterm::ssh;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 struct TunnelDialogDraft {
     pssh::TunnelKind kind = pssh::TunnelKind::LocalForward;
@@ -230,4 +230,4 @@ export void ShowTunnelsDialog(
         });
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

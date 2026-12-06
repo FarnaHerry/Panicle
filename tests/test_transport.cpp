@@ -20,10 +20,10 @@ import asio;
 import huxerui;
 import huxerui.terminal;
 import mcpplibs.mtest;
-import panicle.transport;
+import paniterm.transport;
 
 using namespace mcpplibs::mtest;
-namespace pt = panicle::transport;
+namespace pt = paniterm::transport;
 namespace ht = huxerui::terminal;
 
 namespace {
@@ -167,7 +167,7 @@ UTest serial_port_discovery{"DiscoverSerialPorts enumerates without throwing", [
 
 UTest serial_async_connect_and_loopback{"ConnectSerialAsync handles invalid path and PTY loopback cleanly", [] {
     const std::string err = RunAsyncInHeadlessApp([]() -> huxerui::Task<std::string> {
-        auto missing = co_await pt::ConnectSerialAsync({.port_name = "/dev/panicle_nonexistent_tty_99"});
+        auto missing = co_await pt::ConnectSerialAsync({.port_name = "/dev/paniterm_nonexistent_tty_99"});
         if (missing.Succeeded()) co_return "expected nonexistent serial port to fail";
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -431,10 +431,10 @@ UTest unix_socket_config_and_loopback{
     "ValidateUnixSocketConfig and ConnectUnixSocketAsync handle validation and loopback", [] {
         expect(!pt::ValidateUnixSocketConfig({.socket_path = ""}).ok);
         expect(!pt::ValidateUnixSocketConfig({.socket_path = std::string(120, 'a')}).ok);
-        expect(pt::ValidateUnixSocketConfig({.socket_path = "/tmp/panicle.sock"}).ok);
+        expect(pt::ValidateUnixSocketConfig({.socket_path = "/tmp/paniterm.sock"}).ok);
 
 #if !defined(_WIN32)
-        const std::string sock_path = "/tmp/panicle_test_unix.sock";
+        const std::string sock_path = "/tmp/paniterm_test_unix.sock";
         ::unlink(sock_path.c_str());
 
         const int listen_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -463,7 +463,7 @@ UTest unix_socket_config_and_loopback{
 
         const std::string err = RunAsyncInHeadlessApp([sock_path]() -> huxerui::Task<std::string> {
             auto missing = co_await pt::ConnectUnixSocketAsync({
-                .socket_path = "/tmp/panicle_nonexistent_test.sock",
+                .socket_path = "/tmp/paniterm_nonexistent_test.sock",
                 .connect_timeout_ms = 1000,
             });
             if (missing.Succeeded()) co_return "expected nonexistent unix socket to fail";

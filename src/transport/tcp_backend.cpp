@@ -16,14 +16,14 @@ module;
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 
-module panicle.transport;
+module paniterm.transport;
 
 import std;
 import huxerui;
 import huxerui.terminal;
-import panicle.transport.detail;
+import paniterm.transport.detail;
 
-namespace panicle::transport {
+namespace paniterm::transport {
 
 namespace ht = huxerui::terminal;
 
@@ -648,7 +648,7 @@ ConnectTcpAsync(TcpConnectOptions options) {
     asio::error_code blocking_ec;
     holder->owner->sock.non_blocking(true, blocking_ec);
 
-    const char* pers = "panicle_tls_client";
+    const char* pers = "paniterm_tls_client";
     const int seed_rc = mbedtls_ctr_drbg_seed(
         &holder->ctr_drbg,
         mbedtls_entropy_func,
@@ -762,4 +762,4 @@ ConnectTcpAsync(TcpConnectOptions options) {
             {.local_echo = options.config.local_echo, .crlf = options.config.crlf}));
 }
 
-} // namespace panicle::transport
+} // namespace paniterm::transport

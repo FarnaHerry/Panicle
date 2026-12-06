@@ -1,10 +1,10 @@
-module panicle.transport.detail;
+module paniterm.transport.detail;
 
 import std;
 import huxerui;
 import huxerui.terminal;
 
-namespace panicle::transport::detail {
+namespace paniterm::transport::detail {
 
 namespace ht = huxerui::terminal;
 
@@ -306,4 +306,4 @@ std::unique_ptr<ht::TerminalBackend> CreateStreamTerminalBackend(
     return std::make_unique<StreamBackend>(std::move(state));
 }
 
-} // namespace panicle::transport::detail
+} // namespace paniterm::transport::detail

@@ -1,4 +1,4 @@
-export module panicle.ui.theme;
+export module paniterm.ui.theme;
 
 import std;
 import huxerui;
@@ -7,11 +7,11 @@ import huxerui.terminal;
 using namespace huxerui;
 namespace ht = huxerui::terminal;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
-// Panicle botanical palette: deep sage-pine teal + warm oat amber accents
+// Paniterm botanical palette: deep sage-pine teal + warm oat amber accents
 // paired with warm stone paper (Light) or obsidian slate (Dark).
-export ThemeSpec BuildPanicleThemeSpec(ThemeBrightness brightness) {
+export ThemeSpec BuildPanitermThemeSpec(ThemeBrightness brightness) {
     if (brightness == ThemeBrightness::Dark) {
         ThemeSpec spec = MaterialDarkThemeSpec();
         spec.colors.primary = Color::Rgb(98, 206, 178);
@@ -83,7 +83,7 @@ export ThemeSpec BuildPanicleThemeSpec(ThemeBrightness brightness) {
     return spec;
 }
 
-export ht::TerminalStyle BuildPanicleTerminalStyle(const ThemeSpec& theme, int font_size) {
+export ht::TerminalStyle BuildPanitermTerminalStyle(const ThemeSpec& theme, int font_size) {
     const float clamped = static_cast<float>(std::clamp(font_size, 10, 24));
     ht::TerminalStyle style{
         .font = Font::Monospace(clamped),
@@ -136,7 +136,7 @@ export ht::TerminalStyle BuildPanicleTerminalStyle(const ThemeSpec& theme, int f
     return style;
 }
 
-export DrawerStyle BuildPanicleDrawerStyle(const ThemeSpec& theme, ViewportClass viewport) {
+export DrawerStyle BuildPanitermDrawerStyle(const ThemeSpec& theme, ViewportClass viewport) {
     DrawerStyle style = DrawerStyle::Default();
     style.background = theme.colors.surface_container_low;
     style.scrim = Color::Rgb(0, 0, 0, theme.brightness == ThemeBrightness::Dark ? 0.56F : 0.34F);
@@ -147,4 +147,4 @@ export DrawerStyle BuildPanicleDrawerStyle(const ThemeSpec& theme, ViewportClass
     return style;
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

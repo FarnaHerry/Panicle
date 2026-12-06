@@ -16,14 +16,14 @@ module;
 #include <mbedtls/platform_util.h>
 #include <mbedtls/sha256.h>
 
-module panicle.ssh;
+module paniterm.ssh;
 
 import std;
 import mcpplibs.os;
 import huxerui.terminal;
-import panicle.ssh.state;
+import paniterm.ssh.state;
 
-namespace panicle::ssh {
+namespace paniterm::ssh {
 
 namespace {
 
@@ -129,9 +129,9 @@ std::filesystem::path DefaultSshDir() {
         return *home / ".ssh";
     }
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "panicle" / "ssh";
+        return *cfg / "paniterm" / "ssh";
     }
-    return mcpplibs::os::dirs::temp() / "panicle" / "ssh";
+    return mcpplibs::os::dirs::temp() / "paniterm" / "ssh";
 }
 
 std::string ComputeOpenSshPublicFingerprint(std::string_view public_key_line) {
@@ -246,7 +246,7 @@ ht::TerminalResult<SshKeyEntry> GenerateEcdsaKeyPair(
         mbedtls_pk_free(&pk);
     };
 
-    const char* pers = "panicle-ecdsa-keygen";
+    const char* pers = "paniterm-ecdsa-keygen";
     if (mbedtls_ctr_drbg_seed(
             &ctr_drbg,
             mbedtls_entropy_func,
@@ -410,4 +410,4 @@ bool RemoveKnownHostEntry(std::size_t index, const std::filesystem::path& known_
     return removed;
 }
 
-} // namespace panicle::ssh
+} // namespace paniterm::ssh

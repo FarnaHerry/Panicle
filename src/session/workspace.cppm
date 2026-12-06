@@ -1,11 +1,11 @@
-export module panicle.workspace;
+export module paniterm.workspace;
 
 import std;
 import huxerui.terminal;
-import panicle.ssh;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.transport;
 
-namespace panicle::session {
+namespace paniterm::session {
 
 export using TabId = std::uint64_t;
 
@@ -29,23 +29,23 @@ export struct SessionTab {
     std::string title;
     bool connecting = false;
     bool sftp_open = false;
-    std::optional<panicle::ssh::HostConfig> ssh_config;
+    std::optional<paniterm::ssh::HostConfig> ssh_config;
     std::string default_remote_dir;
-    std::optional<panicle::transport::SerialConfig> serial_config;
-    std::optional<panicle::transport::TcpConfig> tcp_config;
-    std::optional<panicle::transport::UnixSocketConfig> unix_socket_config;
-    std::optional<panicle::transport::ContainerConfig> container_config;
-    std::optional<panicle::transport::WslConfig> wsl_config;
+    std::optional<paniterm::transport::SerialConfig> serial_config;
+    std::optional<paniterm::transport::TcpConfig> tcp_config;
+    std::optional<paniterm::transport::UnixSocketConfig> unix_socket_config;
+    std::optional<paniterm::transport::ContainerConfig> container_config;
+    std::optional<paniterm::transport::WslConfig> wsl_config;
     std::optional<huxerui::terminal::TerminalSession> terminal;
-    std::shared_ptr<panicle::ssh::SftpClient> sftp;
-    std::shared_ptr<panicle::ssh::SshTunnelManager> tunnels;
+    std::shared_ptr<paniterm::ssh::SftpClient> sftp;
+    std::shared_ptr<paniterm::ssh::SshTunnelManager> tunnels;
     std::string error;
 };
 
 export struct RemovedSessions {
     std::vector<huxerui::terminal::TerminalSession> terminals;
-    std::vector<std::shared_ptr<panicle::ssh::SftpClient>> sftps;
-    std::vector<std::shared_ptr<panicle::ssh::SshTunnelManager>> tunnels;
+    std::vector<std::shared_ptr<paniterm::ssh::SftpClient>> sftps;
+    std::vector<std::shared_ptr<paniterm::ssh::SshTunnelManager>> tunnels;
 };
 
 export struct WorkspaceTabs {
@@ -57,13 +57,13 @@ export struct WorkspaceTabs {
         SessionKind kind,
         std::string title,
         bool connecting = false,
-        std::optional<panicle::ssh::HostConfig> ssh_config = std::nullopt,
+        std::optional<paniterm::ssh::HostConfig> ssh_config = std::nullopt,
         std::string default_remote_dir = {},
-        std::optional<panicle::transport::SerialConfig> serial_config = std::nullopt,
-        std::optional<panicle::transport::TcpConfig> tcp_config = std::nullopt,
-        std::optional<panicle::transport::UnixSocketConfig> unix_socket_config = std::nullopt,
-        std::optional<panicle::transport::ContainerConfig> container_config = std::nullopt,
-        std::optional<panicle::transport::WslConfig> wsl_config = std::nullopt) {
+        std::optional<paniterm::transport::SerialConfig> serial_config = std::nullopt,
+        std::optional<paniterm::transport::TcpConfig> tcp_config = std::nullopt,
+        std::optional<paniterm::transport::UnixSocketConfig> unix_socket_config = std::nullopt,
+        std::optional<paniterm::transport::ContainerConfig> container_config = std::nullopt,
+        std::optional<paniterm::transport::WslConfig> wsl_config = std::nullopt) {
         const TabId id = next_id++;
         tabs.push_back(SessionTab{
             .id = id,
@@ -190,4 +190,4 @@ export struct WorkspaceTabs {
     }
 };
 
-} // namespace panicle::session
+} // namespace paniterm::session

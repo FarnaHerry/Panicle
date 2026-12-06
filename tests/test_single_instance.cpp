@@ -1,10 +1,10 @@
 import std;
 import mcpplibs.mtest;
-import panicle.cli;
-import panicle.single_instance;
+import paniterm.cli;
+import paniterm.single_instance;
 
 using namespace mcpplibs::mtest;
-namespace ps = panicle::session;
+namespace ps = paniterm::session;
 
 UTest single_instance_debug_detection{"Single-instance bypass matches debug build and --debug flags", [] {
 #if defined(NDEBUG)
@@ -13,22 +13,22 @@ UTest single_instance_debug_detection{"Single-instance bypass matches debug buil
     expect(eq(ps::IsDebugBuild(), true));
 #endif
 
-    const char* argv_plain[] = {"panicle"};
+    const char* argv_plain[] = {"paniterm"};
     const auto base = ps::ShouldBypassSingleInstance(1, argv_plain);
     expect(eq(base, ps::IsDebugBuild()));
 
-    const char* argv_debug[] = {"panicle", "--debug"};
+    const char* argv_debug[] = {"paniterm", "--debug"};
     expect(eq(ps::ShouldBypassSingleInstance(2, argv_debug), true));
 
-    const char* argv_multi[] = {"panicle", "--allow-multiple"};
+    const char* argv_multi[] = {"paniterm", "--allow-multiple"};
     expect(eq(ps::ShouldBypassSingleInstance(2, argv_multi), true));
 
-    expect(eq(panicle::cli::TryRunCli(2, argv_debug).has_value(), false));
-    expect(eq(panicle::cli::TryRunCli(2, argv_multi).has_value(), false));
+    expect(eq(paniterm::cli::TryRunCli(2, argv_debug).has_value(), false));
+    expect(eq(paniterm::cli::TryRunCli(2, argv_multi).has_value(), false));
 }};
 
 UTest single_instance_lock_and_activate{"SingleInstanceGuard enforces single lock, sends activate, and releases cleanly", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_single_instance";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_single_instance";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     const auto lock_a = dir / "a.lock";

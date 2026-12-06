@@ -23,12 +23,12 @@ module;
 #include <asio/steady_timer.hpp>
 #include <asio/write.hpp>
 
-module panicle.single_instance;
+module paniterm.single_instance;
 
 import std;
 import mcpplibs.os;
 
-namespace panicle::session {
+namespace paniterm::session {
 
 namespace {
 
@@ -209,7 +209,7 @@ std::wstring BuildWindowsMutexName(const std::filesystem::path& lock_path) {
     const std::u8string u8 = normalized.u8string();
     const std::string_view bytes(reinterpret_cast<const char*>(u8.data()), u8.size());
     const std::string hex = HexEncodeU64(Fnv1a64(bytes));
-    std::wstring name = L"Local\\io.github.farnaherry.panicle.instance.";
+    std::wstring name = L"Local\\io.github.paniterm.paniterm.instance.";
     for (char ch : hex) name.push_back(static_cast<wchar_t>(ch));
     return name;
 }
@@ -361,11 +361,11 @@ bool ShouldBypassSingleInstance(int argc, const char* const* argv) noexcept {
             }
         }
     }
-    if (IsTruthyFlag(ReadEnvString("PANICLE_ALLOW_MULTIPLE")) ||
-        IsTruthyFlag(ReadEnvString("PANICLE_DEBUG"))) {
+    if (IsTruthyFlag(ReadEnvString("PANITERM_ALLOW_MULTIPLE")) ||
+        IsTruthyFlag(ReadEnvString("PANITERM_DEBUG"))) {
         return true;
     }
-    if (IsTruthyFlag(ReadEnvString("PANICLE_SINGLE_INSTANCE"))) {
+    if (IsTruthyFlag(ReadEnvString("PANITERM_SINGLE_INSTANCE"))) {
         return false;
     }
     return IsDebugBuild();
@@ -374,9 +374,9 @@ bool ShouldBypassSingleInstance(int argc, const char* const* argv) noexcept {
 std::filesystem::path DefaultInstanceLockPath() {
 #ifdef _WIN32
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "panicle" / "instance.lock";
+        return *cfg / "paniterm" / "instance.lock";
     }
-    return mcpplibs::os::dirs::temp() / "panicle-instance.lock";
+    return mcpplibs::os::dirs::temp() / "paniterm-instance.lock";
 #else
 #if defined(__linux__)
     const std::string xdg_runtime = ReadEnvString("XDG_RUNTIME_DIR");
@@ -384,15 +384,15 @@ std::filesystem::path DefaultInstanceLockPath() {
         std::error_code ec;
         const std::filesystem::path dir(xdg_runtime);
         if (std::filesystem::is_directory(dir, ec)) {
-            return dir / "panicle-instance.lock";
+            return dir / "paniterm-instance.lock";
         }
     }
 #endif
     const std::string uid_suffix = "-" + std::to_string(static_cast<unsigned long long>(::getuid()));
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "panicle" / ("instance" + uid_suffix + ".lock");
+        return *cfg / "paniterm" / ("instance" + uid_suffix + ".lock");
     }
-    return mcpplibs::os::dirs::temp() / ("panicle" + uid_suffix + "-instance.lock");
+    return mcpplibs::os::dirs::temp() / ("paniterm" + uid_suffix + "-instance.lock");
 #endif
 }
 
@@ -577,7 +577,7 @@ bool PrepareGuiSingleInstance(
     }
     const auto status = guard.TryAcquire();
     if (status == InstanceAcquireResult::AlreadyRunning) {
-        std::cerr << "Panicle is already running." << '\n';
+        std::cerr << "Paniterm is already running." << '\n';
         return false;
     }
     if (status == InstanceAcquireResult::Error) {
@@ -587,4 +587,4 @@ bool PrepareGuiSingleInstance(
     return true;
 }
 
-} // namespace panicle::session
+} // namespace paniterm::session

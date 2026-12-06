@@ -10,15 +10,15 @@ module;
 #endif
 #include <libssh2.h>
 
-module panicle.ssh.state;
+module paniterm.ssh.state;
 
 import std;
 import asio;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh;
+import paniterm.ssh;
 
-namespace panicle::ssh::detail {
+namespace paniterm::ssh::detail {
 
 namespace ht = huxerui::terminal;
 
@@ -564,4 +564,4 @@ std::shared_ptr<SshTunnelManager> MakeLibssh2TunnelManager(std::shared_ptr<SshCo
     return std::make_shared<Libssh2TunnelManager>(std::move(state));
 }
 
-} // namespace panicle::ssh::detail
+} // namespace paniterm::ssh::detail

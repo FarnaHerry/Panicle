@@ -1,6 +1,6 @@
 ---
-name: panicle-build-and-test
-description: 修改 Panicle 构建配置、mcpp 依赖、模块图、平台入口、单元测试，或执行改动后最小验证时使用。
+name: paniterm-build-and-test
+description: 修改 Paniterm 构建配置、mcpp 依赖、模块图、平台入口、单元测试，或执行改动后最小验证时使用。
 ---
 
 # 构建、依赖与验证

@@ -1,17 +1,17 @@
 import std;
 import mcpplibs.mtest;
-import panicle.hosts;
-import panicle.settings;
-import panicle.ssh;
-import panicle.transport;
+import paniterm.hosts;
+import paniterm.settings;
+import paniterm.ssh;
+import paniterm.transport;
 
 using namespace mcpplibs::mtest;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 
 UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing secrets", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_hosts";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_hosts";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     const auto file = dir / "hosts.json";
@@ -150,7 +150,7 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
 }};
 
 UTest hosts_handles_missing_and_corrupt{"LoadSavedHosts handles missing and corrupt files safely", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_hosts_bad";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_hosts_bad";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir, ec);
@@ -196,7 +196,7 @@ UTest hosts_groups_filters_and_jump_chains{"Hosts group listing, search filterin
 }};
 
 UTest settings_round_trip{"AppSettings theme and language round-trip safely", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_settings";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_settings";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     const auto file = dir / "settings.json";

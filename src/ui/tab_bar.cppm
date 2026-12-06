@@ -1,16 +1,16 @@
-export module panicle.ui.tabs;
+export module paniterm.ui.tabs;
 
 import std;
 import huxerui;
 import huxerui.terminal;
 import app.resources;
-import panicle.workspace;
+import paniterm.workspace;
 
 using namespace huxerui;
 namespace ht = huxerui::terminal;
-namespace ps = panicle::session;
+namespace ps = paniterm::session;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 export struct TabCallbacks {
     std::function<void()> on_new_shell;
@@ -334,4 +334,4 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
             Background(colors.surface_container)));
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

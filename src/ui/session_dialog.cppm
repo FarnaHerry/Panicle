@@ -1,20 +1,20 @@
-export module panicle.ui.session_dialog;
+export module paniterm.ui.session_dialog;
 
 import std;
 import mcpplibs.os;
 import huxerui;
 import app.resources;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.transport;
-import panicle.ui.connect;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.transport;
+import paniterm.ui.connect;
 
 using namespace huxerui;
-namespace pssh = panicle::ssh;
-namespace ps = panicle::session;
-namespace pt = panicle::transport;
+namespace pssh = paniterm::ssh;
+namespace ps = paniterm::session;
+namespace pt = paniterm::transport;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 Task<void> RefreshContainersAsync(State<std::vector<pt::ContainerInfo>> target) {
     auto found = co_await AwaitCallback<std::vector<pt::ContainerInfo>>(
@@ -734,4 +734,4 @@ export void ShowEditSessionDialog(
         std::move(on_pick_key));
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

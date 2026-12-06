@@ -1,10 +1,10 @@
-export module panicle.ssh;
+export module paniterm.ssh;
 
 import std;
 import huxerui;
 import huxerui.terminal;
 
-namespace panicle::ssh {
+namespace paniterm::ssh {
 
 export enum class AuthMethod {
     Auto,
@@ -285,4 +285,4 @@ ConnectSshAsync(ConnectOptions options);
 export huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
 ExecSshCommandAsync(SshExecOptions options);
 
-} // namespace panicle::ssh
+} // namespace paniterm::ssh

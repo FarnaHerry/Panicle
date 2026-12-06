@@ -1,23 +1,23 @@
-export module panicle.ui.launcher;
+export module paniterm.ui.launcher;
 
 import std;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.settings;
-import panicle.transport;
-import panicle.workspace;
-import panicle.ui.connect;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.settings;
+import paniterm.transport;
+import paniterm.workspace;
+import paniterm.ui.connect;
 
 using namespace huxerui;
 namespace ht = huxerui::terminal;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 std::optional<ht::TerminalShellOptions> DefaultShellOptions() {
     if constexpr (mcpplibs::os::is_windows) {
@@ -42,7 +42,7 @@ std::optional<ht::TerminalShellOptions> DefaultShellOptions() {
 
 ht::TerminalResult<ht::TerminalSession> OpenConsoleSession() {
     return ht::CreateCommandSession({
-        .prompt = "panicle \xE2\x9D\xAF ",
+        .prompt = "paniterm \xE2\x9D\xAF ",
         .commands = {
             {
                 .name = "ssh-version",
@@ -538,4 +538,4 @@ export void ReconnectTab(
     }
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

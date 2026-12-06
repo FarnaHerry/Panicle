@@ -1,9 +1,9 @@
-module panicle.ssh;
+module paniterm.ssh;
 
 import std;
 import asio;
 
-namespace panicle::ssh {
+namespace paniterm::ssh {
 
 namespace {
 
@@ -137,4 +137,4 @@ std::array<std::byte, 10> EncodeSocks5Reply(std::uint8_t reply_code) {
     };
 }
 
-} // namespace panicle::ssh
+} // namespace paniterm::ssh

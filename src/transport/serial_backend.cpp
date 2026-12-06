@@ -17,14 +17,14 @@ module;
 #include <asio/serial_port.hpp>
 #include <asio/write.hpp>
 
-module panicle.transport;
+module paniterm.transport;
 
 import std;
 import huxerui;
 import huxerui.terminal;
-import panicle.transport.detail;
+import paniterm.transport.detail;
 
-namespace panicle::transport {
+namespace paniterm::transport {
 
 namespace ht = huxerui::terminal;
 
@@ -252,4 +252,4 @@ ConnectSerialAsync(SerialConfig config) {
         });
 }
 
-} // namespace panicle::transport
+} // namespace paniterm::transport

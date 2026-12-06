@@ -1,13 +1,13 @@
 import std;
 import mcpplibs.mtest;
-import panicle.ssh;
-import panicle.transport;
-import panicle.workspace;
+import paniterm.ssh;
+import paniterm.transport;
+import paniterm.workspace;
 
 using namespace mcpplibs::mtest;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 
 UTest workspace_tab_lifecycle{"WorkspaceTabs append, switch active, and remove correctly", [] {
     ps::WorkspaceTabs ws;
@@ -149,7 +149,7 @@ UTest workspace_local_extensions{"WorkspaceTabs tracks UnixSocket, Container, an
         ps::SessionKind::Sftp,
         "sftp@files",
         true,
-        panicle::ssh::HostConfig{.host = "files", .username = "sftp", .open_terminal_channel = false},
+        paniterm::ssh::HostConfig{.host = "files", .username = "sftp", .open_terminal_channel = false},
         "/var/data");
     expect(ws.Find(sftp_id)->kind == ps::SessionKind::Sftp);
     expect(ws.Find(sftp_id)->ssh_config.has_value());

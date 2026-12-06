@@ -1,10 +1,10 @@
-module panicle.settings;
+module paniterm.settings;
 
 import std;
 import mcpplibs.os;
 import nlohmann.json;
 
-namespace panicle::session {
+namespace paniterm::session {
 
 namespace {
 
@@ -42,12 +42,12 @@ AppSettings NormalizeAppSettings(AppSettings settings) {
 
 std::filesystem::path DefaultSettingsFilePath() {
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "panicle" / "settings.json";
+        return *cfg / "paniterm" / "settings.json";
     }
     if (const auto home = mcpplibs::os::dirs::home(); home.has_value() && !home->empty()) {
-        return *home / ".config" / "panicle" / "settings.json";
+        return *home / ".config" / "paniterm" / "settings.json";
     }
-    return mcpplibs::os::dirs::temp() / "panicle" / "settings.json";
+    return mcpplibs::os::dirs::temp() / "paniterm" / "settings.json";
 }
 
 AppSettings LoadAppSettings(const std::filesystem::path& path) {
@@ -109,4 +109,4 @@ bool SaveAppSettings(const AppSettings& settings, const std::filesystem::path& p
     return mcpplibs::os::fs::write_atomic(path, root.dump(2) + "\n").has_value();
 }
 
-} // namespace panicle::session
+} // namespace paniterm::session

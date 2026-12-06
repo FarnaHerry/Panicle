@@ -1,4 +1,4 @@
-# Panicle 架构与当前边界
+# Paniterm 架构与当前边界
 
 ## 技术栈与依赖
 
@@ -11,27 +11,31 @@
 
 | 路径 / 模块 | 职责 |
 | --- | --- |
-| [src/ssh/session.cppm](../src/ssh/session.cppm)（`panicle.ssh`） | SSH/SFTP/Jump/Tunnel 公共模型、`SftpClient` 与 `SshTunnelManager`（`-L`/`-D`）、密钥与 `known_hosts` 管理 API、`ConnectSshAsync`（支持纯 SFTP 模式） |
-| [src/ssh/state.cppm](../src/ssh/state.cppm)（`panicle.ssh.state`） | 单会话单线程 `SshConnectionState`（终端/SFTP/跳板与端口转发隧道统一调度与不透明 libssh2 句柄） |
+| [src/ssh/session.cppm](../src/ssh/session.cppm)（`paniterm.ssh`） | SSH/SFTP/Jump/Tunnel 公共模型、`SftpClient` 与 `SshTunnelManager`（`-L`/`-D`）、密钥与 `known_hosts` 管理 API、`ConnectSshAsync`（支持纯 SFTP 模式） |
+| [src/ssh/state.cppm](../src/ssh/state.cppm)（`paniterm.ssh.state`） | 单会话单线程 `SshConnectionState`（终端/SFTP/跳板与端口转发隧道统一调度与不透明 libssh2 句柄） |
 | [src/ssh/libssh2_connect.cpp](../src/ssh/libssh2_connect.cpp) / [libssh2_jump.cpp](../src/ssh/libssh2_jump.cpp) / [libssh2_terminal.cpp](../src/ssh/libssh2_terminal.cpp) / [libssh2_sftp.cpp](../src/ssh/libssh2_sftp.cpp) / [libssh2_tunnel.cpp](../src/ssh/libssh2_tunnel.cpp) / [tunnel_codec.cpp](../src/ssh/tunnel_codec.cpp) / [libssh2_keys.cpp](../src/ssh/libssh2_keys.cpp) | `asio` + `libssh2` 非阻塞握手/`direct-tcpip` 跳板与 `-L`/`-D` SOCKS5 隧道/`known_hosts`/认证、`TerminalBackend`、SFTP 传输、`mbedtls` ECDSA P-256 密钥生成 |
-| [src/transport/transport.cppm](../src/transport/transport.cppm) / [stream_backend.cppm](../src/transport/stream_backend.cppm)（`panicle.transport`） | 通用流传输适配器（串口 UART、Raw TCP、Telnet RFC 854、TLS Socket 指纹校验、Unix Domain Socket、Docker/Podman 与 WSL 本地发现） |
-| [src/session/hosts.cppm](../src/session/hosts.cppm) / [hosts.cpp](../src/session/hosts.cpp)（`panicle.hosts`） | `SavedHost`（SSH/SFTP/串口/TCP/Telnet/TLS/Unix/容器/WSL 及端口转发规则）持久化、筛选与跳板环路校验（不保存明文秘密） |
-| [src/session/settings.cppm](../src/session/settings.cppm) / [settings.cpp](../src/session/settings.cpp)（`panicle.settings`） | `AppSettings` 主题模式、语言偏好、终端字号与默认 SSH/SFTP 参数持久化（`settings.json`） |
-| [src/session/workspace.cppm](../src/session/workspace.cppm)（`panicle.workspace`） | 多标签页会话列表（含纯 SFTP 与各类轻量传输会话）、连接态、SFTP/隧道句柄与批量关闭 |
-| [src/session/single_instance.cppm](../src/session/single_instance.cppm) / [single_instance.cpp](../src/session/single_instance.cpp)（`panicle.single_instance`） | GUI 单例检测与窗口唤醒（`NDEBUG` 发布模式默认启用，Debug 构建或 `--debug` 允许运行多实例，OS 内核锁 + 本机唤醒端口） |
-| [src/ui/tab_bar.cppm](../src/ui/tab_bar.cppm)（`panicle.ui.tabs`） | 紧凑图标+标题横向滚动多标签栏、状态着色、右键菜单、`+` 新建菜单与工作区快捷键调度 |
-| [src/ui/sftp_panel.cppm](../src/ui/sftp_panel.cppm)（`panicle.ui.sftp`） | SFTP 目录浏览、文件选择器上传/下载、拖拽上传、取消与进度队列（支持侧栏 `EndDrawer` 与全屏 SFTP 标签模式） |
-| [src/ui/keys_dialog.cppm](../src/ui/keys_dialog.cppm)（`panicle.ui.keys`） | SSH 密钥与 `known_hosts` 管理弹窗（生成 ECDSA P-256、复制 `.pub`、选用私钥、移除主机指纹） |
-| [src/ui/tunnel_dialog.cppm](../src/ui/tunnel_dialog.cppm)（`panicle.ui.tunnel_dialog`） | SSH 会话内端口转发管理弹窗（`-L` 本地转发与 `-D` 动态 SOCKS5 启停与连接计数） |
+| [src/transport/transport.cppm](../src/transport/transport.cppm) / [stream_backend.cppm](../src/transport/stream_backend.cppm)（`paniterm.transport`） | 通用流传输适配器（串口 UART、Raw TCP、Telnet RFC 854、TLS Socket 指纹校验、Unix Domain Socket、Docker/Podman 与 WSL 本地发现） |
+| [src/session/hosts.cppm](../src/session/hosts.cppm) / [hosts.cpp](../src/session/hosts.cpp)（`paniterm.hosts`） | `SavedHost`（SSH/SFTP/串口/TCP/Telnet/TLS/Unix/容器/WSL 及端口转发规则）持久化、筛选与跳板环路校验（不保存明文秘密） |
+| [src/session/settings.cppm](../src/session/settings.cppm) / [settings.cpp](../src/session/settings.cpp)（`paniterm.settings`） | `AppSettings` 主题模式、语言偏好、终端字号与默认 SSH/SFTP 参数持久化（`settings.json`） |
+| [src/session/workspace.cppm](../src/session/workspace.cppm)（`paniterm.workspace`） | 多标签页会话列表（含纯 SFTP 与各类轻量传输会话）、连接态、SFTP/隧道句柄与批量关闭 |
+| [src/session/single_instance.cppm](../src/session/single_instance.cppm) / [single_instance.cpp](../src/session/single_instance.cpp)（`paniterm.single_instance`） | GUI 单例检测与窗口唤醒（`NDEBUG` 发布模式默认启用，Debug 构建或 `--debug` 允许运行多实例，OS 内核锁 + 本机唤醒端口） |
+| [src/ui/tab_bar.cppm](../src/ui/tab_bar.cppm)（`paniterm.ui.tabs`） | 紧凑图标+标题横向滚动多标签栏、状态着色、右键菜单、`+` 新建菜单与工作区快捷键调度 |
+| [src/ui/sftp_panel.cppm](../src/ui/sftp_panel.cppm)（`paniterm.ui.sftp`） | SFTP 目录浏览、文件选择器上传/下载、拖拽上传、取消与进度队列（支持侧栏 `EndDrawer` 与全屏 SFTP 标签模式） |
+| [src/ui/keys_dialog.cppm](../src/ui/keys_dialog.cppm)（`paniterm.ui.keys`） | SSH 密钥与 `known_hosts` 管理弹窗（生成 ECDSA P-256、复制 `.pub`、选用私钥、移除主机指纹） |
+| [src/ui/tunnel_dialog.cppm](../src/ui/tunnel_dialog.cppm)（`paniterm.ui.tunnel_dialog`） | SSH 会话内端口转发管理弹窗（`-L` 本地转发与 `-D` 动态 SOCKS5 启停与连接计数） |
 | [src/ui/connect_panel.cppm](../src/ui/connect_panel.cppm) / [session_dialog.cppm](../src/ui/session_dialog.cppm) / [session_launcher.cppm](../src/ui/session_launcher.cppm) | 左侧会话列表（全协议筛选与分组）、多协议新建/编辑模态弹窗与各类会话异步启动器 |
-| [src/ui/theme.cppm](../src/ui/theme.cppm)（`panicle.ui.theme`） | Panicle 统一“青穗 + 琥珀”浅/深色 `ThemeSpec`、`TerminalStyle` 与响应式 `DrawerStyle` 配置 |
-| [src/ui/settings_page.cppm](../src/ui/settings_page.cppm)（`panicle.ui.settings`） | 独立全页设置视图（主题/字号、语言切换、连接/SFTP/托盘配置、密钥安全入口、数据路径与快捷键一览） |
+| [src/ui/theme.cppm](../src/ui/theme.cppm)（`paniterm.ui.theme`） | Paniterm 统一“青穗 + 琥珀”浅/深色 `ThemeSpec`、`TerminalStyle` 与响应式 `DrawerStyle` 配置 |
+| [src/ui/settings_page.cppm](../src/ui/settings_page.cppm)（`paniterm.ui.settings`） | 独立全页设置视图（主题/字号、语言切换、连接/SFTP/托盘配置、密钥安全入口、数据路径与快捷键一览） |
 | [src/ui/app.cppm](../src/ui/app.cppm)（`app`） | `WindowChromeMode::Custom`（左上角会话列表/添加会话动作按钮组）、`DrawerLayout` + `UseViewportClass()` 响应式工作区、全屏 SFTP 视图、`SystemTrayHandle` 托盘控制与全局快捷键 |
-| [src/cli/cli.cppm](../src/cli/cli.cppm) / [cli_runtime.cpp](../src/cli/cli_runtime.cpp) / [cli_local.cpp](../src/cli/cli_local.cpp) / [cli_commands.cpp](../src/cli/cli_commands.cpp)（`panicle.cli`） | 无头 CLI 调度与 AI 友好输出（`--json` 结构化结果与 schema、环境变量凭据、`help`/`version`/`host`/`discover`/`exec`/`sftp`/`send`/`tunnel`） |
-| [platform/](../platform/) | Linux / Windows / macOS 平台进程入口（有子命令参数时走 `panicle::cli::TryRunCli`，无参数或 `--gui` 调用 `huxerui::RunApplication()`） |
+| [src/cli/cli.cppm](../src/cli/cli.cppm) / [cli_runtime.cpp](../src/cli/cli_runtime.cpp) / [cli_local.cpp](../src/cli/cli_local.cpp) / [cli_commands.cpp](../src/cli/cli_commands.cpp)（`paniterm.cli`） | 无头 CLI 调度与 AI 友好输出（`--json` 结构化结果与 schema、环境变量凭据、`help`/`version`/`host`/`discover`/`exec`/`sftp`/`send`/`tunnel`） |
+| [platform/](../platform/) | Linux / Windows / macOS 平台进程入口（有子命令参数时走 `paniterm::cli::TryRunCli`，无参数或 `--gui` 调用 `huxerui::RunApplication()`） |
 | [resources/](../resources/) | 英文/中文文案、`tray_icon` 光栅 PNG 托盘图标与矢量 SVG 图标集，经 `hrc` 编译为 `app.resources` |
 
 ## 当前阶段与能力边界
 
 - 已支持 8 类会话与传输协议：SSH、纯 SFTP（免 PTY）、串口（UART）、Telnet、Raw TCP、TLS Socket、Unix Domain Socket、Docker/Podman 容器与 WSL 发行版，并内置 SSH `-L` 本地转发与 `-D` 动态 SOCKS5 代理管理及同二进制无头 CLI。
 - 尚未覆盖真实远程 SSH 服务器端到端联调、SSH `-R` 远程端口转发及移动端（Android / iOS）平台壳。
+
+## TODO
+
+- [ ] **Arch Linux AUR（`paniterm-bin`）**：待在 [aur.archlinux.org](https://aur.archlinux.org/) 注册账号、创建 `paniterm-bin` 并配置发布 SSH 密钥（`AUR_SSH_PRIVATE_KEY`）后，补齐共用 `.desktop`、`PKGBUILD` / `.SRCINFO`、`release.yml` 自动同步与官网 AUR 入口。

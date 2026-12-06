@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# setup-repo.sh — Configure the signed Panicle Linux APT/RPM repository and install panicle.
+# setup-repo.sh — Configure the signed Paniterm Linux APT/RPM repository and install paniterm.
 set -euo pipefail
 
-PKG_NAME="panicle"
-REPO_ID="panicle"
-DISPLAY_NAME="Panicle"
+PKG_NAME="paniterm"
+REPO_ID="paniterm"
+DISPLAY_NAME="Paniterm"
 DEFAULT_BASE_URL="@BASE_URL@"
 EXPECTED_FINGERPRINT="@FINGERPRINT@"
 REPOSITORY="@REPOSITORY@"
 
-BASE_URL="${PANICLE_REPO_URL:-$DEFAULT_BASE_URL}"
+BASE_URL="${PANITERM_REPO_URL:-$DEFAULT_BASE_URL}"
 REPO_ONLY="0"
 UNINSTALL="0"
 
@@ -97,9 +97,9 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-KEY_FILE="${TMP_DIR}/panicle.asc"
-log "Downloading GPG public key from ${BASE_URL}/panicle.asc..."
-download_to "${BASE_URL}/panicle.asc" "$KEY_FILE" || die "Failed to download ${BASE_URL}/panicle.asc"
+KEY_FILE="${TMP_DIR}/paniterm.asc"
+log "Downloading GPG public key from ${BASE_URL}/paniterm.asc..."
+download_to "${BASE_URL}/paniterm.asc" "$KEY_FILE" || die "Failed to download ${BASE_URL}/paniterm.asc"
 
 [[ -s "$KEY_FILE" ]] || die "Downloaded GPG public key is empty."
 
@@ -163,7 +163,7 @@ baseurl=${BASE_URL}/rpm/\$basearch/
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=${BASE_URL}/rpm/panicle.asc
+gpgkey=${BASE_URL}/rpm/paniterm.asc
 metadata_expire=300
 EOF
   chmod 0644 "$REPO_FILE"
@@ -200,7 +200,7 @@ enabled=1
 autorefresh=1
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=${BASE_URL}/rpm/panicle.asc
+gpgkey=${BASE_URL}/rpm/paniterm.asc
 EOF
   chmod 0644 "$REPO_FILE"
   zypper --non-interactive --gpg-auto-import-keys refresh "$REPO_ID"

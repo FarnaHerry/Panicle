@@ -10,16 +10,16 @@ module;
 #endif
 #include <libssh2.h>
 
-module panicle.ssh;
+module paniterm.ssh;
 
 import std;
 import asio;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh.state;
+import paniterm.ssh.state;
 
-namespace panicle::ssh {
+namespace paniterm::ssh {
 
 namespace detail {
 
@@ -768,9 +768,9 @@ std::filesystem::path DefaultKnownHostsPath() {
         return *home / ".ssh" / "known_hosts";
     }
     if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "panicle" / "known_hosts";
+        return *cfg / "paniterm" / "known_hosts";
     }
-    return mcpplibs::os::dirs::temp() / "panicle" / "known_hosts";
+    return mcpplibs::os::dirs::temp() / "paniterm" / "known_hosts";
 }
 
 std::string Base64Encode(std::span<const std::byte> data) {
@@ -890,4 +890,4 @@ ExecSshCommandAsync(SshExecOptions options) {
     co_return Return::Success(exec_res.second);
 }
 
-} // namespace panicle::ssh
+} // namespace paniterm::ssh

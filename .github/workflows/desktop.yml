@@ -94,18 +94,18 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os == 'Linux'
         with:
-          name: panicle-linux-packages
+          name: paniterm-linux-packages
           path: |
-            dist/panicle-*-linux-amd64.deb
-            dist/panicle-*-linux-x86_64.rpm
+            dist/paniterm-*-linux-amd64.deb
+            dist/paniterm-*-linux-x86_64.rpm
           if-no-files-found: error
           compression-level: 0
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: panicle-${{ matrix.slug }}
+          name: paniterm-${{ matrix.slug }}
           path: |
-            dist/panicle-*-${{ matrix.slug }}.tar.gz
-            dist/panicle-*-${{ matrix.slug }}.zip
+            dist/paniterm-*-${{ matrix.slug }}.tar.gz
+            dist/paniterm-*-${{ matrix.slug }}.zip
           if-no-files-found: error
           compression-level: 0

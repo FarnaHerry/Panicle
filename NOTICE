@@ -1,13 +1,13 @@
-Panicle
-Copyright 2026 Panicle contributors
+Paniterm
+Copyright 2026 Paniterm contributors
 
-Panicle's original application contributions are licensed under the Apache
+Paniterm's original application contributions are licensed under the Apache
 License, Version 2.0. See LICENSE for the complete license text.
-Project: https://github.com/FarnaHerry/Panicle
+Project: https://github.com/Paniterm/Paniterm
 
 Third-party attributions and licenses
 -------------------------------------
-Panicle builds upon the following third-party open-source components, whose
+Paniterm builds upon the following third-party open-source components, whose
 respective licenses are preserved verbatim under licenses/:
 
 - HuxerUI (MIT License + Unicode License V3): licenses/HuxerUI.txt

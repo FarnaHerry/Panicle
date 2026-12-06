@@ -1,4 +1,4 @@
-# Panicle AI 开发规范
+# Paniterm AI 开发规范
 
 > **单一事实来源（SSOT）**：所有在本仓库工作的 AI Agent 与开发者均以本文件为最高协作规范；`CLAUDE.md` 通过 `@AGENTS.md` 引用本文件，不维护第二份规则。
 
@@ -22,10 +22,10 @@
 
 | 任务/触及范围 | 必须先读 |
 | --- | --- |
-| 构建、依赖、模块图、测试、打包或修改后验证 | [panicle-build-and-test](project-skills/panicle-build-and-test/SKILL.md) |
-| HuxerUI 界面、状态、控件、布局、主题、文案或快捷键 | [panicle-ui](project-skills/panicle-ui/SKILL.md) 与官方 HuxerUI Skill |
-| SSH 协议、libssh2、认证、HostKey、PTY 或 `TerminalBackend` | [panicle-ssh-terminal](project-skills/panicle-ssh-terminal/SKILL.md) |
-| 版本升级、`docs/releases/`、打包校验与发布流水线 | [panicle-release](project-skills/panicle-release/SKILL.md) |
+| 构建、依赖、模块图、测试、打包或修改后验证 | [paniterm-build-and-test](project-skills/paniterm-build-and-test/SKILL.md) |
+| HuxerUI 界面、状态、控件、布局、主题、文案或快捷键 | [paniterm-ui](project-skills/paniterm-ui/SKILL.md) 与官方 HuxerUI Skill |
+| SSH 协议、libssh2、认证、HostKey、PTY 或 `TerminalBackend` | [paniterm-ssh-terminal](project-skills/paniterm-ssh-terminal/SKILL.md) |
+| 版本升级、`docs/releases/`、打包校验与发布流水线 | [paniterm-release](project-skills/paniterm-release/SKILL.md) |
 | 了解设计取舍、现状边界或排查构建/平台坑点 | [共享记忆索引](project-memory/README.md) |
 
 ## 全局底线

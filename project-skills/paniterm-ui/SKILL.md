@@ -1,6 +1,6 @@
 ---
-name: panicle-ui
-description: 修改或评审 Panicle 的 HuxerUI 界面、标签页、终端视图样式、主题、中英文文案、焦点或快捷键时使用。
+name: paniterm-ui
+description: 修改或评审 Paniterm 的 HuxerUI 界面、标签页、终端视图样式、主题、中英文文案、焦点或快捷键时使用。
 ---
 
 # UI、终端视图与 HuxerUI 约定

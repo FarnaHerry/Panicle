@@ -1,19 +1,19 @@
-export module panicle.ui.connect;
+export module paniterm.ui.connect;
 
 import std;
 import mcpplibs.os;
 import huxerui;
 import app.resources;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.transport;
 
 using namespace huxerui;
-namespace pssh = panicle::ssh;
-namespace ps = panicle::session;
-namespace pt = panicle::transport;
+namespace pssh = paniterm::ssh;
+namespace ps = paniterm::session;
+namespace pt = paniterm::transport;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 export struct QuickConnectForm {
     ps::SessionProtocol protocol = ps::SessionProtocol::Ssh;
@@ -655,4 +655,4 @@ export View ConnectSidebar(
            CrossAlign(CrossAxisAlignment::Stretch), Background(colors.surface_container_low));
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui

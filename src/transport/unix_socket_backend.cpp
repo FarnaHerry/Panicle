@@ -9,14 +9,14 @@ module;
 #include <asio/steady_timer.hpp>
 #include <asio/write.hpp>
 
-module panicle.transport;
+module paniterm.transport;
 
 import std;
 import huxerui;
 import huxerui.terminal;
-import panicle.transport.detail;
+import paniterm.transport.detail;
 
-namespace panicle::transport {
+namespace paniterm::transport {
 
 namespace ht = huxerui::terminal;
 
@@ -234,4 +234,4 @@ ConnectUnixSocketAsync(UnixSocketConfig config) {
 #endif
 }
 
-} // namespace panicle::transport
+} // namespace paniterm::transport

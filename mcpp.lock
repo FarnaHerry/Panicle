@@ -65,12 +65,12 @@ version = "0.4.9"
 source  = "index+mcpplibs@0.4.9"
 hash    = "fnv1a:c06e41a4f73f0fdc"
 
-[package."mcpplibs.os+b55506023185b"]
+[package."mcpplibs.os+b17132899cb98"]
 namespace = "mcpplibs"
 version = "0.4.5"
 source  = "index+mcpplibs@0.4.5"
 hash    = "fnv1a:c06e45a4f73f16a8"
-programs = ["build:huxerui.huxerui@0.5.5", "build:panicle@0.2.1"]
+programs = ["build:huxerui.huxerui@0.5.5", "build:paniterm@0.2.1"]
 
 [package."nlohmann.json"]
 namespace = "nlohmann"

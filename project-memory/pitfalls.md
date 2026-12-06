@@ -1,4 +1,4 @@
-# Panicle 已知坑点与生态备忘
+# Paniterm 已知坑点与生态备忘
 
 来源于对 `Lychee`、`Hxlings`、`Irasio` 及 `Lib-Terminal` 的实测经验记录；随本仓库实际验证持续修订。
 
@@ -7,7 +7,7 @@
 - **处理**：在 [mcpp.toml](../mcpp.toml) 的 Linux workspace 显式声明 `xim:glib` 与 `xim:fontconfig`，并在 [build.mcpp](../build.mcpp) 通过 `link_linux_xpkg_closure()` 追加 `-L` 与 `-Wl,-rpath`。
 
 ## 2. `huxerui.huxerui` 补丁变体冲突与 macOS `mcpp test`
-- **原因**：`mcpp` 要求同一构建图中指向同一依赖的所有边必须拥有相同的 `patches`，故根 `mcpp.toml` 不能单边挂载补丁。此外在 macOS 上，`huxerui.rules@0.5.5` 会无条件读取 `graph.json` 中的 `panicle` app 目标并生成 `${mcpp.target_file:panicle}` bundle 边，但 `mcpp test` 激活的目标集合仅包含测试目标，从而触发 `unknown target(s): panicle`。
+- **原因**：`mcpp` 要求同一构建图中指向同一依赖的所有边必须拥有相同的 `patches`，故根 `mcpp.toml` 不能单边挂载补丁。此外在 macOS 上，`huxerui.rules@0.5.5` 会无条件读取 `graph.json` 中的 `paniterm` app 目标并生成 `${mcpp.target_file:paniterm}` bundle 边，但 `mcpp test` 激活的目标集合仅包含测试目标，从而触发 `unknown target(s): paniterm`。
 - **处理**：在 [build.mcpp](../build.mcpp) 中识别 macOS 测试构建（`MCPP_DEP_MCPPLIBS_MTEST_DIR` 非空），临时将测试用 `graph-test.json` 副本中的根包 `targets` 置空后再调用 `configure()`，保留 `hcg`/`hrc` 同时跳过缺失的 app bundle 步骤；`mcpp build` 与打包流程不受影响。
 
 ## 3. Linux 下 `compat.libssh2` 静态 `zlib` 与运行时 `libz.so.1` 符号重叠
@@ -31,4 +31,4 @@
 
 ## 7. Clang 23.1.6 模块下避免重复导入具象化 `TextEditingValue::operator==` 的兄弟 UI 模块
 - **现象**：当两个均使用 `State<TextEditingValue>` 的 UI `.cppm` 模块存在直接导入关系时，Clang 23.1.6 在 LLVM IR 阶段合并默认 `TextEditingValue::operator==` 可能触发 `ASTContext::mergeExtParameterInfo` 崩溃。
-- **处理**：UI 面板模块之间尽量保持平行解耦，通过根组件（`app.cppm`）回调打开弹窗（如 `on_open_keys`），不让侧边栏 `.cppm` 直接 `import panicle.ui.keys;`。
+- **处理**：UI 面板模块之间尽量保持平行解耦，通过根组件（`app.cppm`）回调打开弹窗（如 `on_open_keys`），不让侧边栏 `.cppm` 直接 `import paniterm.ui.keys;`。

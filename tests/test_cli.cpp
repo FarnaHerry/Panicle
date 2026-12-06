@@ -9,16 +9,16 @@ import std;
 import asio;
 import nlohmann.json;
 import mcpplibs.mtest;
-import panicle.cli;
-import panicle.hosts;
-import panicle.ssh;
-import panicle.transport;
+import paniterm.cli;
+import paniterm.hosts;
+import paniterm.ssh;
+import paniterm.transport;
 
 using namespace mcpplibs::mtest;
-namespace pcli = panicle::cli;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
+namespace pcli = paniterm::cli;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 
 namespace {
 
@@ -48,7 +48,7 @@ UTest cli_help_and_version{"CLI help, schema JSON, version, and unknown command 
     const auto hdoc = nlohmann::json::parse(help_json.out, nullptr, false);
     expect(hdoc.is_object());
     expect(hdoc.value("ok", false));
-    expect(eq(hdoc.value("name", std::string{}), std::string("panicle")));
+    expect(eq(hdoc.value("name", std::string{}), std::string("paniterm")));
     expect(hdoc.contains("commands") && hdoc["commands"].is_array());
 
     const auto ver = RunCapturedCli({"version", "--json"});
@@ -113,7 +113,7 @@ UTest cli_parsers{"ParseTargetSpec, ParseForwardSpec, and hex payload codecs wor
 }};
 
 UTest cli_host_and_discover{"CLI host list/show/remove and discover work against isolated temp files", [] {
-    const auto dir = std::filesystem::temp_directory_path() / "panicle_test_cli_hosts";
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_cli_hosts";
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     const auto hosts_file = dir / "hosts.json";
@@ -164,7 +164,7 @@ UTest cli_host_and_discover{"CLI host list/show/remove and discover work against
     std::filesystem::remove_all(dir, ec);
 }};
 
-UTest cli_send_loopback{"CLI panicle send exchanges bytes over TCP loopback and returns JSON", [] {
+UTest cli_send_loopback{"CLI paniterm send exchanges bytes over TCP loopback and returns JSON", [] {
     asio::io_context srv_io;
     asio::ip::tcp::acceptor acceptor(srv_io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
     const std::uint16_t port = acceptor.local_endpoint().port();
@@ -195,7 +195,7 @@ UTest cli_send_loopback{"CLI panicle send exchanges bytes over TCP loopback and 
     expect(eq(doc.value("hex", std::string{}), std::string("504f4e47")));
 }};
 
-UTest cli_exec_untrusted_host{"CLI panicle exec fails cleanly in strict mode on invalid/untrusted targets", [] {
+UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on invalid/untrusted targets", [] {
     const auto res = RunCapturedCli({
         "exec", "root@127.0.0.1:1", "id", "--timeout", "1000", "--json",
     });

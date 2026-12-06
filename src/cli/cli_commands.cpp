@@ -2,24 +2,24 @@ module;
 
 #include <cstdlib>
 
-module panicle.cli;
+module paniterm.cli;
 
 import std;
 import nlohmann.json;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
-import panicle.ssh;
-import panicle.hosts;
-import panicle.settings;
-import panicle.transport;
+import paniterm.ssh;
+import paniterm.hosts;
+import paniterm.settings;
+import paniterm.transport;
 
-namespace panicle::cli {
+namespace paniterm::cli {
 
 namespace ht = huxerui::terminal;
-namespace ps = panicle::session;
-namespace pssh = panicle::ssh;
-namespace pt = panicle::transport;
+namespace ps = paniterm::session;
+namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 
 namespace {
 
@@ -387,7 +387,7 @@ int HandleExecCommand(std::span<const std::string_view> args, const CliIo& io, C
         pos.push_back(args[i]);
     }
     if (pos.size() < 2) {
-        return EmitError(io, flags.fmt, "invalid_args", "Usage: panicle exec <target> <command>");
+        return EmitError(io, flags.fmt, "invalid_args", "Usage: paniterm exec <target> <command>");
     }
     const auto settings = ps::LoadAppSettings();
     const auto target = ResolveSshConfig(pos[0], flags, settings);
@@ -426,7 +426,7 @@ int HandleExecCommand(std::span<const std::string_view> args, const CliIo& io, C
 
 int HandleSftpCommand(std::span<const std::string_view> args, const CliIo& io, CliFormat initial_fmt) {
     if (args.empty()) {
-        return EmitError(io, initial_fmt, "invalid_args", "Usage: panicle sftp <ls|realpath|get|put|mkdir|rm|mv> <target> ...");
+        return EmitError(io, initial_fmt, "invalid_args", "Usage: paniterm sftp <ls|realpath|get|put|mkdir|rm|mv> <target> ...");
     }
     const std::string_view sub = args[0];
     CommonSshFlags flags{.fmt = initial_fmt};
@@ -592,7 +592,7 @@ int HandleSendCommand(std::span<const std::string_view> args, const CliIo& io, C
         }
     }
 
-    if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: panicle send <target-or-uri> [payload]");
+    if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: paniterm send <target-or-uri> [payload]");
     const std::string_view target = pos[0];
     std::string payload_str;
     for (std::size_t k = 1; k < pos.size(); ++k) {
@@ -776,7 +776,7 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
     }
 
     if (pos.empty() || rules.empty()) {
-        return EmitError(io, flags.fmt, "invalid_args", "Usage: panicle tunnel <target> <-L [bind:]lp:th:tp | -D [bind:]lp>");
+        return EmitError(io, flags.fmt, "invalid_args", "Usage: paniterm tunnel <target> <-L [bind:]lp:th:tp | -D [bind:]lp>");
     }
 
     const auto settings = ps::LoadAppSettings();
@@ -891,4 +891,4 @@ std::optional<int> TryRunCli(int argc, const char* const* argv) {
     return RunCliArgs(args, DefaultCliIo());
 }
 
-} // namespace panicle::cli
+} // namespace paniterm::cli

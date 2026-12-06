@@ -1,16 +1,16 @@
-export module panicle.ui.sftp;
+export module paniterm.ui.sftp;
 
 import std;
 import huxerui;
 import app.resources;
-import panicle.ssh;
-import panicle.workspace;
+import paniterm.ssh;
+import paniterm.workspace;
 
 using namespace huxerui;
-namespace pssh = panicle::ssh;
-namespace ps = panicle::session;
+namespace pssh = paniterm::ssh;
+namespace ps = paniterm::session;
 
-namespace panicle::ui {
+namespace paniterm::ui {
 
 export struct TransferItem {
     std::uint64_t id = 0;
@@ -177,7 +177,7 @@ void StartDownloadEntry(
     app_tasks.Launch([sftp, state, picker, application, entry = std::move(entry), tid, cancel_flag]() -> Task<void> {
         const AppDirectories dirs = application.Directories();
         (void)co_await dirs.temporary_directory.CreateDirectoriesAsync();
-        const File temp_file = dirs.temporary_directory.Child("panicle-sftp-" + std::to_string(tid) + "-" + entry.name);
+        const File temp_file = dirs.temporary_directory.Child("paniterm-sftp-" + std::to_string(tid) + "-" + entry.name);
 
         auto res = co_await sftp->DownloadFileAsync(
             entry.full_path,
@@ -458,4 +458,4 @@ export View SftpPanel(
         });
 }
 
-} // namespace panicle::ui
+} // namespace paniterm::ui
