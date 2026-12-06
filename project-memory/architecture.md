@@ -18,6 +18,7 @@
 | [src/session/hosts.cppm](../src/session/hosts.cppm) / [hosts.cpp](../src/session/hosts.cpp)（`panicle.hosts`） | `SavedHost`（SSH/SFTP/串口/TCP/Telnet/TLS/Unix/容器/WSL 及端口转发规则）持久化、筛选与跳板环路校验（不保存明文秘密） |
 | [src/session/settings.cppm](../src/session/settings.cppm) / [settings.cpp](../src/session/settings.cpp)（`panicle.settings`） | `AppSettings` 主题模式、语言偏好、终端字号与默认 SSH/SFTP 参数持久化（`settings.json`） |
 | [src/session/workspace.cppm](../src/session/workspace.cppm)（`panicle.workspace`） | 多标签页会话列表（含纯 SFTP 与各类轻量传输会话）、连接态、SFTP/隧道句柄与批量关闭 |
+| [src/session/single_instance.cppm](../src/session/single_instance.cppm) / [single_instance.cpp](../src/session/single_instance.cpp)（`panicle.single_instance`） | GUI 单例检测与窗口唤醒（`NDEBUG` 发布模式默认启用，Debug 构建或 `--debug` 允许运行多实例，OS 内核锁 + 本机唤醒端口） |
 | [src/ui/tab_bar.cppm](../src/ui/tab_bar.cppm)（`panicle.ui.tabs`） | 紧凑图标+标题横向滚动多标签栏、状态着色、右键菜单、`+` 新建菜单与工作区快捷键调度 |
 | [src/ui/sftp_panel.cppm](../src/ui/sftp_panel.cppm)（`panicle.ui.sftp`） | SFTP 目录浏览、文件选择器上传/下载、拖拽上传、取消与进度队列（支持侧栏 `EndDrawer` 与全屏 SFTP 标签模式） |
 | [src/ui/keys_dialog.cppm](../src/ui/keys_dialog.cppm)（`panicle.ui.keys`） | SSH 密钥与 `known_hosts` 管理弹窗（生成 ECDSA P-256、复制 `.pub`、选用私钥、移除主机指纹） |
@@ -26,10 +27,11 @@
 | [src/ui/theme.cppm](../src/ui/theme.cppm)（`panicle.ui.theme`） | Panicle 统一“青穗 + 琥珀”浅/深色 `ThemeSpec`、`TerminalStyle` 与响应式 `DrawerStyle` 配置 |
 | [src/ui/settings_page.cppm](../src/ui/settings_page.cppm)（`panicle.ui.settings`） | 独立全页设置视图（主题/字号、语言切换、连接/SFTP/托盘配置、密钥安全入口、数据路径与快捷键一览） |
 | [src/ui/app.cppm](../src/ui/app.cppm)（`app`） | `WindowChromeMode::Custom`（左上角会话列表/添加会话动作按钮组）、`DrawerLayout` + `UseViewportClass()` 响应式工作区、全屏 SFTP 视图、`SystemTrayHandle` 托盘控制与全局快捷键 |
-| [platform/](../platform/) | Linux / Windows / macOS 平台进程入口（调用 `huxerui::RunApplication()`） |
+| [src/cli/cli.cppm](../src/cli/cli.cppm) / [cli_runtime.cpp](../src/cli/cli_runtime.cpp) / [cli_local.cpp](../src/cli/cli_local.cpp) / [cli_commands.cpp](../src/cli/cli_commands.cpp)（`panicle.cli`） | 无头 CLI 调度与 AI 友好输出（`--json` 结构化结果与 schema、环境变量凭据、`help`/`version`/`host`/`discover`/`exec`/`sftp`/`send`/`tunnel`） |
+| [platform/](../platform/) | Linux / Windows / macOS 平台进程入口（有子命令参数时走 `panicle::cli::TryRunCli`，无参数或 `--gui` 调用 `huxerui::RunApplication()`） |
 | [resources/](../resources/) | 英文/中文文案、`tray_icon` 光栅 PNG 托盘图标与矢量 SVG 图标集，经 `hrc` 编译为 `app.resources` |
 
 ## 当前阶段与能力边界
 
-- 已支持 8 类会话与传输协议：SSH、纯 SFTP（免 PTY）、串口（UART）、Telnet、Raw TCP、TLS Socket、Unix Domain Socket、Docker/Podman 容器与 WSL 发行版，并内置 SSH `-L` 本地转发与 `-D` 动态 SOCKS5 代理管理。
+- 已支持 8 类会话与传输协议：SSH、纯 SFTP（免 PTY）、串口（UART）、Telnet、Raw TCP、TLS Socket、Unix Domain Socket、Docker/Podman 容器与 WSL 发行版，并内置 SSH `-L` 本地转发与 `-D` 动态 SOCKS5 代理管理及同二进制无头 CLI。
 - 尚未覆盖真实远程 SSH 服务器端到端联调、SSH `-R` 远程端口转发及移动端（Android / iOS）平台壳。
