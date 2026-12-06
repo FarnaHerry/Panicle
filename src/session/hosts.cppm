@@ -2,11 +2,18 @@ export module panicle.hosts;
 
 import std;
 import panicle.ssh;
+import panicle.transport;
 
 namespace panicle::session {
 
+export enum class SessionProtocol {
+    Ssh,
+    Serial,
+};
+
 export struct SavedHost {
     std::string id;
+    SessionProtocol protocol = SessionProtocol::Ssh;
     std::string name;
     std::string group;
     std::string host;
@@ -16,6 +23,7 @@ export struct SavedHost {
     std::string private_key_path;
     std::string default_remote_dir;
     std::string jump_host_id;
+    std::optional<panicle::transport::SerialConfig> serial_config;
 
     bool operator==(const SavedHost&) const = default;
 };
@@ -35,6 +43,7 @@ export bool SaveHostsToFile(
     const std::filesystem::path& path = DefaultHostsFilePath());
 
 export std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username);
+export std::string MakeSerialHostId(std::string_view port_name);
 
 export std::vector<std::string> ListHostGroups(const std::vector<SavedHost>& hosts);
 

@@ -3,6 +3,7 @@ export module panicle.workspace;
 import std;
 import huxerui.terminal;
 import panicle.ssh;
+import panicle.transport;
 
 namespace panicle::session {
 
@@ -12,6 +13,7 @@ export enum class SessionKind {
     Console,
     LocalShell,
     Ssh,
+    Serial,
 };
 
 export struct SessionTab {
@@ -22,6 +24,7 @@ export struct SessionTab {
     bool sftp_open = false;
     std::optional<panicle::ssh::HostConfig> ssh_config;
     std::string default_remote_dir;
+    std::optional<panicle::transport::SerialConfig> serial_config;
     std::optional<huxerui::terminal::TerminalSession> terminal;
     std::shared_ptr<panicle::ssh::SftpClient> sftp;
     std::string error;
@@ -42,7 +45,8 @@ export struct WorkspaceTabs {
         std::string title,
         bool connecting = false,
         std::optional<panicle::ssh::HostConfig> ssh_config = std::nullopt,
-        std::string default_remote_dir = {}) {
+        std::string default_remote_dir = {},
+        std::optional<panicle::transport::SerialConfig> serial_config = std::nullopt) {
         const TabId id = next_id++;
         tabs.push_back(SessionTab{
             .id = id,
@@ -51,6 +55,7 @@ export struct WorkspaceTabs {
             .connecting = connecting,
             .ssh_config = std::move(ssh_config),
             .default_remote_dir = std::move(default_remote_dir),
+            .serial_config = std::move(serial_config),
         });
         active = id;
         return id;

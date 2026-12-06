@@ -8,6 +8,7 @@ import app.resources;
 import panicle.ssh;
 import panicle.hosts;
 import panicle.settings;
+import panicle.transport;
 import panicle.workspace;
 import panicle.ui.connect;
 import panicle.ui.keys;
@@ -20,6 +21,7 @@ using namespace huxerui;
 namespace ht = huxerui::terminal;
 namespace ps = panicle::session;
 namespace pssh = panicle::ssh;
+namespace pt = panicle::transport;
 namespace pui = panicle::ui;
 
 namespace {
@@ -229,6 +231,38 @@ void LaunchSshConnect(
     });
 }
 
+void LaunchSerialConnect(
+    State<ps::WorkspaceTabs> tabs,
+    const TaskScope& tasks,
+    ps::TabId id,
+    pt::SerialConfig config) {
+    tasks.Launch([tabs, id, config = std::move(config)]() mutable -> Task<void> {
+        const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
+        auto conn_res = co_await pt::ConnectSerialAsync(std::move(config));
+        if (!conn_res.Succeeded()) {
+            ps::WorkspaceTabs updated = tabs;
+            if (auto* tab = updated.Find(id)) {
+                tab->connecting = false;
+                tab->error = std::move(conn_res).Error().message;
+                tabs = std::move(updated);
+            }
+            co_return;
+        }
+        auto session_res = co_await ht::OpenTransportAsync(
+            std::move(conn_res).Value(),
+            ht::TerminalSessionOptions{.initial_size = initial_size});
+        ps::WorkspaceTabs updated = tabs;
+        if (auto* tab = updated.Find(id)) {
+            tab->connecting = false;
+            if (session_res.Succeeded()) tab->terminal = std::move(session_res).Value();
+            else tab->error = std::move(session_res).Error().message;
+            tabs = std::move(updated);
+        } else if (session_res.Succeeded()) {
+            (void)co_await session_res.Value().CloseAsync();
+        }
+    });
+}
+
 void OpenSshRequestTab(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
@@ -236,6 +270,18 @@ void OpenSshRequestTab(
     DialogHandle dialogs,
     const ps::AppSettings& settings,
     pui::ConnectRequest req) {
+    if (req.protocol == ps::SessionProtocol::Serial) {
+        const std::string label = req.serial_config.port_name.empty()
+            ? std::string("Serial")
+            : req.serial_config.port_name;
+        ps::WorkspaceTabs next = tabs;
+        const ps::TabId id = next.AppendTab(
+            ps::SessionKind::Serial, label, true, std::nullopt, {}, req.serial_config);
+        tabs = std::move(next);
+        LaunchSerialConnect(tabs, tasks, id, std::move(req.serial_config));
+        return;
+    }
+
     req.config.connect_timeout_ms = settings.connect_timeout_ms;
     for (auto& hop : req.config.jump_hosts) {
         hop.connect_timeout_ms = settings.connect_timeout_ms;
@@ -281,6 +327,7 @@ void DuplicateTab(
     ps::TabId id) {
     ps::SessionKind kind = ps::SessionKind::Console;
     std::optional<pssh::HostConfig> cfg;
+    std::optional<pt::SerialConfig> serial_cfg;
     std::string remote_dir;
     {
         const ps::WorkspaceTabs& current = tabs.Get();
@@ -288,12 +335,19 @@ void DuplicateTab(
         if (source == nullptr) return;
         kind = source->kind;
         cfg = source->ssh_config;
+        serial_cfg = source->serial_config;
         remote_dir = source->default_remote_dir;
     }
     if (kind == ps::SessionKind::Ssh && cfg.has_value()) {
         OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings, pui::ConnectRequest{
+            .protocol = ps::SessionProtocol::Ssh,
             .config = std::move(*cfg),
             .default_remote_dir = std::move(remote_dir),
+        });
+    } else if (kind == ps::SessionKind::Serial && serial_cfg.has_value()) {
+        OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings, pui::ConnectRequest{
+            .protocol = ps::SessionProtocol::Serial,
+            .serial_config = std::move(*serial_cfg),
         });
     } else if (kind == ps::SessionKind::LocalShell) {
         OpenLocalShellTab(tabs, tasks);
@@ -309,10 +363,13 @@ void ReconnectTab(
     DialogHandle dialogs,
     ps::TabId id) {
     std::optional<pssh::HostConfig> cfg;
+    std::optional<pt::SerialConfig> serial_cfg;
     ps::RemovedSessions old;
-    tabs.Update([&cfg, &old, id](ps::WorkspaceTabs& w) {
-        if (auto* tab = w.Find(id); tab != nullptr && tab->ssh_config.has_value()) {
+    tabs.Update([&cfg, &serial_cfg, &old, id](ps::WorkspaceTabs& w) {
+        if (auto* tab = w.Find(id);
+            tab != nullptr && (tab->ssh_config.has_value() || tab->serial_config.has_value())) {
             cfg = tab->ssh_config;
+            serial_cfg = tab->serial_config;
             if (tab->terminal) {
                 old.terminals.push_back(std::move(*tab->terminal));
                 tab->terminal.reset();
@@ -328,6 +385,8 @@ void ReconnectTab(
     CloseRemovedSessionsAsync(app_tasks, std::move(old));
     if (cfg.has_value()) {
         LaunchSshConnect(tabs, tasks, app_tasks, dialogs, id, *cfg);
+    } else if (serial_cfg.has_value()) {
+        LaunchSerialConnect(tabs, tasks, id, *serial_cfg);
     }
 }
 
@@ -377,7 +436,7 @@ View SessionPane(
             .With(Grow(1.0F), focus),
         Row {
             Text(FormatStatus(snap)).Key("status").With(Grow(1.0F)),
-            (ended && tab.ssh_config.has_value() && on_reconnect)
+            (ended && (tab.ssh_config.has_value() || tab.serial_config.has_value()) && on_reconnect)
                 ? View(Chip(app::images::icon_reconnect, app::strings::tab_reconnect, false)
                            .Key("reconnect")
                            .OnChanged([cb = std::move(on_reconnect)](bool) { cb(); }))
@@ -391,7 +450,9 @@ View SessionPane(
                 : View{},
             compact
                 ? View{}
-                : View(Text("libssh2 " + pssh::Libssh2Version()).Key("ssh_version")),
+                : (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value()
+                       ? View(Text(std::to_string(tab.serial_config->baud_rate) + " baud").Key("ssh_version"))
+                       : View(Text("libssh2 " + pssh::Libssh2Version()).Key("ssh_version"))),
             Text(dims).Key("dimensions"),
         }.Key("status_bar")
          .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.medium),
@@ -556,7 +617,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
               Text(std::move(fallback_text))
                   .Style({Font::System(14.0F),
                           (active && !active->error.empty()) ? colors.error : colors.on_surface_variant}),
-              (active && !active->connecting && active->ssh_config.has_value())
+              (active && !active->connecting && (active->ssh_config.has_value() || active->serial_config.has_value()))
                   ? View(Button(app::strings::tab_reconnect)
                              .OnClick([tabs, tasks, app_tasks, dialogs, id = active->id] {
                                  ReconnectTab(tabs, tasks, app_tasks, dialogs, id);

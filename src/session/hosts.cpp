@@ -4,10 +4,71 @@ import std;
 import mcpplibs.os;
 import nlohmann.json;
 import panicle.ssh;
+import panicle.transport;
 
 namespace panicle::session {
 
+namespace pt = panicle::transport;
+
 namespace {
+
+std::string_view ProtocolToString(SessionProtocol protocol) noexcept {
+    switch (protocol) {
+        case SessionProtocol::Ssh: return "ssh";
+        case SessionProtocol::Serial: return "serial";
+    }
+    return "ssh";
+}
+
+SessionProtocol ParseProtocol(std::string_view text) noexcept {
+    if (text == "serial") return SessionProtocol::Serial;
+    return SessionProtocol::Ssh;
+}
+
+std::string_view ParityToString(pt::SerialParity p) noexcept {
+    switch (p) {
+        case pt::SerialParity::None: return "none";
+        case pt::SerialParity::Odd: return "odd";
+        case pt::SerialParity::Even: return "even";
+    }
+    return "none";
+}
+
+pt::SerialParity ParseParity(std::string_view text) noexcept {
+    if (text == "odd") return pt::SerialParity::Odd;
+    if (text == "even") return pt::SerialParity::Even;
+    return pt::SerialParity::None;
+}
+
+std::string_view StopBitsToString(pt::SerialStopBits s) noexcept {
+    switch (s) {
+        case pt::SerialStopBits::One: return "1";
+        case pt::SerialStopBits::OnePointFive: return "1.5";
+        case pt::SerialStopBits::Two: return "2";
+    }
+    return "1";
+}
+
+pt::SerialStopBits ParseStopBits(std::string_view text) noexcept {
+    if (text == "1.5") return pt::SerialStopBits::OnePointFive;
+    if (text == "2") return pt::SerialStopBits::Two;
+    return pt::SerialStopBits::One;
+}
+
+std::string_view FlowToString(pt::SerialFlowControl f) noexcept {
+    switch (f) {
+        case pt::SerialFlowControl::None: return "none";
+        case pt::SerialFlowControl::Software: return "software";
+        case pt::SerialFlowControl::Hardware: return "hardware";
+    }
+    return "none";
+}
+
+pt::SerialFlowControl ParseFlow(std::string_view text) noexcept {
+    if (text == "software") return pt::SerialFlowControl::Software;
+    if (text == "hardware") return pt::SerialFlowControl::Hardware;
+    return pt::SerialFlowControl::None;
+}
 
 std::string_view AuthToString(panicle::ssh::AuthMethod auth) noexcept {
     switch (auth) {
@@ -42,6 +103,10 @@ std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_vi
     return std::string(username) + "@" + std::string(host) + ":" + std::to_string(port);
 }
 
+std::string MakeSerialHostId(std::string_view port_name) {
+    return "serial:" + std::string(port_name);
+}
+
 std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
     const auto raw = mcpplibs::os::fs::read(path);
     if (!raw.has_value()) {
@@ -55,6 +120,9 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
     for (const auto& entry : doc["hosts"]) {
         if (!entry.is_object()) continue;
         SavedHost item;
+        if (entry.contains("protocol") && entry["protocol"].is_string()) {
+            item.protocol = ParseProtocol(entry["protocol"].get<std::string>());
+        }
         if (entry.contains("id") && entry["id"].is_string()) {
             item.id = entry["id"].get<std::string>();
         }
@@ -63,6 +131,45 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
         }
         if (entry.contains("group") && entry["group"].is_string()) {
             item.group = entry["group"].get<std::string>();
+        }
+        if (item.protocol == SessionProtocol::Serial) {
+            if (!entry.contains("serial") || !entry["serial"].is_object()) continue;
+            const auto& sobj = entry["serial"];
+            pt::SerialConfig sc;
+            if (sobj.contains("port_name") && sobj["port_name"].is_string()) {
+                sc.port_name = sobj["port_name"].get<std::string>();
+            }
+            if (sobj.contains("baud_rate") && sobj["baud_rate"].is_number_unsigned()) {
+                sc.baud_rate = sobj["baud_rate"].get<std::uint32_t>();
+            } else if (sobj.contains("baud_rate") && sobj["baud_rate"].is_number_integer()) {
+                const int b = sobj["baud_rate"].get<int>();
+                if (b > 0) sc.baud_rate = static_cast<std::uint32_t>(b);
+            }
+            if (sobj.contains("data_bits") && sobj["data_bits"].is_number_integer()) {
+                const int db = sobj["data_bits"].get<int>();
+                if (db >= 5 && db <= 8) sc.data_bits = static_cast<std::uint8_t>(db);
+            }
+            if (sobj.contains("parity") && sobj["parity"].is_string()) {
+                sc.parity = ParseParity(sobj["parity"].get<std::string>());
+            }
+            if (sobj.contains("stop_bits") && sobj["stop_bits"].is_string()) {
+                sc.stop_bits = ParseStopBits(sobj["stop_bits"].get<std::string>());
+            }
+            if (sobj.contains("flow_control") && sobj["flow_control"].is_string()) {
+                sc.flow_control = ParseFlow(sobj["flow_control"].get<std::string>());
+            }
+            if (sobj.contains("local_echo") && sobj["local_echo"].is_boolean()) {
+                sc.local_echo = sobj["local_echo"].get<bool>();
+            }
+            if (sobj.contains("crlf") && sobj["crlf"].is_boolean()) {
+                sc.crlf = sobj["crlf"].get<bool>();
+            }
+            if (sc.port_name.empty()) continue;
+            item.serial_config = std::move(sc);
+            if (item.id.empty()) item.id = MakeSerialHostId(item.serial_config->port_name);
+            if (item.name.empty()) item.name = item.serial_config->port_name;
+            out.push_back(std::move(item));
+            continue;
         }
         if (entry.contains("host") && entry["host"].is_string()) {
             item.host = entry["host"].get<std::string>();
@@ -100,6 +207,27 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& h : hosts) {
         nlohmann::json obj = nlohmann::json::object();
+        if (h.protocol != SessionProtocol::Ssh) {
+            obj["protocol"] = std::string(ProtocolToString(h.protocol));
+        }
+        if (h.protocol == SessionProtocol::Serial && h.serial_config.has_value()) {
+            const auto& sc = *h.serial_config;
+            obj["id"] = h.id.empty() ? MakeSerialHostId(sc.port_name) : h.id;
+            obj["name"] = h.name.empty() ? sc.port_name : h.name;
+            if (!h.group.empty()) obj["group"] = h.group;
+            nlohmann::json sobj = nlohmann::json::object();
+            sobj["port_name"] = sc.port_name;
+            sobj["baud_rate"] = sc.baud_rate;
+            sobj["data_bits"] = sc.data_bits;
+            sobj["parity"] = std::string(ParityToString(sc.parity));
+            sobj["stop_bits"] = std::string(StopBitsToString(sc.stop_bits));
+            sobj["flow_control"] = std::string(FlowToString(sc.flow_control));
+            if (sc.local_echo) sobj["local_echo"] = true;
+            if (sc.crlf) sobj["crlf"] = true;
+            obj["serial"] = std::move(sobj);
+            arr.push_back(std::move(obj));
+            continue;
+        }
         obj["id"] = h.id.empty() ? MakeHostId(h.host, h.port, h.username) : h.id;
         obj["name"] = h.name.empty() ? (h.username + "@" + h.host) : h.name;
         if (!h.group.empty()) obj["group"] = h.group;
@@ -164,10 +292,17 @@ bool HostMatchesFilter(
     std::string_view group_filter) {
     if (!group_filter.empty() && host.group != group_filter) return false;
     if (query.empty()) return true;
-    return ContainsCaseInsensitive(host.name, query) ||
-           ContainsCaseInsensitive(host.host, query) ||
-           ContainsCaseInsensitive(host.username, query) ||
-           ContainsCaseInsensitive(host.group, query);
+    if (ContainsCaseInsensitive(host.name, query) ||
+        ContainsCaseInsensitive(host.host, query) ||
+        ContainsCaseInsensitive(host.username, query) ||
+        ContainsCaseInsensitive(host.group, query)) {
+        return true;
+    }
+    if (host.serial_config.has_value()) {
+        return ContainsCaseInsensitive(host.serial_config->port_name, query) ||
+               ContainsCaseInsensitive(std::to_string(host.serial_config->baud_rate), query);
+    }
+    return false;
 }
 
 JumpChainResult ResolveJumpChain(
@@ -195,6 +330,10 @@ JumpChainResult ResolveJumpChain(
         const auto it = std::ranges::find(hosts, cursor, &SavedHost::id);
         if (it == hosts.end()) {
             result.error = "Jump host not found: " + cursor;
+            return result;
+        }
+        if (it->protocol != SessionProtocol::Ssh) {
+            result.error = "Jump host must use SSH protocol: " + cursor;
             return result;
         }
         visited.push_back(cursor);

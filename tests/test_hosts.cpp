@@ -3,10 +3,12 @@ import mcpplibs.mtest;
 import panicle.hosts;
 import panicle.settings;
 import panicle.ssh;
+import panicle.transport;
 
 using namespace mcpplibs::mtest;
 namespace ps = panicle::session;
 namespace pssh = panicle::ssh;
+namespace pt = panicle::transport;
 
 UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing secrets", [] {
     const auto dir = std::filesystem::temp_directory_path() / "panicle_test_hosts";
@@ -27,12 +29,30 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
             .default_remote_dir = "/srv/app",
             .jump_host_id = "ops@edge:22",
         },
+        {
+            .id = ps::MakeSerialHostId("/dev/ttyUSB0"),
+            .protocol = ps::SessionProtocol::Serial,
+            .name = "Router Console",
+            .group = "Lab",
+            .serial_config = pt::SerialConfig{
+                .port_name = "/dev/ttyUSB0",
+                .baud_rate = 115200,
+                .data_bits = 8,
+                .parity = pt::SerialParity::Even,
+                .stop_bits = pt::SerialStopBits::One,
+                .flow_control = pt::SerialFlowControl::Hardware,
+                .local_echo = true,
+                .crlf = true,
+            },
+        },
     };
     expect(ps::SaveHostsToFile(input, file));
 
     const auto loaded = ps::LoadSavedHosts(file);
-    expect(eq(loaded.size(), std::size_t{1}));
+    expect(eq(loaded.size(), std::size_t{2}));
     expect(loaded[0] == input[0]);
+    expect(loaded[1] == input[1]);
+    expect(ps::HostMatchesFilter(loaded[1], "ttyusb0", "Lab"));
 
     std::ifstream in(file);
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

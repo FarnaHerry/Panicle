@@ -1,11 +1,13 @@
 import std;
 import mcpplibs.mtest;
 import panicle.ssh;
+import panicle.transport;
 import panicle.workspace;
 
 using namespace mcpplibs::mtest;
 namespace ps = panicle::session;
 namespace pssh = panicle::ssh;
+namespace pt = panicle::transport;
 
 UTest workspace_tab_lifecycle{"WorkspaceTabs append, switch active, and remove correctly", [] {
     ps::WorkspaceTabs ws;
@@ -68,4 +70,21 @@ UTest workspace_tab_bulk_close{"WorkspaceTabs closes other tabs and tabs to righ
     expect(eq(ws.tabs.size(), std::size_t{1}));
     expect(ws.active == t1);
     expect(ws.Find(t2) == nullptr);
+}};
+
+UTest workspace_serial_tab{"WorkspaceTabs tracks Serial session config cleanly", [] {
+    ps::WorkspaceTabs ws;
+    const auto sid = ws.AppendTab(
+        ps::SessionKind::Serial,
+        "/dev/ttyUSB0",
+        true,
+        std::nullopt,
+        {},
+        pt::SerialConfig{.port_name = "/dev/ttyUSB0", .baud_rate = 9600});
+    expect(ws.ActiveTab() != nullptr);
+    expect(ws.ActiveTab()->kind == ps::SessionKind::Serial);
+    expect(ws.ActiveTab()->serial_config.has_value());
+    expect(eq(ws.ActiveTab()->serial_config->baud_rate, std::uint32_t{9600}));
+    (void)ws.RemoveTab(sid);
+    expect(ws.tabs.empty());
 }};

@@ -34,6 +34,7 @@ Color WithAlpha(Color color, float alpha) {
 ImageVariant KindIcon(ps::SessionKind kind) {
     switch (kind) {
         case ps::SessionKind::Ssh: return app::images::icon_connect;
+        case ps::SessionKind::Serial: return app::images::icon_serial;
         case ps::SessionKind::LocalShell: return app::images::icon_terminal;
         case ps::SessionKind::Console: return app::images::icon_console;
     }
@@ -52,7 +53,10 @@ Color TabStatusColor(const ps::SessionTab& tab, const ColorScheme& colors, bool 
 }
 
 bool CanReconnectTab(const ps::SessionTab& tab) {
-    if (tab.kind != ps::SessionKind::Ssh || !tab.ssh_config.has_value() || tab.connecting) {
+    const bool has_target =
+        (tab.kind == ps::SessionKind::Ssh && tab.ssh_config.has_value()) ||
+        (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value());
+    if (!has_target || tab.connecting) {
         return false;
     }
     if (!tab.error.empty()) return true;
