@@ -8,6 +8,7 @@ import app.resources;
 import panicle.ssh;
 import panicle.hosts;
 import panicle.settings;
+import panicle.single_instance;
 import panicle.transport;
 import panicle.workspace;
 import panicle.ui.connect;
@@ -251,9 +252,15 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const WindowHandle window = UseWindow();
     const std::shared_ptr<TrayController> tray_ctl = UseService<TrayController>();
 
-    Lifecycle([tray_ctl, window] {
+    Lifecycle([tray_ctl, window, app_tasks] {
         tray_ctl->main_window = window;
-        return [tray_ctl] { tray_ctl->main_window.reset(); };
+        ps::SetSingleInstanceActivationHandler([app_tasks, tray_ctl] {
+            app_tasks.Post([tray_ctl] { tray_ctl->ShowAndActivate(); });
+        });
+        return [tray_ctl] {
+            ps::ClearSingleInstanceActivationHandler();
+            tray_ctl->main_window.reset();
+        };
     });
 
     const std::string tray_show_text = UseString(app::strings::tray_show);
