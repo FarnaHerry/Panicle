@@ -439,3 +439,63 @@ UTest socks5_and_tunnel_helpers{
         const auto rep = panicle::ssh::EncodeSocks5Reply(0x00);
         expect(rep[0] == std::byte{0x05} && rep[1] == std::byte{0x00} && rep[3] == std::byte{0x01});
     }};
+
+UTest ssh_exec_error_handling{"ExecSshCommandAsync validates command and fails cleanly on closed loopback", [] {
+    struct LocalHeadless {
+        static std::string Run() {
+            struct Runner final : huxerui::Runtime {
+                Runner()
+                    : huxerui::Runtime([this](std::function<void()> cb) {
+                          { std::lock_guard l(m); q.push_back(std::move(cb)); }
+                          cv.notify_all();
+                      }) {}
+                ~Runner() override { huxerui::Runtime::Retire(); }
+                void Start(const huxerui::Application& app) { InitializeApplication(app); }
+                void Stop() noexcept {
+                    RequestShutdown();
+                    huxerui::Runtime::Retire();
+                }
+                void OnRuntimeStopped() override {}
+                std::mutex m; std::condition_variable cv; std::deque<std::function<void()>> q;
+            };
+            Runner rt;
+            std::atomic<bool> done{false};
+            std::string err;
+            const huxerui::Application app{
+                []() -> huxerui::View { return huxerui::Spacer(); },
+                {.application_hooks = {[&](huxerui::ApplicationContext&) {
+                    huxerui::UseApplicationTaskScope().Launch([&]() -> huxerui::Task<void> {
+                        auto r1 = co_await panicle::ssh::ExecSshCommandAsync({
+                            .config = {.host = "127.0.0.1", .port = 22, .username = "root"},
+                            .command = "",
+                        });
+                        if (r1.Succeeded()) { err = "expected empty command to fail"; }
+                        else {
+                            auto r2 = co_await panicle::ssh::ExecSshCommandAsync({
+                                .config = {.host = "127.0.0.1", .port = 1, .username = "root", .connect_timeout_ms = 1000},
+                                .command = "uname -a",
+                            });
+                            if (r2.Succeeded()) err = "expected closed port exec to fail";
+                        }
+                        done.store(true, std::memory_order_release);
+                        rt.cv.notify_all();
+                    });
+                }}},
+            };
+            rt.Start(app);
+            while (!done.load(std::memory_order_acquire)) {
+                std::function<void()> cb;
+                {
+                    std::unique_lock l(rt.m);
+                    rt.cv.wait_for(l, std::chrono::milliseconds(200), [&] { return !rt.q.empty() || done.load(); });
+                    if (rt.q.empty()) continue;
+                    cb = std::move(rt.q.front()); rt.q.pop_front();
+                }
+                if (cb) cb();
+            }
+            rt.Stop();
+            return err;
+        }
+    };
+    expect(eq(LocalHeadless::Run(), std::string{}));
+}};

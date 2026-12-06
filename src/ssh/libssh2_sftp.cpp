@@ -287,9 +287,45 @@ public:
                 .message = "Failed to open local file: " + stream_res.Error().message,
             });
         }
-        huxerui::AsyncInputStream input = std::move(stream_res).Value();
-        const std::uint64_t total_size = local_file.Size().value_or(0);
+        co_return co_await UploadStreamAsync(
+            std::move(stream_res).Value(),
+            local_file.Size().value_or(0),
+            std::move(remote_path),
+            std::move(on_progress),
+            std::move(cancel_flag));
+    }
 
+    huxerui::Task<ht::TerminalResult<std::uint64_t>> UploadLocalPathAsync(
+        std::string local_path,
+        std::string remote_path,
+        TransferProgressFn on_progress,
+        std::shared_ptr<std::atomic<bool>> cancel_flag) override {
+        using Return = ht::TerminalResult<std::uint64_t>;
+        const huxerui::File local_file(local_path);
+        auto stream_res = co_await local_file.OpenReadAsync();
+        if (!stream_res.Succeeded()) {
+            co_return Return::Failure({
+                .code = ht::TerminalErrorCode::IoFailed,
+                .message = "Failed to open local file: " + stream_res.Error().message,
+            });
+        }
+        std::error_code sz_ec;
+        const std::uint64_t sz = std::filesystem::file_size(std::filesystem::path(local_path), sz_ec);
+        co_return co_await UploadStreamAsync(
+            std::move(stream_res).Value(),
+            sz_ec ? 0ULL : sz,
+            std::move(remote_path),
+            std::move(on_progress),
+            std::move(cancel_flag));
+    }
+
+    huxerui::Task<ht::TerminalResult<std::uint64_t>> UploadStreamAsync(
+        huxerui::AsyncInputStream input,
+        std::uint64_t total_size,
+        std::string remote_path,
+        TransferProgressFn on_progress,
+        std::shared_ptr<std::atomic<bool>> cancel_flag) {
+        using Return = ht::TerminalResult<std::uint64_t>;
         auto handle_res = co_await OpenRemoteFileAsync(
             remote_path, LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC, 0644);
         if (!handle_res.Succeeded()) {

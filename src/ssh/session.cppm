@@ -139,6 +139,13 @@ public:
         std::shared_ptr<std::atomic<bool>> cancel_flag = {}) = 0;
 
     virtual huxerui::Task<huxerui::terminal::TerminalResult<std::uint64_t>>
+    UploadLocalPathAsync(
+        std::string local_path,
+        std::string remote_path,
+        TransferProgressFn on_progress = {},
+        std::shared_ptr<std::atomic<bool>> cancel_flag = {}) = 0;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<std::uint64_t>>
     DownloadFileAsync(
         std::string remote_path,
         huxerui::File local_file,
@@ -193,6 +200,19 @@ export struct ConnectResult {
     std::unique_ptr<huxerui::terminal::TerminalBackend> backend;
     std::shared_ptr<SftpClient> sftp;
     std::shared_ptr<SshTunnelManager> tunnels;
+};
+
+export struct SshExecOptions {
+    HostConfig config;
+    std::string command;
+    HostKeyConfirmFn on_host_key;
+};
+
+export struct SshExecResult {
+    int exit_code = -1;
+    std::string exit_signal;
+    std::string stdout_text;
+    std::string stderr_text;
 };
 
 export ValidationResult ValidateHostConfig(const HostConfig& config);
@@ -261,5 +281,8 @@ export bool RemoveKnownHostEntry(
 
 export huxerui::Task<huxerui::terminal::TerminalResult<ConnectResult>>
 ConnectSshAsync(ConnectOptions options);
+
+export huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
+ExecSshCommandAsync(SshExecOptions options);
 
 } // namespace panicle::ssh

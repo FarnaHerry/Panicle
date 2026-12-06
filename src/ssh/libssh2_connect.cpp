@@ -469,6 +469,105 @@ asio::awaitable<std::string> AuthenticateAndOpenShell(
     co_return std::string();
 }
 
+asio::awaitable<std::pair<std::string, SshExecResult>> RunExecOnAuthenticatedSession(
+    std::shared_ptr<SshConnectionState> state,
+    std::string command) {
+    SshExecResult out;
+    LIBSSH2_SESSION* raw_session = Raw(state->session);
+    LIBSSH2_CHANNEL* channel = nullptr;
+    while ((channel = libssh2_channel_open_session(raw_session)) == nullptr) {
+        if (libssh2_session_last_errno(raw_session) == LIBSSH2_ERROR_EAGAIN) {
+            const auto wec = co_await WaitSessionIo(state->sock, state->session);
+            if (wec) co_return std::pair{"SSH channel open error: " + wec.message(), out};
+            continue;
+        }
+        co_return std::pair{"Failed to open SSH session channel: " + LastSessionError(state->session), out};
+    }
+
+    int rc = 0;
+    while ((rc = libssh2_channel_exec(channel, command.c_str())) == LIBSSH2_ERROR_EAGAIN) {
+        const auto wec = co_await WaitSessionIo(state->sock, state->session);
+        if (wec) {
+            libssh2_channel_free(channel);
+            co_return std::pair{"SSH exec error: " + wec.message(), out};
+        }
+    }
+    if (rc != 0) {
+        const std::string err = "Failed to execute remote command: " + LastSessionError(state->session);
+        libssh2_channel_free(channel);
+        co_return std::pair{err, out};
+    }
+
+    std::array<char, 16384> buf{};
+    bool stdout_done = false;
+    bool stderr_done = false;
+    while (!stdout_done || !stderr_done) {
+        bool progressed = false;
+        if (!stdout_done) {
+            const auto n = libssh2_channel_read(channel, buf.data(), buf.size());
+            if (n > 0) {
+                out.stdout_text.append(buf.data(), static_cast<std::size_t>(n));
+                progressed = true;
+            } else if (n == 0) {
+                stdout_done = true;
+            } else if (n != LIBSSH2_ERROR_EAGAIN) {
+                const std::string err = "SSH stdout read failed: " + LastSessionError(state->session);
+                libssh2_channel_free(channel);
+                co_return std::pair{err, out};
+            }
+        }
+        if (!stderr_done) {
+            const auto n = libssh2_channel_read_stderr(channel, buf.data(), buf.size());
+            if (n > 0) {
+                out.stderr_text.append(buf.data(), static_cast<std::size_t>(n));
+                progressed = true;
+            } else if (n == 0) {
+                stderr_done = true;
+            } else if (n != LIBSSH2_ERROR_EAGAIN) {
+                const std::string err = "SSH stderr read failed: " + LastSessionError(state->session);
+                libssh2_channel_free(channel);
+                co_return std::pair{err, out};
+            }
+        }
+        if (stdout_done && stderr_done) break;
+        if (!progressed || (libssh2_channel_eof(channel) == 0)) {
+            if (!progressed) {
+                const auto wec = co_await WaitSessionIo(state->sock, state->session);
+                if (wec) {
+                    const std::string err = "SSH exec I/O error: " + wec.message();
+                    libssh2_channel_free(channel);
+                    co_return std::pair{err, out};
+                }
+            }
+        }
+    }
+
+    while ((rc = libssh2_channel_close(channel)) == LIBSSH2_ERROR_EAGAIN) {
+        const auto wec = co_await WaitSessionIo(state->sock, state->session);
+        if (wec) break;
+    }
+    while ((rc = libssh2_channel_wait_closed(channel)) == LIBSSH2_ERROR_EAGAIN) {
+        const auto wec = co_await WaitSessionIo(state->sock, state->session);
+        if (wec) break;
+    }
+
+    out.exit_code = libssh2_channel_get_exit_status(channel);
+    char* exit_sig = nullptr;
+    (void)libssh2_channel_get_exit_signal(
+        channel, &exit_sig, nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (exit_sig != nullptr) {
+        out.exit_signal = exit_sig;
+        libssh2_free(raw_session, exit_sig);
+    }
+    libssh2_channel_free(channel);
+    co_return std::pair{std::string{}, std::move(out)};
+}
+
+struct AuthenticatedSessionOutcome {
+    std::shared_ptr<SshConnectionState> state;
+    bool persist_host_key = false;
+};
+
 huxerui::Task<std::optional<bool>> ResolveHostKeyConfirmationAsync(
     const detail::HandshakeOutcome& handshake,
     const HostKeyConfirmFn& on_host_key,
@@ -488,6 +587,124 @@ huxerui::Task<std::optional<bool>> ResolveHostKeyConfirmationAsync(
         co_return std::nullopt;
     }
     co_return true;
+}
+
+huxerui::Task<huxerui::terminal::TerminalResult<AuthenticatedSessionOutcome>>
+EstablishAuthenticatedStateAsync(HostConfig config, HostKeyConfirmFn on_host_key) {
+    using Return = huxerui::terminal::TerminalResult<AuthenticatedSessionOutcome>;
+    const ValidationResult check = ValidateHostConfig(config);
+    if (!check.ok) {
+        co_return Return::Failure({
+            .code = huxerui::terminal::TerminalErrorCode::InvalidConfiguration,
+            .message = check.error,
+        });
+    }
+    EnsureLibssh2Init();
+
+    auto state = std::make_shared<SshConnectionState>();
+    state->StartWorker();
+
+    auto run_handshake = [state](JumpHopConfig hop, bool connect_tcp)
+        -> huxerui::Task<HandshakeOutcome> {
+        co_return co_await huxerui::AwaitCallback<HandshakeOutcome>(
+            [state, hop = std::move(hop), connect_tcp](
+                huxerui::CallbackCompletion<HandshakeOutcome> done) {
+                asio::co_spawn(
+                    state->io,
+                    [state, hop = std::move(hop), connect_tcp, done = std::move(done)]() mutable
+                        -> asio::awaitable<void> {
+                        auto result = co_await HandshakeOnCurrentSocket(
+                            state, hop, connect_tcp);
+                        done.Complete(std::move(result));
+                    },
+                    asio::detached);
+                return [state] {
+                    state->cancelled.store(true, std::memory_order_release);
+                    asio::post(state->io, [state] { state->ShutdownSync(); });
+                };
+            });
+    };
+
+    const std::size_t hop_count = config.jump_hosts.size();
+    for (std::size_t i = 0; i < hop_count; ++i) {
+        const JumpHopConfig& hop = config.jump_hosts[i];
+        const HandshakeOutcome handshake = co_await run_handshake(hop, i == 0);
+        if (!handshake.ok) {
+            state->ShutdownSync();
+            co_return Return::Failure({
+                .code = huxerui::terminal::TerminalErrorCode::StartFailed,
+                .message = handshake.error,
+            });
+        }
+
+        std::string confirm_err;
+        const std::optional<bool> persist = co_await ResolveHostKeyConfirmationAsync(
+            handshake, on_host_key, confirm_err);
+        if (!persist.has_value()) {
+            state->ShutdownSync();
+            co_return Return::Failure({
+                .code = huxerui::terminal::TerminalErrorCode::StartFailed,
+                .message = confirm_err,
+            });
+        }
+
+        const std::string& next_host =
+            (i + 1 < hop_count) ? config.jump_hosts[i + 1].host : config.host;
+        const std::uint16_t next_port =
+            (i + 1 < hop_count) ? config.jump_hosts[i + 1].port : config.port;
+
+        const std::string tunnel_err = co_await huxerui::AwaitCallback<std::string>(
+            [state, hop, persist_hk = *persist, next_host, next_port](
+                huxerui::CallbackCompletion<std::string> done) {
+                asio::co_spawn(
+                    state->io,
+                    [state, hop, persist_hk, next_host, next_port, done = std::move(done)]() mutable
+                        -> asio::awaitable<void> {
+                        auto err = co_await AuthenticateAndOpenTunnel(
+                            state, std::move(hop), persist_hk, std::move(next_host), next_port);
+                        done.Complete(std::move(err));
+                    },
+                    asio::detached);
+                return [state] {
+                    state->cancelled.store(true, std::memory_order_release);
+                    asio::post(state->io, [state] { state->ShutdownSync(); });
+                };
+            });
+
+        if (!tunnel_err.empty()) {
+            state->ShutdownSync();
+            co_return Return::Failure({
+                .code = huxerui::terminal::TerminalErrorCode::StartFailed,
+                .message = tunnel_err,
+            });
+        }
+    }
+
+    const HandshakeOutcome target_hs = co_await run_handshake(
+        ToHopConfig(config), hop_count == 0);
+    if (!target_hs.ok) {
+        state->ShutdownSync();
+        co_return Return::Failure({
+            .code = huxerui::terminal::TerminalErrorCode::StartFailed,
+            .message = target_hs.error,
+        });
+    }
+
+    std::string target_confirm_err;
+    const std::optional<bool> persist_target_hk = co_await ResolveHostKeyConfirmationAsync(
+        target_hs, on_host_key, target_confirm_err);
+    if (!persist_target_hk.has_value()) {
+        state->ShutdownSync();
+        co_return Return::Failure({
+            .code = huxerui::terminal::TerminalErrorCode::StartFailed,
+            .message = target_confirm_err,
+        });
+    }
+
+    co_return Return::Success(AuthenticatedSessionOutcome{
+        .state = std::move(state),
+        .persist_host_key = *persist_target_hk,
+    });
 }
 
 } // namespace
@@ -579,118 +796,17 @@ std::string Base64Encode(std::span<const std::byte> data) {
 huxerui::Task<huxerui::terminal::TerminalResult<ConnectResult>>
 ConnectSshAsync(ConnectOptions options) {
     using Return = huxerui::terminal::TerminalResult<ConnectResult>;
-    const ValidationResult check = ValidateHostConfig(options.config);
-    if (!check.ok) {
-        co_return Return::Failure({
-            .code = huxerui::terminal::TerminalErrorCode::InvalidConfiguration,
-            .message = check.error,
-        });
+    auto auth_state_res = co_await detail::EstablishAuthenticatedStateAsync(
+        options.config, options.on_host_key);
+    if (!auth_state_res.Succeeded()) {
+        co_return Return::Failure(auth_state_res.Error());
     }
-    detail::EnsureLibssh2Init();
-
-    auto state = std::make_shared<detail::SshConnectionState>();
-    state->StartWorker();
-
-    auto run_handshake = [state](JumpHopConfig hop, bool connect_tcp)
-        -> huxerui::Task<detail::HandshakeOutcome> {
-        co_return co_await huxerui::AwaitCallback<detail::HandshakeOutcome>(
-            [state, hop = std::move(hop), connect_tcp](
-                huxerui::CallbackCompletion<detail::HandshakeOutcome> done) {
-                asio::co_spawn(
-                    state->io,
-                    [state, hop = std::move(hop), connect_tcp, done = std::move(done)]() mutable
-                        -> asio::awaitable<void> {
-                        auto result = co_await detail::HandshakeOnCurrentSocket(
-                            state, hop, connect_tcp);
-                        done.Complete(std::move(result));
-                    },
-                    asio::detached);
-                return [state] {
-                    state->cancelled.store(true, std::memory_order_release);
-                    asio::post(state->io, [state] { state->ShutdownSync(); });
-                };
-            });
-    };
-
-    const std::size_t hop_count = options.config.jump_hosts.size();
-    for (std::size_t i = 0; i < hop_count; ++i) {
-        const JumpHopConfig& hop = options.config.jump_hosts[i];
-        const detail::HandshakeOutcome handshake = co_await run_handshake(hop, i == 0);
-        if (!handshake.ok) {
-            state->ShutdownSync();
-            co_return Return::Failure({
-                .code = huxerui::terminal::TerminalErrorCode::StartFailed,
-                .message = handshake.error,
-            });
-        }
-
-        std::string confirm_err;
-        const std::optional<bool> persist = co_await detail::ResolveHostKeyConfirmationAsync(
-            handshake, options.on_host_key, confirm_err);
-        if (!persist.has_value()) {
-            state->ShutdownSync();
-            co_return Return::Failure({
-                .code = huxerui::terminal::TerminalErrorCode::StartFailed,
-                .message = confirm_err,
-            });
-        }
-
-        const std::string& next_host =
-            (i + 1 < hop_count) ? options.config.jump_hosts[i + 1].host : options.config.host;
-        const std::uint16_t next_port =
-            (i + 1 < hop_count) ? options.config.jump_hosts[i + 1].port : options.config.port;
-
-        const std::string tunnel_err = co_await huxerui::AwaitCallback<std::string>(
-            [state, hop, persist_hk = *persist, next_host, next_port](
-                huxerui::CallbackCompletion<std::string> done) {
-                asio::co_spawn(
-                    state->io,
-                    [state, hop, persist_hk, next_host, next_port, done = std::move(done)]() mutable
-                        -> asio::awaitable<void> {
-                        auto err = co_await detail::AuthenticateAndOpenTunnel(
-                            state, std::move(hop), persist_hk, std::move(next_host), next_port);
-                        done.Complete(std::move(err));
-                    },
-                    asio::detached);
-                return [state] {
-                    state->cancelled.store(true, std::memory_order_release);
-                    asio::post(state->io, [state] { state->ShutdownSync(); });
-                };
-            });
-
-        if (!tunnel_err.empty()) {
-            state->ShutdownSync();
-            co_return Return::Failure({
-                .code = huxerui::terminal::TerminalErrorCode::StartFailed,
-                .message = tunnel_err,
-            });
-        }
-    }
-
-    const detail::HandshakeOutcome target_hs = co_await run_handshake(
-        detail::ToHopConfig(options.config), hop_count == 0);
-    if (!target_hs.ok) {
-        state->ShutdownSync();
-        co_return Return::Failure({
-            .code = huxerui::terminal::TerminalErrorCode::StartFailed,
-            .message = target_hs.error,
-        });
-    }
-
-    std::string target_confirm_err;
-    const std::optional<bool> persist_target_hk = co_await detail::ResolveHostKeyConfirmationAsync(
-        target_hs, options.on_host_key, target_confirm_err);
-    if (!persist_target_hk.has_value()) {
-        state->ShutdownSync();
-        co_return Return::Failure({
-            .code = huxerui::terminal::TerminalErrorCode::StartFailed,
-            .message = target_confirm_err,
-        });
-    }
+    auto state = std::move(auth_state_res).Value().state;
+    const bool persist_target_hk = auth_state_res.Value().persist_host_key;
 
     const bool want_terminal = options.config.open_terminal_channel;
     const std::string shell_err = co_await huxerui::AwaitCallback<std::string>(
-        [state, cfg = std::move(options.config), size = options.initial_size, persist_hk = *persist_target_hk](
+        [state, cfg = std::move(options.config), size = options.initial_size, persist_hk = persist_target_hk](
             huxerui::CallbackCompletion<std::string> done) mutable {
             asio::co_spawn(
                 state->io,
@@ -720,6 +836,58 @@ ConnectSshAsync(ConnectOptions options) {
         .sftp = detail::MakeLibssh2SftpClient(state),
         .tunnels = detail::MakeLibssh2TunnelManager(state),
     });
+}
+
+huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
+ExecSshCommandAsync(SshExecOptions options) {
+    using Return = huxerui::terminal::TerminalResult<SshExecResult>;
+    if (options.command.empty()) {
+        co_return Return::Failure({
+            .code = huxerui::terminal::TerminalErrorCode::InvalidConfiguration,
+            .message = "SSH exec command cannot be empty",
+        });
+    }
+
+    auto auth_state_res = co_await detail::EstablishAuthenticatedStateAsync(
+        options.config, options.on_host_key);
+    if (!auth_state_res.Succeeded()) {
+        co_return Return::Failure(auth_state_res.Error());
+    }
+    auto outcome = std::move(auth_state_res).Value();
+    auto state = std::move(outcome.state);
+
+    const auto exec_res = co_await huxerui::AwaitCallback<std::pair<std::string, SshExecResult>>(
+        [state, cfg = std::move(options.config), cmd = std::move(options.command),
+         persist_hk = outcome.persist_host_key](
+            huxerui::CallbackCompletion<std::pair<std::string, SshExecResult>> done) mutable {
+            asio::co_spawn(
+                state->io,
+                [state, cfg = std::move(cfg), cmd = std::move(cmd), persist_hk,
+                 done = std::move(done)]() mutable -> asio::awaitable<void> {
+                    if (std::string auth_err = co_await detail::AuthenticateCurrentSession(
+                            state, detail::ToHopConfig(cfg), persist_hk);
+                        !auth_err.empty()) {
+                        done.Complete({std::move(auth_err), SshExecResult{}});
+                        co_return;
+                    }
+                    auto result = co_await detail::RunExecOnAuthenticatedSession(state, std::move(cmd));
+                    done.Complete(std::move(result));
+                },
+                asio::detached);
+            return [state] {
+                state->cancelled.store(true, std::memory_order_release);
+                asio::post(state->io, [state] { state->ShutdownSync(); });
+            };
+        });
+
+    state->ShutdownSync();
+    if (!exec_res.first.empty()) {
+        co_return Return::Failure({
+            .code = huxerui::terminal::TerminalErrorCode::IoFailed,
+            .message = exec_res.first,
+        });
+    }
+    co_return Return::Success(exec_res.second);
 }
 
 } // namespace panicle::ssh
