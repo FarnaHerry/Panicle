@@ -19,6 +19,9 @@ std::string_view ProtocolToString(SessionProtocol protocol) noexcept {
         case SessionProtocol::Telnet: return "telnet";
         case SessionProtocol::RawTcp: return "tcp";
         case SessionProtocol::TlsTcp: return "tls";
+        case SessionProtocol::UnixSocket: return "unix";
+        case SessionProtocol::Container: return "container";
+        case SessionProtocol::Wsl: return "wsl";
     }
     return "ssh";
 }
@@ -28,7 +31,18 @@ SessionProtocol ParseProtocol(std::string_view text) noexcept {
     if (text == "telnet") return SessionProtocol::Telnet;
     if (text == "tcp") return SessionProtocol::RawTcp;
     if (text == "tls") return SessionProtocol::TlsTcp;
+    if (text == "unix") return SessionProtocol::UnixSocket;
+    if (text == "container") return SessionProtocol::Container;
+    if (text == "wsl") return SessionProtocol::Wsl;
     return SessionProtocol::Ssh;
+}
+
+std::string_view ContainerRuntimeToString(pt::ContainerRuntime rt) noexcept {
+    return rt == pt::ContainerRuntime::Podman ? "podman" : "docker";
+}
+
+pt::ContainerRuntime ParseContainerRuntime(std::string_view text) noexcept {
+    return text == "podman" ? pt::ContainerRuntime::Podman : pt::ContainerRuntime::Docker;
 }
 
 pt::TcpMode TcpModeForProtocol(SessionProtocol p) noexcept {
@@ -127,6 +141,18 @@ std::string MakeTcpHostId(SessionProtocol protocol, std::string_view host, std::
     return std::string(ProtocolToString(protocol)) + ":" + std::string(host) + ":" + std::to_string(port);
 }
 
+std::string MakeUnixSocketHostId(std::string_view socket_path) {
+    return "unix:" + std::string(socket_path);
+}
+
+std::string MakeContainerHostId(pt::ContainerRuntime runtime, std::string_view container_name) {
+    return std::string(ContainerRuntimeToString(runtime)) + ":" + std::string(container_name);
+}
+
+std::string MakeWslHostId(std::string_view distro) {
+    return "wsl:" + std::string(distro);
+}
+
 std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
     const auto raw = mcpplibs::os::fs::read(path);
     if (!raw.has_value()) {
@@ -220,6 +246,65 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
             out.push_back(std::move(item));
             continue;
         }
+        if (item.protocol == SessionProtocol::UnixSocket) {
+            if (!entry.contains("unix") || !entry["unix"].is_object()) continue;
+            const auto& uobj = entry["unix"];
+            pt::UnixSocketConfig uc;
+            if (uobj.contains("socket_path") && uobj["socket_path"].is_string()) {
+                uc.socket_path = uobj["socket_path"].get<std::string>();
+            }
+            if (uobj.contains("local_echo") && uobj["local_echo"].is_boolean()) {
+                uc.local_echo = uobj["local_echo"].get<bool>();
+            }
+            if (uobj.contains("crlf") && uobj["crlf"].is_boolean()) {
+                uc.crlf = uobj["crlf"].get<bool>();
+            }
+            if (uc.socket_path.empty()) continue;
+            item.unix_socket_config = std::move(uc);
+            if (item.id.empty()) item.id = MakeUnixSocketHostId(item.unix_socket_config->socket_path);
+            if (item.name.empty()) item.name = item.unix_socket_config->socket_path;
+            out.push_back(std::move(item));
+            continue;
+        }
+        if (item.protocol == SessionProtocol::Container) {
+            if (!entry.contains("container") || !entry["container"].is_object()) continue;
+            const auto& cobj = entry["container"];
+            pt::ContainerConfig cc;
+            if (cobj.contains("runtime") && cobj["runtime"].is_string()) {
+                cc.runtime = ParseContainerRuntime(cobj["runtime"].get<std::string>());
+            }
+            if (cobj.contains("container_name") && cobj["container_name"].is_string()) {
+                cc.container_name = cobj["container_name"].get<std::string>();
+            }
+            if (cobj.contains("shell") && cobj["shell"].is_string()) {
+                cc.shell = cobj["shell"].get<std::string>();
+            }
+            if (cc.container_name.empty()) continue;
+            item.container_config = std::move(cc);
+            if (item.id.empty()) {
+                item.id = MakeContainerHostId(item.container_config->runtime, item.container_config->container_name);
+            }
+            if (item.name.empty()) item.name = item.container_config->container_name;
+            out.push_back(std::move(item));
+            continue;
+        }
+        if (item.protocol == SessionProtocol::Wsl) {
+            if (!entry.contains("wsl") || !entry["wsl"].is_object()) continue;
+            const auto& wobj = entry["wsl"];
+            pt::WslConfig wc;
+            if (wobj.contains("distro") && wobj["distro"].is_string()) {
+                wc.distro = wobj["distro"].get<std::string>();
+            }
+            if (wobj.contains("login_account") && wobj["login_account"].is_string()) {
+                wc.login_account = wobj["login_account"].get<std::string>();
+            }
+            if (wc.distro.empty()) continue;
+            item.wsl_config = std::move(wc);
+            if (item.id.empty()) item.id = MakeWslHostId(item.wsl_config->distro);
+            if (item.name.empty()) item.name = item.wsl_config->distro;
+            out.push_back(std::move(item));
+            continue;
+        }
         if (entry.contains("host") && entry["host"].is_string()) {
             item.host = entry["host"].get<std::string>();
         }
@@ -289,6 +374,44 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
             if (!tc.crlf) tobj["crlf"] = false;
             if (!tc.strict_tls) tobj["strict_tls"] = false;
             obj["tcp"] = std::move(tobj);
+            arr.push_back(std::move(obj));
+            continue;
+        }
+        if (h.protocol == SessionProtocol::UnixSocket && h.unix_socket_config.has_value()) {
+            const auto& uc = *h.unix_socket_config;
+            obj["id"] = h.id.empty() ? MakeUnixSocketHostId(uc.socket_path) : h.id;
+            obj["name"] = h.name.empty() ? uc.socket_path : h.name;
+            if (!h.group.empty()) obj["group"] = h.group;
+            nlohmann::json uobj = nlohmann::json::object();
+            uobj["socket_path"] = uc.socket_path;
+            if (uc.local_echo) uobj["local_echo"] = true;
+            if (!uc.crlf) uobj["crlf"] = false;
+            obj["unix"] = std::move(uobj);
+            arr.push_back(std::move(obj));
+            continue;
+        }
+        if (h.protocol == SessionProtocol::Container && h.container_config.has_value()) {
+            const auto& cc = *h.container_config;
+            obj["id"] = h.id.empty() ? MakeContainerHostId(cc.runtime, cc.container_name) : h.id;
+            obj["name"] = h.name.empty() ? cc.container_name : h.name;
+            if (!h.group.empty()) obj["group"] = h.group;
+            nlohmann::json cobj = nlohmann::json::object();
+            cobj["runtime"] = std::string(ContainerRuntimeToString(cc.runtime));
+            cobj["container_name"] = cc.container_name;
+            if (!cc.shell.empty()) cobj["shell"] = cc.shell;
+            obj["container"] = std::move(cobj);
+            arr.push_back(std::move(obj));
+            continue;
+        }
+        if (h.protocol == SessionProtocol::Wsl && h.wsl_config.has_value()) {
+            const auto& wc = *h.wsl_config;
+            obj["id"] = h.id.empty() ? MakeWslHostId(wc.distro) : h.id;
+            obj["name"] = h.name.empty() ? wc.distro : h.name;
+            if (!h.group.empty()) obj["group"] = h.group;
+            nlohmann::json wobj = nlohmann::json::object();
+            wobj["distro"] = wc.distro;
+            if (!wc.login_account.empty()) wobj["login_account"] = wc.login_account;
+            obj["wsl"] = std::move(wobj);
             arr.push_back(std::move(obj));
             continue;
         }
@@ -369,6 +492,17 @@ bool HostMatchesFilter(
     if (host.tcp_config.has_value()) {
         return ContainsCaseInsensitive(host.tcp_config->host, query) ||
                ContainsCaseInsensitive(std::to_string(host.tcp_config->port), query);
+    }
+    if (host.unix_socket_config.has_value()) {
+        return ContainsCaseInsensitive(host.unix_socket_config->socket_path, query);
+    }
+    if (host.container_config.has_value()) {
+        return ContainsCaseInsensitive(host.container_config->container_name, query) ||
+               ContainsCaseInsensitive(ContainerRuntimeToString(host.container_config->runtime), query);
+    }
+    if (host.wsl_config.has_value()) {
+        return ContainsCaseInsensitive(host.wsl_config->distro, query) ||
+               ContainsCaseInsensitive(host.wsl_config->login_account, query);
     }
     return false;
 }

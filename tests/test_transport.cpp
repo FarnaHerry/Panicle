@@ -1,3 +1,8 @@
+#if !defined(_WIN32)
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 #if defined(__linux__)
 #include <pty.h>
 #include <stdlib.h>
@@ -362,3 +367,133 @@ UTest tcp_and_telnet_loopback{"ConnectTcpAsync exchanges bytes over Raw TCP and 
     expect(eq(err, std::string{}));
     expect(eq(server_seen, std::string("PING\r\n")));
 }};
+
+UTest container_and_wsl_discovery_parsers{
+    "Container/WSL validation, discovery parsers, and launch specs work cleanly", [] {
+        expect(!pt::ValidateContainerConfig({.container_name = ""}).ok);
+        expect(pt::ValidateContainerConfig({.container_name = "app"}).ok);
+        expect(!pt::ValidateWslConfig({.distro = ""}).ok);
+        expect(pt::ValidateWslConfig({.distro = "Ubuntu"}).ok);
+
+        const auto containers = pt::ParseContainerPsOutput(
+            pt::ContainerRuntime::Docker,
+            "a1b2c3\tweb_api\tnginx:alpine\tUp 2 hours\n"
+            "\n"
+            "d4e5f6\tredis_cache\tredis:7\tUp 5 minutes\r\n");
+        expect(eq(containers.size(), std::size_t{2}));
+        expect(containers[0].runtime == pt::ContainerRuntime::Docker);
+        expect(eq(containers[0].id, std::string("a1b2c3")));
+        expect(eq(containers[0].name, std::string("web_api")));
+        expect(eq(containers[0].image, std::string("nginx:alpine")));
+        expect(eq(containers[1].name, std::string("redis_cache")));
+
+        // UTF-16LE BOM + "Ubuntu\r\nDebian\r\n"
+        const std::string utf16_chars = "Ubuntu\r\nDebian\r\n";
+        std::vector<std::byte> utf16_le{std::byte{0xFF}, std::byte{0xFE}};
+        for (char c : utf16_chars) {
+            utf16_le.push_back(static_cast<std::byte>(c));
+            utf16_le.push_back(std::byte{0});
+        }
+        const auto distros = pt::ParseWslListOutput(utf16_le);
+        expect(eq(distros.size(), std::size_t{2}));
+        expect(eq(distros[0], std::string("Ubuntu")));
+        expect(eq(distros[1], std::string("Debian")));
+
+        // Plain UTF-8 fallback
+        const std::string utf8_raw = "Arch\nAlpine\r\n";
+        std::vector<std::byte> utf8_bytes;
+        for (char c : utf8_raw) utf8_bytes.push_back(static_cast<std::byte>(c));
+        const auto utf8_distros = pt::ParseWslListOutput(utf8_bytes);
+        expect(eq(utf8_distros.size(), std::size_t{2}));
+        expect(eq(utf8_distros[0], std::string("Arch")));
+        expect(eq(utf8_distros[1], std::string("Alpine")));
+
+        const auto ctr_spec = pt::BuildContainerExecSpec({
+            .runtime = pt::ContainerRuntime::Podman,
+            .container_name = "web_api",
+            .shell = "/bin/bash",
+        });
+        expect(eq(ctr_spec.executable, std::string("podman")));
+        expect(ctr_spec.arguments == std::vector<std::string>{"exec", "-it", "web_api", "/bin/bash"});
+
+        const auto wsl_spec = pt::BuildWslLaunchSpec({
+            .distro = "Ubuntu-24.04",
+            .login_account = "farna",
+        });
+        expect(eq(wsl_spec.executable, std::string("wsl.exe")));
+        expect(wsl_spec.arguments == std::vector<std::string>{"-d", "Ubuntu-24.04", "-u", "farna"});
+
+        (void)pt::DiscoverContainers();
+        (void)pt::DiscoverWslDistros();
+    }};
+
+UTest unix_socket_config_and_loopback{
+    "ValidateUnixSocketConfig and ConnectUnixSocketAsync handle validation and loopback", [] {
+        expect(!pt::ValidateUnixSocketConfig({.socket_path = ""}).ok);
+        expect(!pt::ValidateUnixSocketConfig({.socket_path = std::string(120, 'a')}).ok);
+        expect(pt::ValidateUnixSocketConfig({.socket_path = "/tmp/panicle.sock"}).ok);
+
+#if !defined(_WIN32)
+        const std::string sock_path = "/tmp/panicle_test_unix.sock";
+        ::unlink(sock_path.c_str());
+
+        const int listen_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        expect(listen_fd >= 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
+        const int bind_rc = ::bind(listen_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+        const int listen_rc = ::listen(listen_fd, 1);
+        expect(eq(bind_rc, 0));
+        expect(eq(listen_rc, 0));
+
+        std::string server_seen;
+        std::thread srv_thread([&] {
+            const int conn_fd = ::accept(listen_fd, nullptr, nullptr);
+            if (conn_fd >= 0) {
+                char buf[64]{};
+                const ssize_t n = ::recv(conn_fd, buf, sizeof(buf), 0);
+                if (n > 0) server_seen.assign(buf, static_cast<std::size_t>(n));
+                const char reply[] = "UNIX_PONG\r\n";
+                (void)::send(conn_fd, reply, sizeof(reply) - 1, 0);
+                ::close(conn_fd);
+            }
+            ::close(listen_fd);
+        });
+
+        const std::string err = RunAsyncInHeadlessApp([sock_path]() -> huxerui::Task<std::string> {
+            auto missing = co_await pt::ConnectUnixSocketAsync({
+                .socket_path = "/tmp/panicle_nonexistent_test.sock",
+                .connect_timeout_ms = 1000,
+            });
+            if (missing.Succeeded()) co_return "expected nonexistent unix socket to fail";
+
+            auto res = co_await pt::ConnectUnixSocketAsync({
+                .socket_path = sock_path,
+                .connect_timeout_ms = 2000,
+                .local_echo = false,
+                .crlf = true,
+            });
+            if (!res.Succeeded()) co_return "Unix socket connect failed: " + res.Error().message;
+            auto backend = std::move(res).Value();
+            huxerui::Bytes tx;
+            for (char c : std::string_view("HELLO\r")) tx.push_back(static_cast<std::byte>(c));
+            auto wres = co_await backend->WriteAsync(std::move(tx));
+            if (!wres.Succeeded()) co_return "Unix socket write failed";
+            auto rres = co_await backend->ReadAsync(256);
+            if (!rres.Succeeded() || !std::holds_alternative<huxerui::Bytes>(rres.Value())) {
+                co_return "Unix socket read failed";
+            }
+            std::string got;
+            for (std::byte b : std::get<huxerui::Bytes>(rres.Value())) got.push_back(static_cast<char>(b));
+            (void)co_await backend->CloseAsync();
+            if (got.find("UNIX_PONG") == std::string::npos) co_return "Unexpected UNIX read: " + got;
+            co_return "";
+        });
+
+        srv_thread.join();
+        ::unlink(sock_path.c_str());
+        expect(eq(err, std::string{}));
+        expect(eq(server_seen, std::string("HELLO\r\n")));
+#endif
+    }};

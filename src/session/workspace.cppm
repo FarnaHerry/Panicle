@@ -17,6 +17,9 @@ export enum class SessionKind {
     Telnet,
     RawTcp,
     TlsTcp,
+    UnixSocket,
+    Container,
+    Wsl,
 };
 
 export struct SessionTab {
@@ -29,6 +32,9 @@ export struct SessionTab {
     std::string default_remote_dir;
     std::optional<panicle::transport::SerialConfig> serial_config;
     std::optional<panicle::transport::TcpConfig> tcp_config;
+    std::optional<panicle::transport::UnixSocketConfig> unix_socket_config;
+    std::optional<panicle::transport::ContainerConfig> container_config;
+    std::optional<panicle::transport::WslConfig> wsl_config;
     std::optional<huxerui::terminal::TerminalSession> terminal;
     std::shared_ptr<panicle::ssh::SftpClient> sftp;
     std::string error;
@@ -51,7 +57,10 @@ export struct WorkspaceTabs {
         std::optional<panicle::ssh::HostConfig> ssh_config = std::nullopt,
         std::string default_remote_dir = {},
         std::optional<panicle::transport::SerialConfig> serial_config = std::nullopt,
-        std::optional<panicle::transport::TcpConfig> tcp_config = std::nullopt) {
+        std::optional<panicle::transport::TcpConfig> tcp_config = std::nullopt,
+        std::optional<panicle::transport::UnixSocketConfig> unix_socket_config = std::nullopt,
+        std::optional<panicle::transport::ContainerConfig> container_config = std::nullopt,
+        std::optional<panicle::transport::WslConfig> wsl_config = std::nullopt) {
         const TabId id = next_id++;
         tabs.push_back(SessionTab{
             .id = id,
@@ -62,6 +71,9 @@ export struct WorkspaceTabs {
             .default_remote_dir = std::move(default_remote_dir),
             .serial_config = std::move(serial_config),
             .tcp_config = std::move(tcp_config),
+            .unix_socket_config = std::move(unix_socket_config),
+            .container_config = std::move(container_config),
+            .wsl_config = std::move(wsl_config),
         });
         active = id;
         return id;

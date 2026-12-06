@@ -61,16 +61,54 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
                 .strict_tls = true,
             },
         },
+        {
+            .id = ps::MakeUnixSocketHostId("/run/demo.sock"),
+            .protocol = ps::SessionProtocol::UnixSocket,
+            .name = "Demo Daemon",
+            .group = "Local",
+            .unix_socket_config = pt::UnixSocketConfig{
+                .socket_path = "/run/demo.sock",
+                .local_echo = true,
+                .crlf = false,
+            },
+        },
+        {
+            .id = ps::MakeContainerHostId(pt::ContainerRuntime::Podman, "web_app"),
+            .protocol = ps::SessionProtocol::Container,
+            .name = "Web Container",
+            .group = "Local",
+            .container_config = pt::ContainerConfig{
+                .runtime = pt::ContainerRuntime::Podman,
+                .container_name = "web_app",
+                .shell = "/bin/bash",
+            },
+        },
+        {
+            .id = ps::MakeWslHostId("Ubuntu-24.04"),
+            .protocol = ps::SessionProtocol::Wsl,
+            .name = "Ubuntu WSL",
+            .group = "Local",
+            .wsl_config = pt::WslConfig{
+                .distro = "Ubuntu-24.04",
+                .login_account = "farna",
+            },
+        },
     };
     expect(ps::SaveHostsToFile(input, file));
 
     const auto loaded = ps::LoadSavedHosts(file);
-    expect(eq(loaded.size(), std::size_t{3}));
+    expect(eq(loaded.size(), std::size_t{6}));
     expect(loaded[0] == input[0]);
     expect(loaded[1] == input[1]);
     expect(loaded[2] == input[2]);
+    expect(loaded[3] == input[3]);
+    expect(loaded[4] == input[4]);
+    expect(loaded[5] == input[5]);
     expect(ps::HostMatchesFilter(loaded[1], "ttyusb0", "Lab"));
     expect(ps::HostMatchesFilter(loaded[2], "2323", "Lab"));
+    expect(ps::HostMatchesFilter(loaded[3], "demo.sock", "Local"));
+    expect(ps::HostMatchesFilter(loaded[4], "podman", "Local"));
+    expect(ps::HostMatchesFilter(loaded[5], "ubuntu", "Local"));
 
     std::ifstream in(file);
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

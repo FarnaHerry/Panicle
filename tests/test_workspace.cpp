@@ -106,3 +106,42 @@ UTest workspace_tcp_tabs{"WorkspaceTabs tracks Telnet, RawTcp, and TlsTcp sessio
     (void)ws.RemoveTab(tid);
     expect(ws.tabs.empty());
 }};
+
+UTest workspace_local_extensions{"WorkspaceTabs tracks UnixSocket, Container, and Wsl configs", [] {
+    ps::WorkspaceTabs ws;
+    const auto u_id = ws.AppendTab(
+        ps::SessionKind::UnixSocket,
+        "/tmp/demo.sock",
+        true,
+        std::nullopt,
+        {},
+        std::nullopt,
+        std::nullopt,
+        pt::UnixSocketConfig{.socket_path = "/tmp/demo.sock"});
+    const auto c_id = ws.AppendTab(
+        ps::SessionKind::Container,
+        "redis",
+        true,
+        std::nullopt,
+        {},
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        pt::ContainerConfig{.runtime = pt::ContainerRuntime::Docker, .container_name = "redis"});
+    const auto w_id = ws.AppendTab(
+        ps::SessionKind::Wsl,
+        "WSL:Ubuntu",
+        true,
+        std::nullopt,
+        {},
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        pt::WslConfig{.distro = "Ubuntu", .login_account = "dev"});
+
+    expect(ws.Find(u_id)->unix_socket_config.has_value());
+    expect(ws.Find(c_id)->container_config.has_value());
+    expect(ws.Find(w_id)->wsl_config.has_value());
+    expect(eq(ws.ActiveTab()->id, w_id));
+}};

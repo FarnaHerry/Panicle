@@ -38,6 +38,9 @@ ImageVariant KindIcon(ps::SessionKind kind) {
         case ps::SessionKind::Telnet:
         case ps::SessionKind::RawTcp: return app::images::icon_network;
         case ps::SessionKind::TlsTcp: return app::images::icon_lock;
+        case ps::SessionKind::UnixSocket: return app::images::icon_socket;
+        case ps::SessionKind::Container: return app::images::icon_container;
+        case ps::SessionKind::Wsl:
         case ps::SessionKind::LocalShell: return app::images::icon_terminal;
         case ps::SessionKind::Console: return app::images::icon_console;
     }
@@ -61,7 +64,10 @@ bool CanReconnectTab(const ps::SessionTab& tab) {
         (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value()) ||
         ((tab.kind == ps::SessionKind::Telnet || tab.kind == ps::SessionKind::RawTcp ||
           tab.kind == ps::SessionKind::TlsTcp) &&
-         tab.tcp_config.has_value());
+         tab.tcp_config.has_value()) ||
+        (tab.kind == ps::SessionKind::UnixSocket && tab.unix_socket_config.has_value()) ||
+        (tab.kind == ps::SessionKind::Container && tab.container_config.has_value()) ||
+        (tab.kind == ps::SessionKind::Wsl && tab.wsl_config.has_value());
     if (!has_target || tab.connecting) {
         return false;
     }

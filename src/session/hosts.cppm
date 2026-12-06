@@ -12,6 +12,9 @@ export enum class SessionProtocol {
     Telnet,
     RawTcp,
     TlsTcp,
+    UnixSocket,
+    Container,
+    Wsl,
 };
 
 export struct SavedHost {
@@ -28,6 +31,9 @@ export struct SavedHost {
     std::string jump_host_id;
     std::optional<panicle::transport::SerialConfig> serial_config;
     std::optional<panicle::transport::TcpConfig> tcp_config;
+    std::optional<panicle::transport::UnixSocketConfig> unix_socket_config;
+    std::optional<panicle::transport::ContainerConfig> container_config;
+    std::optional<panicle::transport::WslConfig> wsl_config;
 
     bool operator==(const SavedHost&) const = default;
 };
@@ -49,6 +55,11 @@ export bool SaveHostsToFile(
 export std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username);
 export std::string MakeSerialHostId(std::string_view port_name);
 export std::string MakeTcpHostId(SessionProtocol protocol, std::string_view host, std::uint16_t port);
+export std::string MakeUnixSocketHostId(std::string_view socket_path);
+export std::string MakeContainerHostId(
+    panicle::transport::ContainerRuntime runtime,
+    std::string_view container_name);
+export std::string MakeWslHostId(std::string_view distro);
 
 export std::vector<std::string> ListHostGroups(const std::vector<SavedHost>& hosts);
 

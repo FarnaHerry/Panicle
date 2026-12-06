@@ -82,6 +82,52 @@ export struct TcpConnectOptions {
     TlsCertConfirmFn on_tls_cert;
 };
 
+export struct UnixSocketConfig {
+    std::string socket_path;
+    int connect_timeout_ms = 5000;
+    bool local_echo = false;
+    bool crlf = true;
+
+    bool operator==(const UnixSocketConfig&) const = default;
+};
+
+export enum class ContainerRuntime {
+    Docker,
+    Podman,
+};
+
+export struct ContainerInfo {
+    ContainerRuntime runtime = ContainerRuntime::Docker;
+    std::string id;
+    std::string name;
+    std::string image;
+    std::string status;
+
+    bool operator==(const ContainerInfo&) const = default;
+};
+
+export struct ContainerConfig {
+    ContainerRuntime runtime = ContainerRuntime::Docker;
+    std::string container_name;
+    std::string shell = "/bin/sh";
+
+    bool operator==(const ContainerConfig&) const = default;
+};
+
+export struct WslConfig {
+    std::string distro;
+    std::string login_account;
+
+    bool operator==(const WslConfig&) const = default;
+};
+
+export struct CommandLaunchSpec {
+    std::string executable;
+    std::vector<std::string> arguments;
+
+    bool operator==(const CommandLaunchSpec&) const = default;
+};
+
 export class TelnetCodec {
 public:
     explicit TelnetCodec(huxerui::terminal::TerminalSize initial_size = {});
@@ -110,13 +156,27 @@ private:
 
 export ValidationResult ValidateSerialConfig(const SerialConfig& config);
 export ValidationResult ValidateTcpConfig(const TcpConfig& config);
+export ValidationResult ValidateUnixSocketConfig(const UnixSocketConfig& config);
+export ValidationResult ValidateContainerConfig(const ContainerConfig& config);
+export ValidationResult ValidateWslConfig(const WslConfig& config);
 
 export std::vector<SerialPortInfo> DiscoverSerialPorts();
+export std::vector<ContainerInfo> ParseContainerPsOutput(
+    ContainerRuntime runtime,
+    std::string_view stdout_text);
+export std::vector<std::string> ParseWslListOutput(std::span<const std::byte> raw_bytes);
+export std::vector<ContainerInfo> DiscoverContainers();
+export std::vector<std::string> DiscoverWslDistros();
+export CommandLaunchSpec BuildContainerExecSpec(const ContainerConfig& config);
+export CommandLaunchSpec BuildWslLaunchSpec(const WslConfig& config);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectSerialAsync(SerialConfig config);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectTcpAsync(TcpConnectOptions options);
+
+export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
+ConnectUnixSocketAsync(UnixSocketConfig config);
 
 } // namespace panicle::transport
