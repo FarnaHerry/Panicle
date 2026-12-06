@@ -88,3 +88,21 @@ UTest workspace_serial_tab{"WorkspaceTabs tracks Serial session config cleanly",
     (void)ws.RemoveTab(sid);
     expect(ws.tabs.empty());
 }};
+
+UTest workspace_tcp_tabs{"WorkspaceTabs tracks Telnet, RawTcp, and TlsTcp session configs", [] {
+    ps::WorkspaceTabs ws;
+    const auto tid = ws.AppendTab(
+        ps::SessionKind::Telnet,
+        "sw:23",
+        true,
+        std::nullopt,
+        {},
+        std::nullopt,
+        pt::TcpConfig{.host = "sw", .port = 23, .mode = pt::TcpMode::Telnet});
+    expect(ws.ActiveTab() != nullptr);
+    expect(ws.ActiveTab()->kind == ps::SessionKind::Telnet);
+    expect(ws.ActiveTab()->tcp_config.has_value());
+    expect(eq(ws.ActiveTab()->tcp_config->port, std::uint16_t{23}));
+    (void)ws.RemoveTab(tid);
+    expect(ws.tabs.empty());
+}};

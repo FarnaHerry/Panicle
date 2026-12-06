@@ -35,6 +35,9 @@ ImageVariant KindIcon(ps::SessionKind kind) {
     switch (kind) {
         case ps::SessionKind::Ssh: return app::images::icon_connect;
         case ps::SessionKind::Serial: return app::images::icon_serial;
+        case ps::SessionKind::Telnet:
+        case ps::SessionKind::RawTcp: return app::images::icon_network;
+        case ps::SessionKind::TlsTcp: return app::images::icon_lock;
         case ps::SessionKind::LocalShell: return app::images::icon_terminal;
         case ps::SessionKind::Console: return app::images::icon_console;
     }
@@ -55,7 +58,10 @@ Color TabStatusColor(const ps::SessionTab& tab, const ColorScheme& colors, bool 
 bool CanReconnectTab(const ps::SessionTab& tab) {
     const bool has_target =
         (tab.kind == ps::SessionKind::Ssh && tab.ssh_config.has_value()) ||
-        (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value());
+        (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value()) ||
+        ((tab.kind == ps::SessionKind::Telnet || tab.kind == ps::SessionKind::RawTcp ||
+          tab.kind == ps::SessionKind::TlsTcp) &&
+         tab.tcp_config.has_value());
     if (!has_target || tab.connecting) {
         return false;
     }

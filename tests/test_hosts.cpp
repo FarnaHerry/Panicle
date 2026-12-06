@@ -45,14 +45,32 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
                 .crlf = true,
             },
         },
+        {
+            .id = ps::MakeTcpHostId(ps::SessionProtocol::Telnet, "192.168.1.1", 2323),
+            .protocol = ps::SessionProtocol::Telnet,
+            .name = "Core Switch",
+            .group = "Lab",
+            .host = "192.168.1.1",
+            .port = 2323,
+            .tcp_config = pt::TcpConfig{
+                .host = "192.168.1.1",
+                .port = 2323,
+                .mode = pt::TcpMode::Telnet,
+                .local_echo = false,
+                .crlf = true,
+                .strict_tls = true,
+            },
+        },
     };
     expect(ps::SaveHostsToFile(input, file));
 
     const auto loaded = ps::LoadSavedHosts(file);
-    expect(eq(loaded.size(), std::size_t{2}));
+    expect(eq(loaded.size(), std::size_t{3}));
     expect(loaded[0] == input[0]);
     expect(loaded[1] == input[1]);
+    expect(loaded[2] == input[2]);
     expect(ps::HostMatchesFilter(loaded[1], "ttyusb0", "Lab"));
+    expect(ps::HostMatchesFilter(loaded[2], "2323", "Lab"));
 
     std::ifstream in(file);
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

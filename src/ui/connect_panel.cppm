@@ -36,6 +36,11 @@ export struct QuickConnectForm {
     pt::SerialFlowControl serial_flow = pt::SerialFlowControl::None;
     bool serial_local_echo = false;
     bool serial_crlf = false;
+    TextEditingValue tcp_host{.text = "127.0.0.1"};
+    TextEditingValue tcp_port{.text = "23"};
+    bool tcp_local_echo = false;
+    bool tcp_crlf = true;
+    bool tcp_strict_tls = true;
 };
 
 export struct ConnectRequest {
@@ -44,6 +49,7 @@ export struct ConnectRequest {
     std::string default_remote_dir;
     std::string jump_error;
     pt::SerialConfig serial_config;
+    pt::TcpConfig tcp_config;
 };
 
 export std::uint16_t ParsePortOrDefault(std::string_view text, std::uint16_t fallback = 22) {
@@ -80,6 +86,29 @@ pt::SerialConfig BuildSerialConfigFromForm(const QuickConnectForm& f) {
     };
 }
 
+bool IsTcpProto(ps::SessionProtocol p) noexcept {
+    return p == ps::SessionProtocol::Telnet || p == ps::SessionProtocol::RawTcp || p == ps::SessionProtocol::TlsTcp;
+}
+
+pt::TcpMode TcpModeForProto(ps::SessionProtocol p) noexcept {
+    if (p == ps::SessionProtocol::RawTcp) return pt::TcpMode::Raw;
+    if (p == ps::SessionProtocol::TlsTcp) return pt::TcpMode::Tls;
+    return pt::TcpMode::Telnet;
+}
+
+pt::TcpConfig BuildTcpConfigFromForm(const QuickConnectForm& f) {
+    const std::uint16_t fallback =
+        f.protocol == ps::SessionProtocol::TlsTcp ? 443 : (f.protocol == ps::SessionProtocol::RawTcp ? 9000 : 23);
+    return pt::TcpConfig{
+        .host = f.tcp_host.text,
+        .port = ParsePortOrDefault(f.tcp_port.text, fallback),
+        .mode = TcpModeForProto(f.protocol),
+        .local_echo = f.tcp_local_echo,
+        .crlf = f.tcp_crlf,
+        .strict_tls = f.tcp_strict_tls,
+    };
+}
+
 ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     if (f.protocol == ps::SessionProtocol::Serial) {
         pt::SerialConfig sc = BuildSerialConfigFromForm(f);
@@ -89,6 +118,18 @@ ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
             .name = f.name.text.empty() ? sc.port_name : f.name.text,
             .group = f.group.text,
             .serial_config = std::move(sc),
+        };
+    }
+    if (IsTcpProto(f.protocol)) {
+        pt::TcpConfig tc = BuildTcpConfigFromForm(f);
+        return ps::SavedHost{
+            .id = ps::MakeTcpHostId(f.protocol, tc.host, tc.port),
+            .protocol = f.protocol,
+            .name = f.name.text.empty() ? (tc.host + ":" + std::to_string(tc.port)) : f.name.text,
+            .group = f.group.text,
+            .host = tc.host,
+            .port = tc.port,
+            .tcp_config = std::move(tc),
         };
     }
     const std::uint16_t port = ParsePortOrDefault(f.port.text);
@@ -110,7 +151,20 @@ ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
 QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
     if (h.protocol == ps::SessionProtocol::Serial && h.serial_config.has_value()) {
         const auto& sc = *h.serial_config;
+        if (IsTcpProto(h.protocol) && h.tcp_config.has_value()) {
+        const auto& tc = *h.tcp_config;
         return QuickConnectForm{
+            .protocol = h.protocol,
+            .name = TextEditingValue{.text = h.name},
+            .group = TextEditingValue{.text = h.group},
+            .tcp_host = TextEditingValue{.text = tc.host},
+            .tcp_port = TextEditingValue{.text = std::to_string(tc.port)},
+            .tcp_local_echo = tc.local_echo,
+            .tcp_crlf = tc.crlf,
+            .tcp_strict_tls = tc.strict_tls,
+        };
+    }
+    return QuickConnectForm{
             .protocol = ps::SessionProtocol::Serial,
             .name = TextEditingValue{.text = h.name},
             .group = TextEditingValue{.text = h.group},
@@ -122,6 +176,19 @@ QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
             .serial_flow = sc.flow_control,
             .serial_local_echo = sc.local_echo,
             .serial_crlf = sc.crlf,
+        };
+    }
+    if (IsTcpProto(h.protocol) && h.tcp_config.has_value()) {
+        const auto& tc = *h.tcp_config;
+        return QuickConnectForm{
+            .protocol = h.protocol,
+            .name = TextEditingValue{.text = h.name},
+            .group = TextEditingValue{.text = h.group},
+            .tcp_host = TextEditingValue{.text = tc.host},
+            .tcp_port = TextEditingValue{.text = std::to_string(tc.port)},
+            .tcp_local_echo = tc.local_echo,
+            .tcp_crlf = tc.crlf,
+            .tcp_strict_tls = tc.strict_tls,
         };
     }
     return QuickConnectForm{
@@ -145,6 +212,12 @@ export ConnectRequest BuildConnectRequest(
         return ConnectRequest{
             .protocol = ps::SessionProtocol::Serial,
             .serial_config = BuildSerialConfigFromForm(form),
+        };
+    }
+    if (IsTcpProto(form.protocol)) {
+        return ConnectRequest{
+            .protocol = form.protocol,
+            .tcp_config = BuildTcpConfigFromForm(form),
         };
     }
     const std::uint16_t port = ParsePortOrDefault(form.port.text);
@@ -187,6 +260,12 @@ export ConnectRequest BuildConnectRequestFromSaved(
             .serial_config = *h.serial_config,
         };
     }
+    if (IsTcpProto(h.protocol) && h.tcp_config.has_value()) {
+        return ConnectRequest{
+            .protocol = h.protocol,
+            .tcp_config = *h.tcp_config,
+        };
+    }
     pssh::HostConfig cfg{
         .host = h.host,
         .port = h.port,
@@ -215,38 +294,25 @@ export ConnectRequest BuildConnectRequestFromSaved(
     };
 }
 
-export Task<bool> ConfirmHostKeyAsync(DialogHandle dialogs, pssh::HostKeyChallenge challenge) {
+Task<bool> ConfirmTrustDialogAsync(
+    DialogHandle dialogs,
+    StringVariant title,
+    StringVariant message,
+    StringResource trust_label,
+    StringResource reject_label) {
     co_return co_await AwaitCallback<bool>(
-        [dialogs, challenge = std::move(challenge)](CallbackCompletion<bool> done) {
+        [dialogs, title = std::move(title), message = std::move(message), trust_label, reject_label](
+            CallbackCompletion<bool> done) mutable {
             auto settled = std::make_shared<std::atomic<bool>>(false);
             auto finish = [settled, done = std::move(done)](bool accepted) mutable {
-                if (!settled->exchange(true)) {
-                    done.Complete(accepted);
-                }
+                if (!settled->exchange(true)) done.Complete(accepted);
             };
             auto layer_id = std::make_shared<LayerId>();
-            const StringVariant title = challenge.mismatch
-                ? StringVariant(app::strings::hostkey_mismatch_title)
-                : StringVariant(app::strings::hostkey_unknown_title);
-            const StringVariant message = challenge.mismatch
-                ? StringVariant::Format(
-                      app::strings::hostkey_mismatch_body,
-                      challenge.host,
-                      challenge.port,
-                      challenge.key_type,
-                      challenge.sha256_fingerprint)
-                : StringVariant::Format(
-                      app::strings::hostkey_unknown_body,
-                      challenge.host,
-                      challenge.port,
-                      challenge.key_type,
-                      challenge.sha256_fingerprint);
-
             *layer_id = dialogs.Show(
-                title,
-                message,
-                app::strings::hostkey_trust,
-                app::strings::hostkey_reject,
+                std::move(title),
+                std::move(message),
+                trust_label,
+                reject_label,
                 [finish]() mutable { finish(true); },
                 [finish]() mutable { finish(false); },
                 DialogOptions{
@@ -258,11 +324,46 @@ export Task<bool> ConfirmHostKeyAsync(DialogHandle dialogs, pssh::HostKeyChallen
                     },
                 });
             return [dialogs, layer_id, settled] {
-                if (!settled->exchange(true)) {
-                    (void)dialogs.Dismiss(*layer_id);
-                }
+                if (!settled->exchange(true)) (void)dialogs.Dismiss(*layer_id);
             };
         });
+}
+
+export Task<bool> ConfirmHostKeyAsync(DialogHandle dialogs, pssh::HostKeyChallenge challenge) {
+    const StringVariant title = challenge.mismatch
+        ? StringVariant(app::strings::hostkey_mismatch_title)
+        : StringVariant(app::strings::hostkey_unknown_title);
+    const StringVariant message = challenge.mismatch
+        ? StringVariant::Format(
+              app::strings::hostkey_mismatch_body,
+              challenge.host,
+              challenge.port,
+              challenge.key_type,
+              challenge.sha256_fingerprint)
+        : StringVariant::Format(
+              app::strings::hostkey_unknown_body,
+              challenge.host,
+              challenge.port,
+              challenge.key_type,
+              challenge.sha256_fingerprint);
+    return ConfirmTrustDialogAsync(
+        std::move(dialogs), std::move(title), std::move(message),
+        app::strings::hostkey_trust, app::strings::hostkey_reject);
+}
+
+export Task<bool> ConfirmTlsCertAsync(DialogHandle dialogs, pt::TlsCertChallenge challenge) {
+    const StringVariant message = StringVariant::Format(
+        app::strings::tlscert_body,
+        challenge.host,
+        challenge.port,
+        challenge.subject.empty() ? std::string("-") : challenge.subject,
+        challenge.sha256_fingerprint.empty() ? std::string("-") : challenge.sha256_fingerprint);
+    return ConfirmTrustDialogAsync(
+        std::move(dialogs),
+        StringVariant(app::strings::tlscert_title),
+        std::move(message),
+        app::strings::tlscert_trust,
+        app::strings::tlscert_reject);
 }
 
 [[huxerui::composable]]
@@ -285,6 +386,7 @@ View SessionDialogContent(
 
     const QuickConnectForm& form = form_state;
     const bool is_serial = form.protocol == ps::SessionProtocol::Serial;
+    const bool is_tcp = IsTcpProto(form.protocol);
     const std::vector<ps::SavedHost>& hosts = saved_hosts;
     const std::string form_target_id =
         ps::MakeHostId(form.host.text, ParsePortOrDefault(form.port.text), form.username.text);
@@ -528,11 +630,55 @@ View SessionDialogContent(
             }),
     }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Stretch));
 
+    View tcp_fields = Column {
+        Row {
+            TextField(form.tcp_host)
+                .Placeholder(app::strings::field_host)
+                .Variant(TextFieldVariant::Outlined)
+                .OnChanged([form_state, show_required_error](const TextEditingValue& v) {
+                    show_required_error = false;
+                    form_state.Update([v](QuickConnectForm& f) { f.tcp_host = v; });
+                })
+                .With(Grow(1.0F)),
+            TextField(form.tcp_port)
+                .Placeholder(app::strings::field_port)
+                .Variant(TextFieldVariant::Outlined)
+                .OnChanged([form_state, show_required_error](const TextEditingValue& v) {
+                    show_required_error = false;
+                    form_state.Update([v](QuickConnectForm& f) { f.tcp_port = v; });
+                })
+                .With(Frame{.width = 88.0F}),
+        }.With(Spacing(theme.spacing.small)),
+        Switch(app::strings::serial_local_echo, form.tcp_local_echo)
+            .OnChanged([form_state](bool on) {
+                form_state.Update([on](QuickConnectForm& f) { f.tcp_local_echo = on; });
+            }),
+        Switch(app::strings::serial_crlf, form.tcp_crlf)
+            .OnChanged([form_state](bool on) {
+                form_state.Update([on](QuickConnectForm& f) { f.tcp_crlf = on; });
+            }),
+    }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Stretch));
+
     auto is_valid_form = [](const QuickConnectForm& f) {
         if (f.protocol == ps::SessionProtocol::Serial) {
             return pt::ValidateSerialConfig(BuildSerialConfigFromForm(f)).ok;
         }
+        if (IsTcpProto(f.protocol)) {
+            return pt::ValidateTcpConfig(BuildTcpConfigFromForm(f)).ok;
+        }
         return !f.host.text.empty() && !f.username.text.empty();
+    };
+
+    auto select_protocol = [form_state, show_required_error](ps::SessionProtocol proto, std::string_view default_port) {
+        show_required_error = false;
+        form_state.Update([proto, default_port](QuickConnectForm& f) {
+            f.protocol = proto;
+            if (!default_port.empty()) {
+                f.tcp_port.text = std::string(default_port);
+                f.tcp_local_echo = (proto == ps::SessionProtocol::RawTcp);
+                f.tcp_crlf = true;
+            }
+        });
     };
 
     return Column {
@@ -544,27 +690,29 @@ View SessionDialogContent(
                 .OnClick([ctx] { (void)ctx.Dismiss(); }),
         }.With(CrossAlign(CrossAxisAlignment::Center)),
         Flow {
-            Chip(app::images::icon_connect, app::strings::proto_ssh, !is_serial)
-                .OnChanged([form_state, show_required_error](bool on) {
-                    if (!on) return;
-                    show_required_error = false;
-                    form_state.Update([](QuickConnectForm& f) { f.protocol = ps::SessionProtocol::Ssh; });
-                }),
+            Chip(app::images::icon_connect, app::strings::proto_ssh, form.protocol == ps::SessionProtocol::Ssh)
+                .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::Ssh, {}); }),
             Chip(app::images::icon_serial, app::strings::proto_serial, is_serial)
-                .OnChanged([form_state, show_required_error](bool on) {
-                    if (!on) return;
-                    show_required_error = false;
-                    form_state.Update([](QuickConnectForm& f) { f.protocol = ps::SessionProtocol::Serial; });
-                }),
+                .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::Serial, {}); }),
+            Chip(app::images::icon_network, app::strings::proto_telnet, form.protocol == ps::SessionProtocol::Telnet)
+                .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::Telnet, "23"); }),
+            Chip(app::images::icon_network, app::strings::proto_tcp, form.protocol == ps::SessionProtocol::RawTcp)
+                .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::RawTcp, "9000"); }),
+            Chip(app::images::icon_lock, app::strings::proto_tls, form.protocol == ps::SessionProtocol::TlsTcp)
+                .OnChanged([select_protocol](bool on) { if (on) select_protocol(ps::SessionProtocol::TlsTcp, "443"); }),
         }.With(Spacing(4.0F)),
         ScrollView(
             Column {
-                is_serial ? std::move(serial_fields).Key("serial_fields") : std::move(ssh_fields).Key("ssh_fields"),
+                is_serial
+                    ? std::move(serial_fields).Key("serial_fields")
+                    : (is_tcp ? std::move(tcp_fields).Key("tcp_fields") : std::move(ssh_fields).Key("ssh_fields")),
                 std::move(name_group_row),
             }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Stretch)))
             .With(Grow(1.0F), ScrollBar{}),
         show_required_error.Get()
-            ? View(Text(is_serial ? app::strings::session_serial_required : app::strings::session_form_required)
+            ? View(Text(is_serial
+                            ? app::strings::session_serial_required
+                            : (is_tcp ? app::strings::session_tcp_required : app::strings::session_form_required))
                        .Style({Font::System(12.0F), colors.error}))
             : View{},
         Divider(),
@@ -684,11 +832,23 @@ export View ConnectSidebar(
     for (const auto& h : hosts) {
         if (!ps::HostMatchesFilter(h, search_text, active_group)) continue;
         const bool is_serial = h.protocol == ps::SessionProtocol::Serial && h.serial_config.has_value();
+        const bool is_tcp = IsTcpProto(h.protocol) && h.tcp_config.has_value();
         std::string title = h.name;
         std::string sub;
+        ImageVariant row_icon = app::images::icon_connect;
         if (is_serial) {
+            row_icon = app::images::icon_serial;
             if (title.empty()) title = h.serial_config->port_name;
             sub = h.serial_config->port_name + " · " + std::to_string(h.serial_config->baud_rate) + " baud";
+        } else if (is_tcp) {
+            row_icon = h.protocol == ps::SessionProtocol::TlsTcp
+                ? ImageVariant(app::images::icon_lock)
+                : ImageVariant(app::images::icon_network);
+            if (title.empty()) title = h.tcp_config->host + ":" + std::to_string(h.tcp_config->port);
+            const std::string tag = h.protocol == ps::SessionProtocol::TlsTcp
+                ? "TLS"
+                : (h.protocol == ps::SessionProtocol::RawTcp ? "TCP" : "Telnet");
+            sub = tag + " · " + h.tcp_config->host + ":" + std::to_string(h.tcp_config->port);
         } else {
             if (title.empty()) title = h.username + "@" + h.host;
             sub = h.username + "@" + h.host + ":" + std::to_string(h.port);
@@ -699,7 +859,7 @@ export View ConnectSidebar(
         host_rows.push_back(Column {
             Row {
                 Row {
-                    Image(is_serial ? ImageVariant(app::images::icon_serial) : ImageVariant(app::images::icon_connect))
+                    Image(row_icon)
                         .Tint(colors.primary)
                         .With(Frame{.width = 14.0F, .height = 14.0F}),
                     Text(title)

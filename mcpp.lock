@@ -49,15 +49,15 @@ hash    = "fnv1a:a63cc83cc8de541e"
 
 [package."openkal"]
 namespace = "mcpplibs"
-version = "0.26.1"
-source  = "index+mcpplibs@0.26.1"
-hash    = "fnv1a:5ff41e0772150b66"
+version = "0.26.2"
+source  = "index+mcpplibs@0.26.2"
+hash    = "fnv1a:5ff41d07721509b3"
 
 [package."openkal-linux"]
 namespace = "mcpplibs"
-version = "0.27.3"
-source  = "index+mcpplibs@0.27.3"
-hash    = "fnv1a:4694793324a90732"
+version = "0.27.4"
+source  = "index+mcpplibs@0.27.4"
+hash    = "fnv1a:4694743324a8feb3"
 
 [package."mcpplibs.os"]
 namespace = "mcpplibs"

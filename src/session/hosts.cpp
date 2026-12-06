@@ -16,13 +16,29 @@ std::string_view ProtocolToString(SessionProtocol protocol) noexcept {
     switch (protocol) {
         case SessionProtocol::Ssh: return "ssh";
         case SessionProtocol::Serial: return "serial";
+        case SessionProtocol::Telnet: return "telnet";
+        case SessionProtocol::RawTcp: return "tcp";
+        case SessionProtocol::TlsTcp: return "tls";
     }
     return "ssh";
 }
 
 SessionProtocol ParseProtocol(std::string_view text) noexcept {
     if (text == "serial") return SessionProtocol::Serial;
+    if (text == "telnet") return SessionProtocol::Telnet;
+    if (text == "tcp") return SessionProtocol::RawTcp;
+    if (text == "tls") return SessionProtocol::TlsTcp;
     return SessionProtocol::Ssh;
+}
+
+pt::TcpMode TcpModeForProtocol(SessionProtocol p) noexcept {
+    if (p == SessionProtocol::RawTcp) return pt::TcpMode::Raw;
+    if (p == SessionProtocol::TlsTcp) return pt::TcpMode::Tls;
+    return pt::TcpMode::Telnet;
+}
+
+bool IsTcpProtocol(SessionProtocol p) noexcept {
+    return p == SessionProtocol::Telnet || p == SessionProtocol::RawTcp || p == SessionProtocol::TlsTcp;
 }
 
 std::string_view ParityToString(pt::SerialParity p) noexcept {
@@ -107,6 +123,10 @@ std::string MakeSerialHostId(std::string_view port_name) {
     return "serial:" + std::string(port_name);
 }
 
+std::string MakeTcpHostId(SessionProtocol protocol, std::string_view host, std::uint16_t port) {
+    return std::string(ProtocolToString(protocol)) + ":" + std::string(host) + ":" + std::to_string(port);
+}
+
 std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
     const auto raw = mcpplibs::os::fs::read(path);
     if (!raw.has_value()) {
@@ -171,6 +191,35 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
             out.push_back(std::move(item));
             continue;
         }
+        if (IsTcpProtocol(item.protocol)) {
+            pt::TcpConfig tc;
+            tc.mode = TcpModeForProtocol(item.protocol);
+            const auto& src = (entry.contains("tcp") && entry["tcp"].is_object()) ? entry["tcp"] : entry;
+            if (src.contains("host") && src["host"].is_string()) {
+                tc.host = src["host"].get<std::string>();
+            }
+            if (src.contains("port") && src["port"].is_number_integer()) {
+                const int p = src["port"].get<int>();
+                if (p > 0 && p <= 65535) tc.port = static_cast<std::uint16_t>(p);
+            }
+            if (src.contains("local_echo") && src["local_echo"].is_boolean()) {
+                tc.local_echo = src["local_echo"].get<bool>();
+            }
+            if (src.contains("crlf") && src["crlf"].is_boolean()) {
+                tc.crlf = src["crlf"].get<bool>();
+            }
+            if (src.contains("strict_tls") && src["strict_tls"].is_boolean()) {
+                tc.strict_tls = src["strict_tls"].get<bool>();
+            }
+            if (tc.host.empty() || tc.port == 0) continue;
+            item.host = tc.host;
+            item.port = tc.port;
+            item.tcp_config = std::move(tc);
+            if (item.id.empty()) item.id = MakeTcpHostId(item.protocol, item.host, item.port);
+            if (item.name.empty()) item.name = item.host + ":" + std::to_string(item.port);
+            out.push_back(std::move(item));
+            continue;
+        }
         if (entry.contains("host") && entry["host"].is_string()) {
             item.host = entry["host"].get<std::string>();
         }
@@ -225,6 +274,21 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
             if (sc.local_echo) sobj["local_echo"] = true;
             if (sc.crlf) sobj["crlf"] = true;
             obj["serial"] = std::move(sobj);
+            arr.push_back(std::move(obj));
+            continue;
+        }
+        if (IsTcpProtocol(h.protocol) && h.tcp_config.has_value()) {
+            const auto& tc = *h.tcp_config;
+            obj["id"] = h.id.empty() ? MakeTcpHostId(h.protocol, tc.host, tc.port) : h.id;
+            obj["name"] = h.name.empty() ? (tc.host + ":" + std::to_string(tc.port)) : h.name;
+            if (!h.group.empty()) obj["group"] = h.group;
+            nlohmann::json tobj = nlohmann::json::object();
+            tobj["host"] = tc.host;
+            tobj["port"] = tc.port;
+            if (tc.local_echo) tobj["local_echo"] = true;
+            if (!tc.crlf) tobj["crlf"] = false;
+            if (!tc.strict_tls) tobj["strict_tls"] = false;
+            obj["tcp"] = std::move(tobj);
             arr.push_back(std::move(obj));
             continue;
         }
@@ -301,6 +365,10 @@ bool HostMatchesFilter(
     if (host.serial_config.has_value()) {
         return ContainsCaseInsensitive(host.serial_config->port_name, query) ||
                ContainsCaseInsensitive(std::to_string(host.serial_config->baud_rate), query);
+    }
+    if (host.tcp_config.has_value()) {
+        return ContainsCaseInsensitive(host.tcp_config->host, query) ||
+               ContainsCaseInsensitive(std::to_string(host.tcp_config->port), query);
     }
     return false;
 }

@@ -9,6 +9,9 @@ namespace panicle::session {
 export enum class SessionProtocol {
     Ssh,
     Serial,
+    Telnet,
+    RawTcp,
+    TlsTcp,
 };
 
 export struct SavedHost {
@@ -24,6 +27,7 @@ export struct SavedHost {
     std::string default_remote_dir;
     std::string jump_host_id;
     std::optional<panicle::transport::SerialConfig> serial_config;
+    std::optional<panicle::transport::TcpConfig> tcp_config;
 
     bool operator==(const SavedHost&) const = default;
 };
@@ -44,6 +48,7 @@ export bool SaveHostsToFile(
 
 export std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username);
 export std::string MakeSerialHostId(std::string_view port_name);
+export std::string MakeTcpHostId(SessionProtocol protocol, std::string_view host, std::uint16_t port);
 
 export std::vector<std::string> ListHostGroups(const std::vector<SavedHost>& hosts);
 

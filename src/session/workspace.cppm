@@ -14,6 +14,9 @@ export enum class SessionKind {
     LocalShell,
     Ssh,
     Serial,
+    Telnet,
+    RawTcp,
+    TlsTcp,
 };
 
 export struct SessionTab {
@@ -25,6 +28,7 @@ export struct SessionTab {
     std::optional<panicle::ssh::HostConfig> ssh_config;
     std::string default_remote_dir;
     std::optional<panicle::transport::SerialConfig> serial_config;
+    std::optional<panicle::transport::TcpConfig> tcp_config;
     std::optional<huxerui::terminal::TerminalSession> terminal;
     std::shared_ptr<panicle::ssh::SftpClient> sftp;
     std::string error;
@@ -46,7 +50,8 @@ export struct WorkspaceTabs {
         bool connecting = false,
         std::optional<panicle::ssh::HostConfig> ssh_config = std::nullopt,
         std::string default_remote_dir = {},
-        std::optional<panicle::transport::SerialConfig> serial_config = std::nullopt) {
+        std::optional<panicle::transport::SerialConfig> serial_config = std::nullopt,
+        std::optional<panicle::transport::TcpConfig> tcp_config = std::nullopt) {
         const TabId id = next_id++;
         tabs.push_back(SessionTab{
             .id = id,
@@ -56,6 +61,7 @@ export struct WorkspaceTabs {
             .ssh_config = std::move(ssh_config),
             .default_remote_dir = std::move(default_remote_dir),
             .serial_config = std::move(serial_config),
+            .tcp_config = std::move(tcp_config),
         });
         active = id;
         return id;

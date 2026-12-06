@@ -231,6 +231,34 @@ void LaunchSshConnect(
     });
 }
 
+Task<void> AttachBackendToTabAsync(
+    State<ps::WorkspaceTabs> tabs,
+    ps::TabId id,
+    ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>> conn_res,
+    ht::TerminalSize initial_size) {
+    if (!conn_res.Succeeded()) {
+        ps::WorkspaceTabs updated = tabs;
+        if (auto* tab = updated.Find(id)) {
+            tab->connecting = false;
+            tab->error = std::move(conn_res).Error().message;
+            tabs = std::move(updated);
+        }
+        co_return;
+    }
+    auto session_res = co_await ht::OpenTransportAsync(
+        std::move(conn_res).Value(),
+        ht::TerminalSessionOptions{.initial_size = initial_size});
+    ps::WorkspaceTabs updated = tabs;
+    if (auto* tab = updated.Find(id)) {
+        tab->connecting = false;
+        if (session_res.Succeeded()) tab->terminal = std::move(session_res).Value();
+        else tab->error = std::move(session_res).Error().message;
+        tabs = std::move(updated);
+    } else if (session_res.Succeeded()) {
+        (void)co_await session_res.Value().CloseAsync();
+    }
+}
+
 void LaunchSerialConnect(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
@@ -239,28 +267,44 @@ void LaunchSerialConnect(
     tasks.Launch([tabs, id, config = std::move(config)]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
         auto conn_res = co_await pt::ConnectSerialAsync(std::move(config));
-        if (!conn_res.Succeeded()) {
-            ps::WorkspaceTabs updated = tabs;
-            if (auto* tab = updated.Find(id)) {
-                tab->connecting = false;
-                tab->error = std::move(conn_res).Error().message;
-                tabs = std::move(updated);
-            }
-            co_return;
-        }
-        auto session_res = co_await ht::OpenTransportAsync(
-            std::move(conn_res).Value(),
-            ht::TerminalSessionOptions{.initial_size = initial_size});
-        ps::WorkspaceTabs updated = tabs;
-        if (auto* tab = updated.Find(id)) {
-            tab->connecting = false;
-            if (session_res.Succeeded()) tab->terminal = std::move(session_res).Value();
-            else tab->error = std::move(session_res).Error().message;
-            tabs = std::move(updated);
-        } else if (session_res.Succeeded()) {
-            (void)co_await session_res.Value().CloseAsync();
-        }
+        co_await AttachBackendToTabAsync(tabs, id, std::move(conn_res), initial_size);
     });
+}
+
+void LaunchTcpConnect(
+    State<ps::WorkspaceTabs> tabs,
+    const TaskScope& tasks,
+    DialogHandle dialogs,
+    ps::TabId id,
+    pt::TcpConfig config) {
+    tasks.Launch([tabs, dialogs, id, config = std::move(config)]() mutable -> Task<void> {
+        const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
+        auto conn_res = co_await pt::ConnectTcpAsync({
+            .config = std::move(config),
+            .initial_size = initial_size,
+            .on_tls_cert = [dialogs](pt::TlsCertChallenge challenge) -> Task<bool> {
+                co_return co_await pui::ConfirmTlsCertAsync(dialogs, std::move(challenge));
+            },
+        });
+        co_await AttachBackendToTabAsync(tabs, id, std::move(conn_res), initial_size);
+    });
+}
+
+ps::SessionKind SessionKindForProtocol(ps::SessionProtocol proto) noexcept {
+    switch (proto) {
+        case ps::SessionProtocol::Serial: return ps::SessionKind::Serial;
+        case ps::SessionProtocol::Telnet: return ps::SessionKind::Telnet;
+        case ps::SessionProtocol::RawTcp: return ps::SessionKind::RawTcp;
+        case ps::SessionProtocol::TlsTcp: return ps::SessionKind::TlsTcp;
+        case ps::SessionProtocol::Ssh: return ps::SessionKind::Ssh;
+    }
+    return ps::SessionKind::Ssh;
+}
+
+ps::SessionProtocol ProtocolForTcpKind(ps::SessionKind kind) noexcept {
+    if (kind == ps::SessionKind::RawTcp) return ps::SessionProtocol::RawTcp;
+    if (kind == ps::SessionKind::TlsTcp) return ps::SessionProtocol::TlsTcp;
+    return ps::SessionProtocol::Telnet;
 }
 
 void OpenSshRequestTab(
@@ -279,6 +323,20 @@ void OpenSshRequestTab(
             ps::SessionKind::Serial, label, true, std::nullopt, {}, req.serial_config);
         tabs = std::move(next);
         LaunchSerialConnect(tabs, tasks, id, std::move(req.serial_config));
+        return;
+    }
+    if (req.protocol == ps::SessionProtocol::Telnet ||
+        req.protocol == ps::SessionProtocol::RawTcp ||
+        req.protocol == ps::SessionProtocol::TlsTcp) {
+        req.tcp_config.connect_timeout_ms = settings.connect_timeout_ms;
+        const std::string label = req.tcp_config.host.empty()
+            ? std::string("TCP")
+            : (req.tcp_config.host + ":" + std::to_string(req.tcp_config.port));
+        ps::WorkspaceTabs next = tabs;
+        const ps::TabId id = next.AppendTab(
+            SessionKindForProtocol(req.protocol), label, true, std::nullopt, {}, std::nullopt, req.tcp_config);
+        tabs = std::move(next);
+        LaunchTcpConnect(tabs, tasks, dialogs, id, std::move(req.tcp_config));
         return;
     }
 
@@ -328,6 +386,7 @@ void DuplicateTab(
     ps::SessionKind kind = ps::SessionKind::Console;
     std::optional<pssh::HostConfig> cfg;
     std::optional<pt::SerialConfig> serial_cfg;
+    std::optional<pt::TcpConfig> tcp_cfg;
     std::string remote_dir;
     {
         const ps::WorkspaceTabs& current = tabs.Get();
@@ -336,6 +395,7 @@ void DuplicateTab(
         kind = source->kind;
         cfg = source->ssh_config;
         serial_cfg = source->serial_config;
+        tcp_cfg = source->tcp_config;
         remote_dir = source->default_remote_dir;
     }
     if (kind == ps::SessionKind::Ssh && cfg.has_value()) {
@@ -348,6 +408,13 @@ void DuplicateTab(
         OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings, pui::ConnectRequest{
             .protocol = ps::SessionProtocol::Serial,
             .serial_config = std::move(*serial_cfg),
+        });
+    } else if ((kind == ps::SessionKind::Telnet || kind == ps::SessionKind::RawTcp ||
+                kind == ps::SessionKind::TlsTcp) &&
+               tcp_cfg.has_value()) {
+        OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings, pui::ConnectRequest{
+            .protocol = ProtocolForTcpKind(kind),
+            .tcp_config = std::move(*tcp_cfg),
         });
     } else if (kind == ps::SessionKind::LocalShell) {
         OpenLocalShellTab(tabs, tasks);
@@ -364,12 +431,15 @@ void ReconnectTab(
     ps::TabId id) {
     std::optional<pssh::HostConfig> cfg;
     std::optional<pt::SerialConfig> serial_cfg;
+    std::optional<pt::TcpConfig> tcp_cfg;
     ps::RemovedSessions old;
-    tabs.Update([&cfg, &serial_cfg, &old, id](ps::WorkspaceTabs& w) {
+    tabs.Update([&cfg, &serial_cfg, &tcp_cfg, &old, id](ps::WorkspaceTabs& w) {
         if (auto* tab = w.Find(id);
-            tab != nullptr && (tab->ssh_config.has_value() || tab->serial_config.has_value())) {
+            tab != nullptr &&
+            (tab->ssh_config.has_value() || tab->serial_config.has_value() || tab->tcp_config.has_value())) {
             cfg = tab->ssh_config;
             serial_cfg = tab->serial_config;
+            tcp_cfg = tab->tcp_config;
             if (tab->terminal) {
                 old.terminals.push_back(std::move(*tab->terminal));
                 tab->terminal.reset();
@@ -387,6 +457,8 @@ void ReconnectTab(
         LaunchSshConnect(tabs, tasks, app_tasks, dialogs, id, *cfg);
     } else if (serial_cfg.has_value()) {
         LaunchSerialConnect(tabs, tasks, id, *serial_cfg);
+    } else if (tcp_cfg.has_value()) {
+        LaunchTcpConnect(tabs, tasks, dialogs, id, *tcp_cfg);
     }
 }
 
@@ -436,7 +508,8 @@ View SessionPane(
             .With(Grow(1.0F), focus),
         Row {
             Text(FormatStatus(snap)).Key("status").With(Grow(1.0F)),
-            (ended && (tab.ssh_config.has_value() || tab.serial_config.has_value()) && on_reconnect)
+            (ended && (tab.ssh_config.has_value() || tab.serial_config.has_value() || tab.tcp_config.has_value()) &&
+             on_reconnect)
                 ? View(Chip(app::images::icon_reconnect, app::strings::tab_reconnect, false)
                            .Key("reconnect")
                            .OnChanged([cb = std::move(on_reconnect)](bool) { cb(); }))
@@ -452,7 +525,12 @@ View SessionPane(
                 ? View{}
                 : (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value()
                        ? View(Text(std::to_string(tab.serial_config->baud_rate) + " baud").Key("ssh_version"))
-                       : View(Text("libssh2 " + pssh::Libssh2Version()).Key("ssh_version"))),
+                       : (tab.tcp_config.has_value()
+                              ? View(Text(tab.kind == ps::SessionKind::TlsTcp
+                                              ? "TLS"
+                                              : (tab.kind == ps::SessionKind::RawTcp ? "Raw TCP" : "Telnet"))
+                                         .Key("ssh_version"))
+                              : View(Text("libssh2 " + pssh::Libssh2Version()).Key("ssh_version")))),
             Text(dims).Key("dimensions"),
         }.Key("status_bar")
          .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.medium),
@@ -617,7 +695,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
               Text(std::move(fallback_text))
                   .Style({Font::System(14.0F),
                           (active && !active->error.empty()) ? colors.error : colors.on_surface_variant}),
-              (active && !active->connecting && (active->ssh_config.has_value() || active->serial_config.has_value()))
+              (active && !active->connecting &&
+               (active->ssh_config.has_value() || active->serial_config.has_value() ||
+                active->tcp_config.has_value()))
                   ? View(Button(app::strings::tab_reconnect)
                              .OnClick([tabs, tasks, app_tasks, dialogs, id = active->id] {
                                  ReconnectTab(tabs, tasks, app_tasks, dialogs, id);

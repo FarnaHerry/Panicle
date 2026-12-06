@@ -11,6 +11,7 @@
 #endif
 
 import std;
+import asio;
 import huxerui;
 import huxerui.terminal;
 import mcpplibs.mtest;
@@ -244,4 +245,120 @@ UTest serial_async_connect_and_loopback{"ConnectSerialAsync handles invalid path
         co_return "";
     });
     expect(eq(err, std::string{}));
+}};
+
+UTest tcp_config_and_telnet_codec{"ValidateTcpConfig and TelnetCodec handle IAC, NAWS, TTYPE, and escaping", [] {
+    expect(!pt::ValidateTcpConfig({.host = "", .port = 23}).ok);
+    expect(!pt::ValidateTcpConfig({.host = "127.0.0.1", .port = 0}).ok);
+    expect(pt::ValidateTcpConfig({.host = "127.0.0.1", .port = 23}).ok);
+
+    pt::TelnetCodec codec({.columns = 100, .rows = 40});
+    std::vector<std::byte> reply;
+    // Server sends: IAC DO NAWS (31), IAC DO TTYPE (24), IAC SB TTYPE SEND(1) IAC SE, "hi" + IAC IAC
+    const std::vector<std::byte> inbound{
+        std::byte{255}, std::byte{253}, std::byte{31},
+        std::byte{255}, std::byte{253}, std::byte{24},
+        std::byte{255}, std::byte{250}, std::byte{24}, std::byte{1}, std::byte{255}, std::byte{240},
+        std::byte{'h'}, std::byte{'i'}, std::byte{255}, std::byte{255},
+    };
+    const auto text = codec.ProcessInbound(inbound, reply);
+    expect(eq(text.size(), std::size_t{3}));
+    expect(text[0] == std::byte{'h'} && text[1] == std::byte{'i'} && text[2] == std::byte{255});
+    expect(codec.NawsEnabled());
+    // Reply should contain WILL NAWS (251, 31) + NAWS SB + WILL TTYPE (251, 24) + TTYPE xterm-256color
+    expect(reply.size() >= 12);
+
+    const auto escaped = codec.EncodeOutbound(std::array<std::byte, 2>{std::byte{'a'}, std::byte{255}});
+    expect(eq(escaped.size(), std::size_t{3}));
+    expect(escaped[1] == std::byte{255} && escaped[2] == std::byte{255});
+
+    const auto naws_pkt = codec.EncodeResize({.columns = 120, .rows = 30});
+    expect(eq(naws_pkt.size(), std::size_t{9}));
+    expect(naws_pkt[2] == std::byte{31} && naws_pkt[4] == std::byte{120} && naws_pkt[6] == std::byte{30});
+}};
+
+UTest tcp_and_telnet_loopback{"ConnectTcpAsync exchanges bytes over Raw TCP and Telnet loopback sockets", [] {
+    asio::io_context srv_io;
+    asio::ip::tcp::acceptor acceptor(srv_io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+    const std::uint16_t port = acceptor.local_endpoint().port();
+
+    std::string server_seen;
+    std::thread server_thread([&] {
+        // 1. Raw TCP client
+        {
+            asio::error_code ec;
+            asio::ip::tcp::socket s(srv_io);
+            acceptor.accept(s, ec);
+            if (!ec) {
+                char buf[64]{};
+                const std::size_t n = s.read_some(asio::buffer(buf), ec);
+                server_seen.assign(buf, n);
+                const std::string pong = "RAW_PONG\r\n";
+                asio::write(s, asio::buffer(pong), ec);
+                s.close(ec);
+            }
+        }
+        // 2. Telnet client
+        {
+            asio::error_code ec;
+            asio::ip::tcp::socket s(srv_io);
+            acceptor.accept(s, ec);
+            if (!ec) {
+                const unsigned char do_naws[] = {255, 253, 31, 'W', 'E', 'L', 'C', 'O', 'M', 'E', '\r', '\n'};
+                asio::write(s, asio::buffer(do_naws), ec);
+                char buf[64]{};
+                (void)s.read_some(asio::buffer(buf), ec); // reads WILL NAWS + SB NAWS
+                s.close(ec);
+            }
+        }
+    });
+
+    const std::string err = RunAsyncInHeadlessApp([port]() -> huxerui::Task<std::string> {
+        auto unused = co_await pt::ConnectTcpAsync({
+            .config = {.host = "127.0.0.1", .port = 1, .mode = pt::TcpMode::Raw, .connect_timeout_ms = 1000},
+        });
+        if (unused.Succeeded()) co_return "expected closed port to fail";
+
+        // 1. Raw TCP loopback
+        auto raw_res = co_await pt::ConnectTcpAsync({
+            .config = {.host = "127.0.0.1", .port = port, .mode = pt::TcpMode::Raw, .local_echo = false, .crlf = true},
+        });
+        if (!raw_res.Succeeded()) co_return "Raw TCP connect failed: " + raw_res.Error().message;
+        auto raw_backend = std::move(raw_res).Value();
+        const std::string ping = "PING\r";
+        huxerui::Bytes tx;
+        for (char c : ping) tx.push_back(static_cast<std::byte>(c));
+        auto wres = co_await raw_backend->WriteAsync(std::move(tx));
+        if (!wres.Succeeded()) co_return "Raw TCP write failed";
+        auto rres = co_await raw_backend->ReadAsync(256);
+        if (!rres.Succeeded() || !std::holds_alternative<huxerui::Bytes>(rres.Value())) {
+            co_return "Raw TCP read failed";
+        }
+        std::string got;
+        for (std::byte b : std::get<huxerui::Bytes>(rres.Value())) got.push_back(static_cast<char>(b));
+        if (got.find("RAW_PONG") == std::string::npos) co_return "Unexpected Raw TCP payload: " + got;
+        (void)co_await raw_backend->CloseAsync();
+
+        // 2. Telnet loopback
+        auto tel_res = co_await pt::ConnectTcpAsync({
+            .config = {.host = "127.0.0.1", .port = port, .mode = pt::TcpMode::Telnet},
+            .initial_size = {.columns = 90, .rows = 30},
+        });
+        if (!tel_res.Succeeded()) co_return "Telnet connect failed: " + tel_res.Error().message;
+        auto tel_backend = std::move(tel_res).Value();
+        auto trres = co_await tel_backend->ReadAsync(256);
+        if (!trres.Succeeded() || !std::holds_alternative<huxerui::Bytes>(trres.Value())) {
+            co_return "Telnet read failed";
+        }
+        std::string tgot;
+        for (std::byte b : std::get<huxerui::Bytes>(trres.Value())) tgot.push_back(static_cast<char>(b));
+        if (tgot != "WELCOME\r\n") co_return "Expected stripped Telnet WELCOME, got: " + tgot;
+        (void)co_await tel_backend->CloseAsync();
+
+        co_return "";
+    });
+
+    server_thread.join();
+    expect(eq(err, std::string{}));
+    expect(eq(server_seen, std::string("PING\r\n")));
 }};

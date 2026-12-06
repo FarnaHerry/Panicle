@@ -49,11 +49,74 @@ export struct ValidationResult {
     std::string error;
 };
 
+export enum class TcpMode {
+    Raw,
+    Telnet,
+    Tls,
+};
+
+export struct TcpConfig {
+    std::string host;
+    std::uint16_t port = 23;
+    TcpMode mode = TcpMode::Telnet;
+    int connect_timeout_ms = 10'000;
+    bool local_echo = false;
+    bool crlf = true;
+    bool strict_tls = true;
+
+    bool operator==(const TcpConfig&) const = default;
+};
+
+export struct TlsCertChallenge {
+    std::string host;
+    std::uint16_t port = 443;
+    std::string subject;
+    std::string sha256_fingerprint;
+};
+
+export using TlsCertConfirmFn = std::function<huxerui::Task<bool>(TlsCertChallenge)>;
+
+export struct TcpConnectOptions {
+    TcpConfig config;
+    huxerui::terminal::TerminalSize initial_size;
+    TlsCertConfirmFn on_tls_cert;
+};
+
+export class TelnetCodec {
+public:
+    explicit TelnetCodec(huxerui::terminal::TerminalSize initial_size = {});
+
+    std::vector<std::byte> ProcessInbound(
+        std::span<const std::byte> data,
+        std::vector<std::byte>& reply_out);
+
+    std::vector<std::byte> EncodeOutbound(std::span<const std::byte> data) const;
+
+    std::vector<std::byte> EncodeResize(huxerui::terminal::TerminalSize size);
+
+    bool NawsEnabled() const noexcept { return naws_enabled_; }
+    bool ServerEchoEnabled() const noexcept { return server_echo_; }
+
+private:
+    enum class State { Data, Iac, Command, Subneg, SubnegIac };
+
+    State state_ = State::Data;
+    std::byte cmd_{0};
+    std::vector<std::byte> sb_buf_;
+    huxerui::terminal::TerminalSize size_;
+    bool naws_enabled_ = false;
+    bool server_echo_ = false;
+};
+
 export ValidationResult ValidateSerialConfig(const SerialConfig& config);
+export ValidationResult ValidateTcpConfig(const TcpConfig& config);
 
 export std::vector<SerialPortInfo> DiscoverSerialPorts();
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectSerialAsync(SerialConfig config);
+
+export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
+ConnectTcpAsync(TcpConnectOptions options);
 
 } // namespace panicle::transport
