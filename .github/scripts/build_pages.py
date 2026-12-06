@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tomllib
 from urllib.parse import quote
 
 
@@ -98,32 +99,51 @@ def collect_releases(repository: str, releases, directory: Path):
 def render_site(repository: str, base_url: str, releases, output: Path, fingerprint: str) -> None:
     source = Path(__file__).resolve().parents[2]
     shutil.copy2(source / "website/style.css", output / "style.css")
+    shutil.copy2(source / "website/panicle.asc", output / "panicle.asc")
     shutil.copy2(source / "platform/linux/package/panicle.svg", output / "icon.svg")
     shutil.copy2(source / "LICENSE", output / "LICENSE")
     shutil.copy2(source / "NOTICE", output / "NOTICE")
-    (output / "licenses").mkdir()
+    (output / "licenses").mkdir(exist_ok=True)
     for path in sorted((source / "licenses").glob("*.txt")):
         shutil.copy2(path, output / "licenses" / path.name)
+
+    manifest_version = tomllib.loads((source / "mcpp.toml").read_text(encoding="utf-8"))["package"]["version"]
     template = (source / "website/index.html").read_text(encoding="utf-8")
     cards = []
     if releases:
         release = releases[0]
         version = release["tag_name"][1:]
-        status = f"最新稳定版：v{version}。请先核对同一 Release 的 SHA256SUMS。"
+        version_tag = f"v{version}"
+        status = f"最新稳定版：{version_tag}。请先核对同一 Release 的 SHA256SUMS。"
         for name in release["downloads"]:
             label = LABELS[name.removeprefix(f"panicle-{version}-")]
             url = f"https://github.com/{repository}/releases/download/v{version}/{quote(name)}"
             cards.append(f'<li><a href="{html.escape(url, quote=True)}">{html.escape(label)}</a></li>')
         sums_url = f"https://github.com/{repository}/releases/download/v{version}/SHA256SUMS"
-        cards.append(f'<li><a href="{sums_url}">SHA256SUMS · v{version}</a></li>')
+        cards.append(f'<li><a href="{sums_url}">SHA256SUMS · {version_tag}</a></li>')
     else:
+        version = manifest_version
+        version_tag = f"v{manifest_version}"
         status = "尚无公开的稳定版本。签名仓库已就绪；首个稳定 Release 发布后会自动收录安装包。"
+
+    script_replacements = {
+        "@BASE_URL@": base_url,
+        "@REPOSITORY@": repository,
+        "@FINGERPRINT@": fingerprint,
+    }
+    setup_script = (source / "website/setup-repo.sh").read_text(encoding="utf-8")
+    for token, value in script_replacements.items():
+        setup_script = setup_script.replace(token, value)
+    (output / "setup-repo.sh").write_text(setup_script, encoding="utf-8", newline="\n")
+
     replacements = {
         "@BASE_URL@": html.escape(base_url, quote=True),
         "@REPOSITORY@": html.escape(repository, quote=True),
         "@STATUS@": html.escape(status),
         "@DOWNLOADS@": f'<ul class="downloads" role="list">{"".join(cards)}</ul>' if cards else "",
         "@FINGERPRINT@": html.escape(fingerprint),
+        "@LATEST_VERSION@": html.escape(version, quote=True),
+        "@VERSION_TAG@": html.escape(version_tag),
     }
     for token, value in replacements.items():
         template = template.replace(token, value)

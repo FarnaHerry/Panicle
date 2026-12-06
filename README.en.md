@@ -7,6 +7,14 @@
 
 A cross-platform desktop SSH client built with **C++23 Modules**, `mcpp`, `HuxerUI`, `huxerui.terminal`, and `libssh2`.
 
+## Quick Install (Linux APT / RPM Repo)
+
+```bash
+curl -fsSL https://farnaherry.github.io/Panicle/setup-repo.sh | sudo bash
+```
+
+> Verifies and imports the Panicle GPG signing key, configures APT (Debian/Ubuntu) or RPM (Fedora/RHEL/openSUSE), and installs `panicle`. Pass `--repo-only` to configure only or `--uninstall` to remove the repo; portable Windows/macOS/Linux archives are linked on the [downloads page](https://farnaherry.github.io/Panicle/).
+
 ## Stack
 
 - Build & dependencies: [mcpp](https://github.com/mcpp-community/mcpp) (modular C++23 build graph)

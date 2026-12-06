@@ -7,6 +7,14 @@
 
 基于 **C++23 Modules**、`mcpp`、`HuxerUI`、`huxerui.terminal` 与 `libssh2` 构建的跨平台桌面 SSH 客户端。
 
+## 一键安装（Linux 软件源）
+
+```bash
+curl -fsSL https://farnaherry.github.io/Panicle/setup-repo.sh | sudo bash
+```
+
+> 自动校验并导入 GPG 签名公钥、配置 APT（Debian/Ubuntu）或 RPM（Fedora/RHEL/openSUSE）系统源并安装 `panicle`；仅配置源可加 `--repo-only`，移除可加 `--uninstall`。其他平台归档与无头 CLI 用法见 [下载页](https://farnaherry.github.io/Panicle/)。
+
 ## 技术栈
 
 - 构建与依赖管理：[mcpp](https://github.com/mcpp-community/mcpp)（纯 C++23 Modules 构建图）

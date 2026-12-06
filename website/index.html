@@ -1,66 +1,457 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Panicle 跨平台 SSH 客户端下载、签名 Debian/Ubuntu APT 与 Fedora/RHEL RPM 软件仓库。">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Panicle 跨平台 SSH 客户端下载、一键配置签名 Debian/Ubuntu APT 与 Fedora/RHEL/openSUSE RPM 软件仓库。">
   <meta name="color-scheme" content="light dark">
-  <title>下载与软件仓库 · Panicle</title>
+  <title>Panicle — 跨平台终端、多协议连接与 SSH 工作台</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <a class="skip-link" href="#content">跳到正文</a>
-    <a class="brand" href="./"><img src="icon.svg" width="40" height="40" alt="">Panicle</a>
-    <nav aria-label="主导航">
-      <a href="#downloads">下载</a>
-      <a href="#repositories">Linux 软件仓库</a>
-      <a href="https://github.com/@REPOSITORY@">源码</a>
-    </nav>
-  </header>
-  <main>
-    <h1 id="content" tabindex="-1">跨平台模块化 SSH 客户端。</h1>
-    <p class="intro">基于 C++23 Modules、mcpp、HuxerUI、Lib-Terminal 与 libssh2 构建，支持多标签终端会话、已知主机指纹确认与本地主机书签。</p>
+  <div class="accent-bar"></div>
+  <a class="skip-link" href="#content">跳到正文</a>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="brand" href="./">
+        <img src="icon.svg" alt="" width="36" height="36">
+        <span>Panicle</span>
+        <span class="badge">@VERSION_TAG@</span>
+      </a>
+      <div class="top-actions">
+        <a class="btn-link" href="https://github.com/@REPOSITORY@" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn-link" href="https://github.com/@REPOSITORY@/releases/latest" target="_blank" rel="noopener" data-i18n="releasesBtn">发行版下载</a>
+        <button type="button" class="lang-btn" id="lang-toggle" aria-label="Switch language">EN</button>
+      </div>
+    </header>
 
-    <section id="downloads">
-      <h2>下载</h2>
-      <p>@STATUS@</p>
-      @DOWNLOADS@
-      <p><a href="https://github.com/@REPOSITORY@/releases">全部版本与发行说明</a> · <a href="https://github.com/@REPOSITORY@/actions/workflows/ci.yml">查看 CI 结果</a></p>
-      <ul>
-        <li>macOS 归档未使用 Developer ID 签名，也未经公证。</li>
-        <li>CI 构建与单元测试覆盖模块边界、主机配置持久化与隔离回环验证。</li>
-      </ul>
-    </section>
+    <main id="content" tabindex="-1">
+      <section class="hero">
+        <h1 data-i18n="heroTitle">跨平台模块化终端、多协议连接与 AI 自动化工作台</h1>
+        <p class="intro" data-i18n="heroDesc">基于纯 C++23 Modules、mcpp、HuxerUI、Lib-Terminal 与 libssh2 构建，支持 SSH / 纯 SFTP、-L/-D 端口转发、串口 / Telnet / Raw TCP / TLS / Unix Socket / 容器 / WSL、无头自动化 CLI，以及 GPG 签名的 Linux APT / RPM 软件源。</p>
+        <div class="hero-links">
+          <a class="btn-link primary" href="#install" data-i18n="ctaInstall">安装与软件源</a>
+          <a class="btn-link" href="#downloads" data-i18n="ctaDownloads">直接下载</a>
+          <a class="btn-link" href="panicle.asc" data-i18n="ctaGpg">GPG 公钥</a>
+          <a class="btn-link" href="setup-repo.sh">setup-repo.sh</a>
+        </div>
+      </section>
 
-    <section id="repositories">
-      <h2>Linux 软件仓库</h2>
-      <p>仅收录公开的稳定 Release；预发布版本不会进入稳定仓库。当前架构为 amd64 / x86_64。</p>
-      <p>仓库签名密钥指纹：<code class="fingerprint">@FINGERPRINT@</code>。请从源码仓库中的 <a href="https://github.com/@REPOSITORY@/blob/main/website/panicle.asc">公开密钥</a>独立核对，不要禁用签名检查。</p>
-
-      <h3 id="apt-title">Debian / Ubuntu · APT</h3>
-      <p>先安装 <code>curl</code> 与 <code>ca-certificates</code>，再执行：</p>
-      <pre tabindex="0" role="region" aria-labelledby="apt-title"><code>sudo install -d -m 0755 /etc/apt/keyrings
-curl --fail --location --proto '=https' '@BASE_URL@/apt/panicle.asc' \
-  | sudo tee /etc/apt/keyrings/panicle.asc &gt; /dev/null
+      <section id="install">
+        <h2 data-i18n="installHeading">安装与软件源</h2>
+        <div class="tabs-shell">
+          <div class="tablist" role="tablist" aria-label="Installation options">
+            <button type="button" role="tab" id="tab-repo" aria-selected="true" tabindex="0" data-i18n="tabRepo">Linux APT / RPM 源</button>
+            <button type="button" role="tab" id="tab-portable" aria-selected="false" tabindex="-1" data-i18n="tabPortable">Linux 便携包</button>
+            <button type="button" role="tab" id="tab-macos" aria-selected="false" tabindex="-1" data-i18n="tabMacos">macOS</button>
+            <button type="button" role="tab" id="tab-win" aria-selected="false" tabindex="-1" data-i18n="tabWin">Windows</button>
+          </div>
+          <div class="panels">
+            <div role="tabpanel" id="panel-repo" aria-labelledby="tab-repo" tabindex="0">
+              <div class="panel-card">
+                <p class="panel-desc" data-i18n="descRepo">一条指令导入并校验 Panicle 官方 GPG 签名公钥、配置系统软件源并安装（支持 Ubuntu/Debian apt、Fedora/RHEL dnf 与 openSUSE zypper，随系统自动更新）：</p>
+                <div class="copyable">
+                  <pre tabindex="0"><code id="cmd-repo">curl -fsSL @BASE_URL@/setup-repo.sh | sudo bash</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-repo" aria-label="复制系统软件源一键安装命令">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="meta-row"><span data-i18n="gpgLabel">GPG 公钥指纹：</span><code class="fingerprint">@FINGERPRINT@</code> &middot; <a href="panicle.asc">panicle.asc</a> &middot; <span data-i18n="repoOptions">仅配置源加 <code>--repo-only</code>，移除加 <code>--uninstall</code></span></p>
+                <details>
+                  <summary data-i18n="manualRepoSummary">查看手动配置 Debian/Ubuntu (apt)、Fedora/RHEL (dnf) 与 openSUSE (zypper) 命令</summary>
+                  <div class="copyable">
+                    <pre tabindex="0"><code id="cmd-apt"># Debian / Ubuntu (amd64)
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL --proto '=https' '@BASE_URL@/apt/panicle.asc' | sudo tee /etc/apt/keyrings/panicle.asc &gt; /dev/null
 sudo chmod 0644 /etc/apt/keyrings/panicle.asc
-printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/panicle.asc] @BASE_URL@/apt stable main' \
-  | sudo tee /etc/apt/sources.list.d/panicle.list
-sudo apt update
-sudo apt install panicle</code></pre>
-      <p><a href="apt/dists/stable/InRelease">APT 签名索引</a> · <a href="apt/panicle.asc">APT 公开密钥</a></p>
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/panicle.asc] @BASE_URL@/apt stable main" | sudo tee /etc/apt/sources.list.d/panicle.list
+sudo apt update &amp;&amp; sudo apt install -y panicle</code></pre>
+                    <span class="copy">
+                      <button type="button" class="copy-button" command="--copy" commandfor="cmd-apt" aria-label="复制 apt 手动源配置命令">
+                        <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                        <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                      </button>
+                      <span class="tip" role="status"></span>
+                    </span>
+                  </div>
+                  <div class="copyable">
+                    <pre tabindex="0"><code id="cmd-dnf"># Fedora / RHEL (x86_64)
+sudo curl -fsSL --proto '=https' '@BASE_URL@/rpm/panicle.repo' -o /etc/yum.repos.d/panicle.repo
+sudo dnf install -y panicle</code></pre>
+                    <span class="copy">
+                      <button type="button" class="copy-button" command="--copy" commandfor="cmd-dnf" aria-label="复制 dnf 手动源配置命令">
+                        <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                        <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                      </button>
+                      <span class="tip" role="status"></span>
+                    </span>
+                  </div>
+                  <div class="copyable">
+                    <pre tabindex="0"><code id="cmd-zypper"># openSUSE (x86_64)
+sudo rpm --import @BASE_URL@/panicle.asc
+sudo tee /etc/zypp/repos.d/panicle.repo &lt;&lt;'REPO'
+[panicle]
+name=Panicle stable
+baseurl=@BASE_URL@/rpm/$basearch/
+enabled=1
+autorefresh=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=@BASE_URL@/rpm/panicle.asc
+REPO
+sudo zypper refresh panicle &amp;&amp; sudo zypper install -y panicle</code></pre>
+                    <span class="copy">
+                      <button type="button" class="copy-button" command="--copy" commandfor="cmd-zypper" aria-label="复制 zypper 手动源配置命令">
+                        <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                        <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                      </button>
+                      <span class="tip" role="status"></span>
+                    </span>
+                  </div>
+                </details>
+              </div>
+            </div>
 
-      <h3 id="rpm-title">Fedora / RPM · DNF</h3>
-      <pre tabindex="0" role="region" aria-labelledby="rpm-title"><code>sudo curl --fail --location --proto '=https' \
-  '@BASE_URL@/rpm/panicle.repo' --output /etc/yum.repos.d/panicle.repo
-sudo dnf install panicle</code></pre>
-      <p>首次导入密钥时核对上方指纹。配置同时启用包签名 <code>gpgcheck=1</code> 和元数据签名 <code>repo_gpgcheck=1</code>。</p>
-      <p><a href="rpm/panicle.repo">DNF 仓库配置</a> · <a href="rpm/x86_64/repodata/repomd.xml.asc">RPM 元数据签名</a> · <a href="rpm/panicle.asc">RPM 公开密钥</a></p>
-    </section>
-  </main>
-  <footer>
-    <p>Panicle contributors · <a href="LICENSE">Apache-2.0</a> · <a href="NOTICE">第三方归属与许可</a> · <a href="https://github.com/@REPOSITORY@/blob/main/README.md">使用与发布说明</a></p>
-  </footer>
+            <div role="tabpanel" id="panel-portable" aria-labelledby="tab-portable" hidden="until-found">
+              <div class="panel-card">
+                <p class="panel-desc" data-i18n="descPortable">无需管理员权限，从 GitHub Releases 下载并校验 SHA256SUMS 后解压运行自包含 Linux x86_64 归档：</p>
+                <div class="copyable">
+                  <pre tabindex="0"><code id="cmd-portable">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/panicle-@LATEST_VERSION@-linux-x86_64.tar.gz
+tar -xzf panicle-@LATEST_VERSION@-linux-x86_64.tar.gz
+./panicle-@LATEST_VERSION@-linux-x86_64/panicle</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-portable" aria-label="复制 Linux 便携包命令">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="meta-row" data-i18n="portableChecksum">所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./panicle --help --json</code>）。</p>
+              </div>
+            </div>
+
+            <div role="tabpanel" id="panel-macos" aria-labelledby="tab-macos" hidden="until-found">
+              <div class="panel-card">
+                <p class="panel-desc" data-i18n="descMacos">支持 Apple Silicon (arm64)，从 GitHub Releases 下载便携归档；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：</p>
+                <div class="copyable">
+                  <pre tabindex="0"><code id="cmd-macos">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/panicle-@LATEST_VERSION@-macos-arm64.tar.gz
+tar -xzf panicle-@LATEST_VERSION@-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine panicle-@LATEST_VERSION@-macos-arm64/Panicle.app
+open panicle-@LATEST_VERSION@-macos-arm64/Panicle.app</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-macos" aria-label="复制 macOS 安装命令">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="meta-row" data-i18n="macosExtras">包内 CLI 入口位于 <code>Panicle.app/Contents/MacOS/panicle</code>，可直接加入 PATH 或软链使用。</p>
+              </div>
+            </div>
+
+            <div role="tabpanel" id="panel-win" aria-labelledby="tab-win" hidden="until-found">
+              <div class="panel-card">
+                <p class="panel-desc" data-i18n="descWin">提供自包含 Windows x86_64 便携归档（内含 MSVC 运行库），支持原生终端与 WSL 自动发现：</p>
+                <div class="copyable">
+                  <pre tabindex="0"><code id="cmd-win">curl.exe -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/panicle-@LATEST_VERSION@-windows-x86_64.zip
+Expand-Archive panicle-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="cmd-win" aria-label="复制 Windows 下载命令">
+                      <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
+                      <svg class="icon-check" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 0 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0z"/></svg>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <p class="meta-row" data-i18n="winExtras">解压后直接运行其中的 <code>panicle.exe</code>；命令行传入子命令（如 <code>panicle.exe --help --json</code>）将附着控制台输出。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="downloads">
+        <h2 data-i18n="downloadsHeading">发行资产与校验</h2>
+        <p>@STATUS@</p>
+        @DOWNLOADS@
+        <p class="meta-row"><a href="https://github.com/@REPOSITORY@/releases" data-i18n="allReleases">全部版本与发行说明</a> &middot; <a href="https://github.com/@REPOSITORY@/actions/workflows/ci.yml" data-i18n="ciStatus">查看 CI 构建结果</a></p>
+      </section>
+
+      <section id="features">
+        <h2 data-i18n="featHeading">核心特性</h2>
+        <div class="grid">
+          <article class="card">
+            <h3 data-i18n="f1Title">SSH / 纯 SFTP 与端口转发</h3>
+            <p data-i18n="f1Body">内置 libssh2 异步会话、多跳 ProxyJump 跳板链、SSH -L 本地转发 / -D 动态 SOCKS5 代理，以及无需 PTY 的全屏 SFTP 标签页。</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="f2Title">多协议轻量连接</h3>
+            <p data-i18n="f2Body">原生支持串口（UART）、Telnet（RFC 854）、Raw TCP、TLS Socket（含 SHA-256 指纹校验）、AF_UNIX 套接字、Docker/Podman 与 WSL。</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="f3Title">AI 友好无头 CLI</h3>
+            <p data-i18n="f3Body">与桌面端共用同一二进制，提供 --json 结构化输出与 schema，支持 host、discover、exec、sftp、send 与 tunnel 自动化命令。</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="f4Title">响应式工作区与快捷键</h3>
+            <p data-i18n="f4Body">紧凑可滚动多标签栏、左侧会话列表与弹窗式连接表单，自适应抽屉布局搭配丰富快捷键与青穗浅/深色主题。</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="f5Title">HostKey 与密钥安全</h3>
+            <p data-i18n="f5Body">严格遵循 OpenSSH known_hosts 主机指纹核验、ECDSA P-256 密钥生成管理与环境变量凭据隔离，不落盘明文密码。</p>
+          </article>
+          <article class="card">
+            <h3 data-i18n="f6Title">纯 C++23 Modules 与单例保护</h3>
+            <p data-i18n="f6Body">零头文件 C++23 模块架构搭配系统托盘、Release 单例检测与已有窗口自动唤醒，Debug 构建自动放行并发调试。</p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>Panicle &middot; @VERSION_TAG@</span>
+      <div class="footer-links">
+        <a href="https://github.com/@REPOSITORY@">Source</a>
+        <a href="https://github.com/@REPOSITORY@/releases">Releases</a>
+        <a href="panicle.asc">panicle.asc</a>
+        <a href="setup-repo.sh">setup-repo.sh</a>
+        <a href="rpm/panicle.repo">panicle.repo</a>
+        <a href="rpm/x86_64/repodata/repomd.xml.asc">RPM (repomd.xml.asc)</a>
+        <a href="apt/dists/stable/InRelease">APT (InRelease)</a>
+        <a href="LICENSE">Apache-2.0</a>
+        <a href="NOTICE">NOTICE</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const i18n = {
+        zh: {
+          releasesBtn: '发行版下载',
+          heroTitle: '跨平台模块化终端、多协议连接与 AI 自动化工作台',
+          heroDesc: '基于纯 C++23 Modules、mcpp、HuxerUI、Lib-Terminal 与 libssh2 构建，支持 SSH / 纯 SFTP、-L/-D 端口转发、串口 / Telnet / Raw TCP / TLS / Unix Socket / 容器 / WSL、无头自动化 CLI，以及 GPG 签名的 Linux APT / RPM 软件源。',
+          ctaInstall: '安装与软件源',
+          ctaDownloads: '直接下载',
+          ctaGpg: 'GPG 公钥',
+          installHeading: '安装与软件源',
+          tabRepo: 'Linux APT / RPM 源',
+          tabPortable: 'Linux 便携包',
+          tabMacos: 'macOS',
+          tabWin: 'Windows',
+          descRepo: '一条指令导入并校验 Panicle 官方 GPG 签名公钥、配置系统软件源并安装（支持 Ubuntu/Debian apt、Fedora/RHEL dnf 与 openSUSE zypper，随系统自动更新）：',
+          gpgLabel: 'GPG 公钥指纹：',
+          repoOptions: '仅配置源加 <code>--repo-only</code>，移除加 <code>--uninstall</code>',
+          manualRepoSummary: '查看手动配置 Debian/Ubuntu (apt)、Fedora/RHEL (dnf) 与 openSUSE (zypper) 命令',
+          descPortable: '无需管理员权限，从 GitHub Releases 下载并校验 SHA256SUMS 后解压运行自包含 Linux x86_64 归档：',
+          portableChecksum: '所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./panicle --help --json</code>）。',
+          descMacos: '支持 Apple Silicon (arm64)，从 GitHub Releases 下载便携归档；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：',
+          macosExtras: '包内 CLI 入口位于 <code>Panicle.app/Contents/MacOS/panicle</code>，可直接加入 PATH 或软链使用。',
+          descWin: '提供自包含 Windows x86_64 便携归档（内含 MSVC 运行库），支持原生终端与 WSL 自动发现：',
+          winExtras: '解压后直接运行其中的 <code>panicle.exe</code>；命令行传入子命令（如 <code>panicle.exe --help --json</code>）将附着控制台输出。',
+          downloadsHeading: '发行资产与校验',
+          allReleases: '全部版本与发行说明',
+          ciStatus: '查看 CI 构建结果',
+          featHeading: '核心特性',
+          f1Title: 'SSH / 纯 SFTP 与端口转发',
+          f1Body: '内置 libssh2 异步会话、多跳 ProxyJump 跳板链、SSH -L 本地转发 / -D 动态 SOCKS5 代理，以及无需 PTY 的全屏 SFTP 标签页。',
+          f2Title: '多协议轻量连接',
+          f2Body: '原生支持串口（UART）、Telnet（RFC 854）、Raw TCP、TLS Socket（含 SHA-256 指纹校验）、AF_UNIX 套接字、Docker/Podman 与 WSL。',
+          f3Title: 'AI 友好无头 CLI',
+          f3Body: '与桌面端共用同一二进制，提供 --json 结构化输出与 schema，支持 host、discover、exec、sftp、send 与 tunnel 自动化命令。',
+          f4Title: '响应式工作区与快捷键',
+          f4Body: '紧凑可滚动多标签栏、左侧会话列表与弹窗式连接表单，自适应抽屉布局搭配丰富快捷键与青穗浅/深色主题。',
+          f5Title: 'HostKey 与密钥安全',
+          f5Body: '严格遵循 OpenSSH known_hosts 主机指纹核验、ECDSA P-256 密钥生成管理与环境变量凭据隔离，不落盘明文密码。',
+          f6Title: '纯 C++23 Modules 与单例保护',
+          f6Body: '零头文件 C++23 模块架构搭配系统托盘、Release 单例检测与已有窗口自动唤醒，Debug 构建自动放行并发调试。',
+          copied: '已复制',
+          copyFailed: '复制失败',
+          langBtn: 'EN'
+        },
+        en: {
+          releasesBtn: 'Releases',
+          heroTitle: 'Cross-Platform Modular Terminal, Multi-Protocol Client & CLI Workbench',
+          heroDesc: 'Built with pure C++23 Modules, mcpp, HuxerUI, Lib-Terminal, and libssh2. Supports SSH / standalone SFTP, -L/-D tunnels, Serial / Telnet / Raw TCP / TLS / Unix Socket / Containers / WSL, headless automation CLI, and signed Linux APT / RPM repositories.',
+          ctaInstall: 'Install & Repos',
+          ctaDownloads: 'Downloads',
+          ctaGpg: 'GPG Key',
+          installHeading: 'Install & Repositories',
+          tabRepo: 'Linux APT / RPM Repo',
+          tabPortable: 'Linux Portable',
+          tabMacos: 'macOS',
+          tabWin: 'Windows',
+          descRepo: 'Run one command to verify the Panicle signing key, configure your system repository, and install panicle (supports apt on Debian/Ubuntu, dnf on Fedora/RHEL, and zypper on openSUSE):',
+          gpgLabel: 'GPG Fingerprint:',
+          repoOptions: 'Pass <code>--repo-only</code> to configure without installing, or <code>--uninstall</code> to remove the repo',
+          manualRepoSummary: 'View manual commands for Debian/Ubuntu (apt), Fedora/RHEL (dnf), and openSUSE (zypper)',
+          descPortable: 'No root required. Download and unpack the self-contained Linux x86_64 archive from GitHub Releases:',
+          portableChecksum: 'Verify packages against <code>SHA256SUMS</code> with <code>sha256sum -c --ignore-missing SHA256SUMS</code>. The same binary also provides a headless CLI (<code>./panicle --help --json</code>).',
+          descMacos: 'Supports Apple Silicon (arm64). Because the archive is unsigned and unnotarized, clear quarantine attributes before launching:',
+          macosExtras: 'The CLI binary lives at <code>Panicle.app/Contents/MacOS/panicle</code>.',
+          descWin: 'Self-contained Windows x86_64 portable archive with bundled MSVC runtime and automatic WSL discovery:',
+          winExtras: 'Launch <code>panicle.exe</code> for the desktop app, or pass CLI subcommands such as <code>panicle.exe --help --json</code>.',
+          downloadsHeading: 'Release Assets & Checksums',
+          allReleases: 'All releases & release notes',
+          ciStatus: 'Inspect CI workflows',
+          featHeading: 'Core Features',
+          f1Title: 'SSH / Standalone SFTP & Tunnels',
+          f1Body: 'Async libssh2 sessions, multi-hop ProxyJump, SSH -L local & -D SOCKS5 tunnels, plus dedicated PTY-free SFTP tabs.',
+          f2Title: 'Lightweight Protocols',
+          f2Body: 'Serial (UART), Telnet (RFC 854), Raw TCP, TLS sockets with SHA-256 verification, AF_UNIX sockets, Docker/Podman, and WSL.',
+          f3Title: 'AI-Ready Headless CLI',
+          f3Body: 'Single-binary CLI mode with --json structured output & schemas for host, discover, exec, sftp, send, and tunnel workflows.',
+          f4Title: 'Responsive Tabs & Shortcuts',
+          f4Body: 'Compact scrollable tab bar, session sidebar, modal connection editor, adaptive drawer layout, and teal/amber light/dark themes.',
+          f5Title: 'HostKey & Credential Hygiene',
+          f5Body: 'Strict OpenSSH known_hosts verification, ECDSA P-256 keypair management, and env-var secrets without writing passwords to disk.',
+          f6Title: 'Pure C++23 Modules & Single-Instance',
+          f6Body: 'Header-free C++23 modules with system tray residency and release single-instance activation (bypassed automatically in Debug).',
+          copied: 'Copied',
+          copyFailed: 'Copy failed',
+          langBtn: '中文'
+        }
+      };
+
+      const htmlKeys = new Set(['repoOptions', 'portableChecksum', 'macosExtras', 'winExtras']);
+      let lang = new URLSearchParams(location.search).get('lang') === 'en' ? 'en' : 'zh';
+      const langBtn = document.getElementById('lang-toggle');
+      const applyLang = (next) => {
+        lang = next;
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+        const dict = i18n[lang];
+        for (const el of document.querySelectorAll('[data-i18n]')) {
+          const key = el.getAttribute('data-i18n');
+          if (!(key in dict)) continue;
+          if (htmlKeys.has(key)) el.innerHTML = dict[key];
+          else el.textContent = dict[key];
+        }
+        langBtn.textContent = dict.langBtn;
+      };
+      langBtn.addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh'));
+      applyLang(lang);
+
+      // Accessible tablist (selection follows focus, arrow keys, hidden=until-found sync)
+      const tablist = document.querySelector('[role="tablist"]');
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+      if (!('onbeforematch' in HTMLElement.prototype)) {
+        // Fallback if browser lacks hidden="until-found": toggle standard boolean hidden
+      }
+
+      const selectTab = (targetTab, moveFocus = false) => {
+        for (const tab of tabs) {
+          const active = tab === targetTab;
+          tab.setAttribute('aria-selected', String(active));
+          tab.tabIndex = active ? 0 : -1;
+        }
+        for (const panel of panels) {
+          const active = panel.getAttribute('aria-labelledby') === targetTab.id;
+          if (active) {
+            panel.removeAttribute('hidden');
+            panel.tabIndex = 0;
+          } else {
+            panel.setAttribute('hidden', 'until-found');
+            panel.removeAttribute('tabindex');
+          }
+        }
+        targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        if (moveFocus) targetTab.focus();
+      };
+
+      for (const tab of tabs) {
+        tab.addEventListener('click', () => selectTab(tab));
+      }
+      tablist.addEventListener('keydown', (e) => {
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next !== -1) {
+          e.preventDefault();
+          selectTab(tabs[next], true);
+        }
+      });
+      for (const panel of panels) {
+        panel.addEventListener('beforematch', () => {
+          const tab = document.getElementById(panel.getAttribute('aria-labelledby'));
+          if (tab) selectTab(tab);
+        });
+      }
+
+      // Copy button using Invoker Commands + progressive click fallback
+      const timers = new WeakMap();
+      let lastMessage = '';
+      const report = (button, ok) => {
+        const tip = button.nextElementSibling;
+        clearTimeout(timers.get(button));
+        button.removeAttribute('data-copied');
+        button.removeAttribute('data-failed');
+        let message = ok ? i18n[lang].copied : i18n[lang].copyFailed;
+        if (message === lastMessage) message += '\u00A0';
+        lastMessage = message;
+        tip.textContent = '';
+        void button.offsetWidth;
+        button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+        requestAnimationFrame(() => { tip.textContent = message; });
+        timers.set(button, setTimeout(() => {
+          button.removeAttribute('data-copied');
+          button.removeAttribute('data-failed');
+          tip.textContent = '';
+        }, 2000));
+      };
+
+      const legacyCopy = (text) => {
+        const previousFocus = document.activeElement;
+        const field = Object.assign(document.createElement('textarea'), { value: text });
+        field.setAttribute('readonly', '');
+        field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+        document.body.append(field);
+        field.select();
+        try {
+          return document.execCommand('copy');
+        } finally {
+          field.remove();
+          previousFocus?.focus({ preventScroll: true });
+        }
+      };
+
+      const copy = async (button, target) => {
+        const text = target.innerText.trim();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          report(button, true);
+        } catch {
+          report(button, legacyCopy(text));
+        }
+      };
+
+      if ('CommandEvent' in window) {
+        document.addEventListener('command', (event) => {
+          if (event.command === '--copy') copy(event.source, event.target);
+        }, true);
+      } else {
+        document.addEventListener('click', (event) => {
+          if (event.defaultPrevented) return;
+          const button = event.target.closest('button[command="--copy"]');
+          if (!button) return;
+          const target = document.getElementById(button.getAttribute('commandfor'));
+          if (target) copy(button, target);
+        });
+      }
+    })();
+  </script>
 </body>
 </html>

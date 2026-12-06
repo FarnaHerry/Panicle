@@ -89,6 +89,41 @@ class DistributionBoundaries(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing SHA256SUMS"):
                 PAGES.collect_releases("owner/repository", entries, Path(temporary))
 
+    def test_render_site_outputs_one_line_setup_script_and_no_unreplaced_tokens(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "site"
+            output.mkdir()
+            fingerprint = "A" * 40
+            sample = release(
+                "v0.2.1",
+                assets=[
+                    "panicle-0.2.1-linux-x86_64.tar.gz",
+                    "panicle-0.2.1-linux-amd64.deb",
+                    "panicle-0.2.1-linux-x86_64.rpm",
+                    "panicle-0.2.1-windows-x86_64.zip",
+                    "panicle-0.2.1-macos-arm64.tar.gz",
+                    "SHA256SUMS",
+                ],
+            )
+            sample["downloads"] = [a["name"] for a in sample["assets"] if a["name"] != "SHA256SUMS"]
+            PAGES.render_site(
+                "FarnaHerry/Panicle",
+                "https://farnaherry.github.io/Panicle",
+                [sample],
+                output,
+                fingerprint,
+            )
+            self.assertTrue((output / "panicle.asc").is_file())
+            self.assertTrue((output / "setup-repo.sh").is_file())
+            script = (output / "setup-repo.sh").read_text(encoding="utf-8")
+            index = (output / "index.html").read_text(encoding="utf-8")
+            self.assertIn('DEFAULT_BASE_URL="https://farnaherry.github.io/Panicle"', script)
+            self.assertIn(f'EXPECTED_FINGERPRINT="{fingerprint}"', script)
+            self.assertIn("curl -fsSL https://farnaherry.github.io/Panicle/setup-repo.sh | sudo bash", index)
+            for token in ("@BASE_URL@", "@REPOSITORY@", "@FINGERPRINT@", "@LATEST_VERSION@", "@VERSION_TAG@"):
+                self.assertNotIn(token, script)
+                self.assertNotIn(token, index)
+
 
 class NativePackageBoundaries(unittest.TestCase):
     def test_prereleases_sort_before_final_native_versions(self):
