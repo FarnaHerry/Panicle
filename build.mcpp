@@ -1,0 +1,32 @@
+import std;
+import mcpp;
+import huxerui.rules;
+
+namespace {
+
+// Linux only. huxerui.huxerui links glib and fontconfig from xim payloads;
+// adding each package's lib/ as both link search path and rpath keeps the
+// linked file and runtime-loaded file identical for mcpp closure checks.
+void link_linux_xpkg_closure() {
+    if (std::string_view(mcpp::target_os()) != "linux") {
+        return;
+    }
+    for (const char* pkg : {"glib", "fontconfig"}) {
+        const std::string root = mcpp::xpkg_dir("xim", pkg);
+        if (root.empty()) continue;
+        const std::filesystem::path lib_dir = std::filesystem::path(root) / "lib";
+        std::error_code ec;
+        if (!std::filesystem::is_directory(lib_dir, ec)) continue;
+        const std::string dir = lib_dir.string();
+        mcpp::link_search(dir.c_str());
+        const std::string rpath_flag = "-Wl,-rpath," + dir;
+        mcpp::link_flag(rpath_flag.c_str());
+    }
+}
+
+} // namespace
+
+int main() {
+    link_linux_xpkg_closure();
+    return huxerui::rules::configure({ .resources = "resources" }) ? 0 : 1;
+}

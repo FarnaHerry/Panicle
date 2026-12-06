@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: panicle-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Require a tag matching the manifest version
+        id: version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path('mcpp.toml').read_text(encoding='utf-8'))['package']['version']
+          core = r'(0|[1-9][0-9]*)'
+          suffix = r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?'
+          match = re.fullmatch(rf'{core}\.{core}\.{core}{suffix}', version)
+          if match is None:
+              raise SystemExit('Release versions must be X.Y.Z or X.Y.Z-prerelease')
+          prerelease = match.group(4)
+          if prerelease and any(part.isdigit() and len(part) > 1 and part.startswith('0')
+                                for part in prerelease.split('.')):
+              raise SystemExit('Numeric prerelease identifiers cannot have leading zeroes')
+          if os.environ['GITHUB_REF_NAME'] != f'v{version}':
+              raise SystemExit('Release tag must exactly match v{package.version} in mcpp.toml')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'version={version}', file=output)
+              print(f'prerelease={str(prerelease is not None).lower()}', file=output)
+          PY
+
+  desktop:
+    name: Build release packages
+    needs: validate
+    uses: ./.github/workflows/desktop.yml
+
+  publish:
+    name: Publish verified packages
+    needs: [validate, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: panicle-*
+          path: dist
+          merge-multiple: true
+
+      - name: Require all platform packages and generate SHA256SUMS
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          version = os.environ['RELEASE_VERSION']
+          expected = {
+              f'panicle-{version}-linux-x86_64.tar.gz',
+              f'panicle-{version}-windows-x86_64.zip',
+              f'panicle-{version}-macos-arm64.tar.gz',
+          }
+          directory = Path('dist')
+          actual = {path.name for path in directory.iterdir()}
+          if actual != expected:
+              raise SystemExit(f'Unexpected release assets: missing={expected - actual}, extra={actual - expected}')
+          with (directory / 'SHA256SUMS').open('w', encoding='utf-8', newline='\n') as sums:
+              for name in sorted(expected):
+                  path = directory / name
+                  if not path.is_file() or path.stat().st_size == 0:
+                      raise SystemExit(f'Missing or empty package: {name}')
+                  with path.open('rb') as stream:
+                      digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                  print(f'{digest}  {name}', file=sums)
+          PY
+
+      - name: Upload to a draft and publish only after all uploads succeed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes_file="docs/releases/$GITHUB_REF_NAME.md"
+          args=(--verify-tag --draft --title "Panicle $GITHUB_REF_NAME")
+          if [ -f "$notes_file" ]; then
+            args+=(--notes-file "$notes_file")
+          else
+            args+=(--generate-notes)
+          fi
+          latest=true
+          if [ "$PRERELEASE" = true ]; then
+            args+=(--prerelease)
+            latest=false
+          fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$latest"

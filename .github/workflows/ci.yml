@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: panicle-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflows:
+    name: Check workflows and engineering guards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate GitHub Actions workflows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=actionlint_1.7.12_linux_amd64.tar.gz
+          gh release download v1.7.12 --repo rhysd/actionlint --pattern "$archive" --dir "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: Check module hygiene and packaging script syntax
+        run: |
+          set -euo pipefail
+          python3 -m py_compile .github/scripts/*.py
+          if rg -n '^#' src/ui/ src/session/ src/ssh/*.cppm; then
+            echo "ERROR: preprocessor directive found in pure module unit" >&2
+            exit 1
+          fi
+          if rg -n 'Use' build.mcpp src/session/ src/ssh/; then
+            echo "ERROR: 'Use' substring found in non-composable unit" >&2
+            exit 1
+          fi
+
+  desktop:
+    name: Build, test and package
+    needs: workflows
+    uses: ./.github/workflows/desktop.yml

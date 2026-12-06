@@ -1,0 +1,31 @@
+Panicle
+Copyright 2026 Panicle contributors
+
+Panicle's original application contributions are licensed under the Apache
+License, Version 2.0. See LICENSE for the complete license text.
+Project: https://github.com/FarnaHerry/Panicle
+
+Third-party attributions and licenses
+-------------------------------------
+Panicle builds upon the following third-party open-source components, whose
+respective licenses are preserved verbatim under licenses/:
+
+- HuxerUI (MIT License + Unicode License V3): licenses/HuxerUI.txt
+- HuxerUI Lib-Terminal (MIT License): licenses/Lib-Terminal.txt
+- libvterm (MIT License): licenses/libvterm.txt
+- libssh2 (BSD-3-Clause License): licenses/libssh2.txt
+- Mbed TLS (Apache-2.0): licenses/mbedtls.txt
+- Asio (Boost Software License 1.0): licenses/asio.txt
+- utf8proc (MIT + Unicode-3.0): licenses/utf8proc.txt
+- nlohmann/json (MIT License): licenses/nlohmann-json.txt
+
+Note on HuxerUI 0.5.5:
+The selected HuxerUI 0.5.5 distribution's LICENSE contains the MIT License and
+the Unicode License V3 notice (for Unicode character data). While its package
+manifest labels HuxerUI as Apache-2.0, we preserve the actual LICENSE text
+verbatim in licenses/HuxerUI.txt.
+
+This NOTICE records attribution only and does not modify any license or
+relicense third-party code, documentation, data, or bundled runtime
+dependencies. Their respective licenses and notices remain applicable and must
+be retained when distributing those materials.

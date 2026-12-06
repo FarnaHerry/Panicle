@@ -1,0 +1,8 @@
+target/
+.mcpp/
+compile_commands.json
+.huxerui/
+dist/
+__pycache__/
+*.py[cod]
+.DS_Store

@@ -1,0 +1,26 @@
+# Panicle 已知坑点与生态备忘
+
+来源于对 `Lychee`、`Hxlings`、`Irasio` 及 `Lib-Terminal` 的实测经验记录；随本仓库实际验证持续修订。
+
+## 1. Linux 下 `glib` / `fontconfig` 链接库与运行时加载库不一致
+- **原因**：`huxerui.huxerui` 链接 `xim` 中的 `glib` / `fontconfig` 时默认未注入 rpath，可能导致链接 `2.88.3` 而在运行时解析到宿主其他版本，被 `mcpp` 运行时闭包校验拒绝。
+- **处理**：在 [mcpp.toml](../mcpp.toml) 的 Linux workspace 显式声明 `xim:glib` 与 `xim:fontconfig`，并在 [build.mcpp](../build.mcpp) 通过 `link_linux_xpkg_closure()` 追加 `-L` 与 `-Wl,-rpath`。
+
+## 2. `huxerui.huxerui` 补丁变体冲突与 macOS `mcpp test`
+- **原因**：`mcpp` 要求同一构建图中指向同一依赖的所有边必须拥有相同的 `patches`。因为 `huxerui.terminal@0.1.0` 依赖未打补丁的 `huxerui.huxerui@0.5.5`，根 `mcpp.toml` 不能单独为 `huxerui.huxerui` 附加 `patches`。
+- **注意**：在 macOS 上若遇到 HuxerUI `0.5.5` 在 `mcpp test` 阶段因未链接 app 目标而报错，需从上游 `huxerui` 包版本修复或统一全部边，不可只在根清单单边打补丁。
+
+## 3. Linux 下 `compat.libssh2` 静态 `zlib` 与运行时 `libz.so.1` 符号重叠
+- **现象**：若启用 `compat.libssh2` 默认 `zlib` 特性，静态 `compat.zlib@1.3.2` 会与 Linux GTK4 运行时加载的 `libz.so.1` 产生 10 个符号重叠告警。
+- **处理**：已在 [mcpp.toml](../mcpp.toml) 中对 `compat.libssh2` 设置 `default-features = false`（SSH 默认使用无压缩协商），消除链接符号重叠告警。
+
+## 3. HuxerUI `hcg` 对 `Use` 子串的扫描约束
+- **原因**：HuxerUI 代码生成器对源码中出现 `Use` 调用的单元会执行 Composable 转换检查。
+- **处理**：在非 Composable 模块（`build.mcpp`、`src/session/`、`src/ssh/`）中避免出现区分大小写的 `Use` 子串（含注释与标识符），并用 `AGENTS.md` 中的 `rg` 守卫持续检查。
+
+## 4. `nlohmann.json` 在 C++23 模块下的结构化绑定限制
+- **原因**：`import nlohmann.json;` 下对 `obj.items()` 使用 `for (const auto& [k, v] : obj.items())` 会触发 `get` 重载查找失败。
+- **处理**：统一改用 `item.key()` 与 `item.value()`，并将 `nlohmann.json` 限制在实现单元内使用。
+
+## 5. `huxerui.terminal` 模块生成开关说明
+- **事实**：上游 `Lib-Terminal 0.1.0` 因头文件中的数字分隔符 `10'000` 触发 `strip_noncode()` 解析问题，已在包内设置 `cpp_modules_gen = false` 并手写 `modules/terminal.cppm` 导出全部 25 个公开实体。本仓库直接 `import huxerui.terminal;` 即可使用。
