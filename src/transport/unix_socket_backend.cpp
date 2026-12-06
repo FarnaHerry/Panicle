@@ -38,18 +38,10 @@ struct UnixSocketOwner {
     asio::io_context io;
     std::optional<asio::executor_work_guard<asio::io_context::executor_type>> work;
     asio::local::stream_protocol::socket sock;
-    std::thread worker;
 
     UnixSocketOwner() : sock(io) {}
 
-    void StartWorker() {
-        if (worker.joinable()) return;
-        io.restart();
-        work.emplace(asio::make_work_guard(io));
-        worker = std::thread([this] { io.run(); });
-    }
-
-    ~UnixSocketOwner() {
+    void StopIo() {
         asio::error_code ec;
         if (sock.is_open()) {
             sock.cancel(ec);
@@ -57,13 +49,10 @@ struct UnixSocketOwner {
         }
         work.reset();
         io.stop();
-        if (worker.joinable()) {
-            if (worker.get_id() == std::this_thread::get_id()) {
-                worker.detach();
-            } else {
-                worker.join();
-            }
-        }
+    }
+
+    ~UnixSocketOwner() {
+        StopIo();
     }
 };
 
@@ -74,13 +63,23 @@ struct QueuedUnixWrite {
 
 class UnixSocketAdapter final : public detail::ByteStreamAdapter {
 public:
-    explicit UnixSocketAdapter(std::unique_ptr<UnixSocketOwner> owner)
+    explicit UnixSocketAdapter(std::shared_ptr<UnixSocketOwner> owner)
         : owner_(std::move(owner)) {
-        owner_->StartWorker();
+        owner_->io.restart();
+        owner_->work.emplace(asio::make_work_guard(owner_->io));
+        worker_ = std::thread([o = owner_] { o->io.run(); });
     }
 
     ~UnixSocketAdapter() override {
         CloseSync();
+        if (owner_) owner_->StopIo();
+        if (worker_.joinable()) {
+            if (worker_.get_id() == std::this_thread::get_id()) {
+                worker_.detach();
+            } else {
+                worker_.join();
+            }
+        }
     }
 
     void PostTask(std::function<void()> task) override {
@@ -137,7 +136,8 @@ private:
             });
     }
 
-    std::unique_ptr<UnixSocketOwner> owner_;
+    std::shared_ptr<UnixSocketOwner> owner_;
+    std::thread worker_;
     std::deque<QueuedUnixWrite> write_queue_;
     bool writing_ = false;
     bool closed_ = false;
@@ -163,14 +163,14 @@ ConnectUnixSocketAsync(UnixSocketConfig config) {
         .message = "Unix domain sockets are not supported on this platform",
     });
 #else
-    auto sock_res = co_await huxerui::AwaitCallback<ht::TerminalResult<std::unique_ptr<UnixSocketOwner>>>(
+    auto sock_res = co_await huxerui::AwaitCallback<ht::TerminalResult<std::shared_ptr<UnixSocketOwner>>>(
         [path = config.socket_path, timeout_ms = config.connect_timeout_ms](
-            huxerui::CallbackCompletion<ht::TerminalResult<std::unique_ptr<UnixSocketOwner>>> done) mutable {
-            auto owner = std::make_shared<std::unique_ptr<UnixSocketOwner>>(std::make_unique<UnixSocketOwner>());
+            huxerui::CallbackCompletion<ht::TerminalResult<std::shared_ptr<UnixSocketOwner>>> done) mutable {
+            auto owner = std::make_shared<UnixSocketOwner>();
             auto cancelled = std::make_shared<std::atomic<bool>>(false);
 
             std::thread([owner, cancelled, path = std::move(path), timeout_ms, done = std::move(done)]() mutable {
-                auto& raw = **owner;
+                auto& raw = *owner;
                 asio::steady_timer timer(raw.io);
                 timer.expires_after(std::chrono::milliseconds(std::max(1000, timeout_ms)));
                 bool timed_out = false;
@@ -198,30 +198,28 @@ ConnectUnixSocketAsync(UnixSocketConfig config) {
                 }
                 raw.io.restart();
                 if (timed_out) {
-                    done.Complete(ht::TerminalResult<std::unique_ptr<UnixSocketOwner>>::Failure({
+                    done.Complete(ht::TerminalResult<std::shared_ptr<UnixSocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
                         .message = "Connection timed out",
                     }));
                     return;
                 }
                 if (connect_ec) {
-                    done.Complete(ht::TerminalResult<std::unique_ptr<UnixSocketOwner>>::Failure({
+                    done.Complete(ht::TerminalResult<std::shared_ptr<UnixSocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
                         .message = connect_ec.message(),
                     }));
                     return;
                 }
-                done.Complete(ht::TerminalResult<std::unique_ptr<UnixSocketOwner>>::Success(std::move(*owner)));
+                done.Complete(ht::TerminalResult<std::shared_ptr<UnixSocketOwner>>::Success(std::move(owner)));
             }).detach();
 
             return [owner, cancelled] {
                 cancelled->store(true, std::memory_order_release);
-                if (*owner) {
-                    asio::post((*owner)->io, [o = owner->get()] {
-                        asio::error_code ignored;
-                        o->sock.close(ignored);
-                    });
-                }
+                asio::post(owner->io, [o = owner] {
+                    asio::error_code ignored;
+                    o->sock.close(ignored);
+                });
             };
         });
 

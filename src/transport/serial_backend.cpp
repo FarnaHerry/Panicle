@@ -57,16 +57,35 @@ asio::serial_port_base::flow_control::type MapFlowControl(SerialFlowControl flow
     return asio::serial_port_base::flow_control::none;
 }
 
+struct SerialOwner {
+    asio::io_context io;
+    asio::executor_work_guard<asio::io_context::executor_type> work;
+    asio::serial_port port;
+
+    SerialOwner() : work(asio::make_work_guard(io)), port(io) {}
+
+    void StopIo() {
+        asio::error_code ec;
+        if (port.is_open()) {
+            port.cancel(ec);
+            port.close(ec);
+        }
+        work.reset();
+        io.stop();
+    }
+
+    ~SerialOwner() {
+        StopIo();
+    }
+};
+
 class SerialAdapter final : public detail::ByteStreamAdapter {
 public:
-    SerialAdapter()
-        : work_(asio::make_work_guard(io_)),
-          port_(io_) {}
+    SerialAdapter() : owner_(std::make_shared<SerialOwner>()) {}
 
     ~SerialAdapter() override {
         CloseSync();
-        work_.reset();
-        io_.stop();
+        if (owner_) owner_->StopIo();
         if (worker_.joinable()) {
             if (worker_.get_id() == std::this_thread::get_id()) {
                 worker_.detach();
@@ -78,36 +97,36 @@ public:
 
     std::error_code Open(const SerialConfig& config) {
         std::error_code ec;
-        port_.open(config.port_name, ec);
+        owner_->port.open(config.port_name, ec);
         if (ec) return ec;
 
-        port_.set_option(asio::serial_port_base::baud_rate(config.baud_rate), ec);
-        if (ec) { asio::error_code ignored; port_.close(ignored); return ec; }
+        owner_->port.set_option(asio::serial_port_base::baud_rate(config.baud_rate), ec);
+        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
 
-        port_.set_option(asio::serial_port_base::character_size(config.data_bits), ec);
-        if (ec) { asio::error_code ignored; port_.close(ignored); return ec; }
+        owner_->port.set_option(asio::serial_port_base::character_size(config.data_bits), ec);
+        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
 
-        port_.set_option(asio::serial_port_base::parity(MapParity(config.parity)), ec);
-        if (ec) { asio::error_code ignored; port_.close(ignored); return ec; }
+        owner_->port.set_option(asio::serial_port_base::parity(MapParity(config.parity)), ec);
+        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
 
-        port_.set_option(asio::serial_port_base::stop_bits(MapStopBits(config.stop_bits)), ec);
-        if (ec) { asio::error_code ignored; port_.close(ignored); return ec; }
+        owner_->port.set_option(asio::serial_port_base::stop_bits(MapStopBits(config.stop_bits)), ec);
+        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
 
-        port_.set_option(asio::serial_port_base::flow_control(MapFlowControl(config.flow_control)), ec);
-        if (ec) { asio::error_code ignored; port_.close(ignored); return ec; }
+        owner_->port.set_option(asio::serial_port_base::flow_control(MapFlowControl(config.flow_control)), ec);
+        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
 
-        worker_ = std::thread([this] { io_.run(); });
+        worker_ = std::thread([o = owner_] { o->io.run(); });
         return {};
     }
 
     void PostTask(std::function<void()> task) override {
-        asio::post(io_, std::move(task));
+        asio::post(owner_->io, std::move(task));
     }
 
     void AsyncReadSome(
         std::span<std::byte> buffer,
         std::function<void(std::error_code, std::size_t)> on_done) override {
-        port_.async_read_some(
+        owner_->port.async_read_some(
             asio::buffer(buffer.data(), buffer.size()),
             [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
                 cb(ec, n);
@@ -118,7 +137,7 @@ public:
         std::span<const std::byte> data,
         std::function<void(std::error_code, std::size_t)> on_done) override {
         asio::async_write(
-            port_,
+            owner_->port,
             asio::buffer(data.data(), data.size()),
             [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
                 cb(ec, n);
@@ -126,17 +145,16 @@ public:
     }
 
     void CloseSync() override {
+        if (!owner_) return;
         asio::error_code ec;
-        if (port_.is_open()) {
-            port_.cancel(ec);
-            port_.close(ec);
+        if (owner_->port.is_open()) {
+            owner_->port.cancel(ec);
+            owner_->port.close(ec);
         }
     }
 
 private:
-    asio::io_context io_;
-    asio::executor_work_guard<asio::io_context::executor_type> work_;
-    asio::serial_port port_;
+    std::shared_ptr<SerialOwner> owner_;
     std::thread worker_;
 };
 

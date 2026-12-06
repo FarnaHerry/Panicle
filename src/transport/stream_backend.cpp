@@ -62,6 +62,7 @@ struct PendingWrite {
 struct StreamState : std::enable_shared_from_this<StreamState> {
     std::unique_ptr<ByteStreamAdapter> adapter;
     StreamLineOptions options;
+    std::atomic<bool> close_posted{false};
     bool closed = false;
     bool reading = false;
     bool writing = false;
@@ -215,7 +216,7 @@ public:
     explicit StreamBackend(std::shared_ptr<StreamState> state) : state_(std::move(state)) {}
 
     ~StreamBackend() override {
-        if (state_ && state_->adapter) {
+        if (state_ && state_->adapter && !state_->close_posted.exchange(true, std::memory_order_acq_rel)) {
             state_->adapter->PostTask([state = state_] { state->CloseOnWorker(); });
         }
     }
@@ -280,6 +281,7 @@ public:
 
     huxerui::Task<ht::TerminalResult<void>> CloseAsync() override {
         auto state = state_;
+        state->close_posted.store(true, std::memory_order_release);
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<void>>(
             [state](huxerui::CallbackCompletion<ht::TerminalResult<void>> done) {
                 state->adapter->PostTask([state, done = std::move(done)]() mutable {

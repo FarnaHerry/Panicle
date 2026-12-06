@@ -210,18 +210,10 @@ struct SocketOwner {
     asio::io_context io;
     std::optional<asio::executor_work_guard<asio::io_context::executor_type>> work;
     asio::ip::tcp::socket sock;
-    std::thread worker;
 
     SocketOwner() : sock(io) {}
 
-    void StartWorker() {
-        if (worker.joinable()) return;
-        io.restart();
-        work.emplace(asio::make_work_guard(io));
-        worker = std::thread([this] { io.run(); });
-    }
-
-    ~SocketOwner() {
+    void StopIo() {
         asio::error_code ec;
         if (sock.is_open()) {
             sock.cancel(ec);
@@ -229,15 +221,29 @@ struct SocketOwner {
         }
         work.reset();
         io.stop();
-        if (worker.joinable()) {
-            if (worker.get_id() == std::this_thread::get_id()) {
-                worker.detach();
-            } else {
-                worker.join();
-            }
-        }
+    }
+
+    ~SocketOwner() {
+        StopIo();
     }
 };
+
+std::thread LaunchOwnerWorker(const std::shared_ptr<SocketOwner>& owner) {
+    owner->io.restart();
+    owner->work.emplace(asio::make_work_guard(owner->io));
+    return std::thread([o = owner] { o->io.run(); });
+}
+
+void JoinOrDetachWorker(std::thread& worker, const std::shared_ptr<SocketOwner>& owner) {
+    if (owner) owner->StopIo();
+    if (worker.joinable()) {
+        if (worker.get_id() == std::this_thread::get_id()) {
+            worker.detach();
+        } else {
+            worker.join();
+        }
+    }
+}
 
 struct QueuedWrite {
     std::vector<std::byte> data;
@@ -247,17 +253,18 @@ struct QueuedWrite {
 class TcpAdapter final : public detail::ByteStreamAdapter {
 public:
     TcpAdapter(
-        std::unique_ptr<SocketOwner> owner,
+        std::shared_ptr<SocketOwner> owner,
         bool telnet,
         ht::TerminalSize initial_size)
         : owner_(std::move(owner)),
           telnet_(telnet),
           codec_(initial_size) {
-        owner_->StartWorker();
+        worker_ = LaunchOwnerWorker(owner_);
     }
 
     ~TcpAdapter() override {
         CloseSync();
+        JoinOrDetachWorker(worker_, owner_);
     }
 
     void PostTask(std::function<void()> task) override {
@@ -345,7 +352,8 @@ private:
             });
     }
 
-    std::unique_ptr<SocketOwner> owner_;
+    std::shared_ptr<SocketOwner> owner_;
+    std::thread worker_;
     bool telnet_ = false;
     TelnetCodec codec_;
     std::deque<QueuedWrite> write_queue_;
@@ -354,7 +362,7 @@ private:
 };
 
 struct TlsSessionHolder {
-    std::unique_ptr<SocketOwner> owner;
+    std::shared_ptr<SocketOwner> owner;
     mbedtls_entropy_context entropy{};
     mbedtls_ctr_drbg_context ctr_drbg{};
     mbedtls_ssl_config conf{};
@@ -410,11 +418,12 @@ int TlsBioRecv(void* ctx, unsigned char* buf, std::size_t len) {
 class TlsAdapter final : public detail::ByteStreamAdapter {
 public:
     explicit TlsAdapter(std::shared_ptr<TlsSessionHolder> holder) : holder_(std::move(holder)) {
-        holder_->owner->StartWorker();
+        worker_ = LaunchOwnerWorker(holder_->owner);
     }
 
     ~TlsAdapter() override {
         CloseSync();
+        JoinOrDetachWorker(worker_, holder_ ? holder_->owner : nullptr);
     }
 
     void PostTask(std::function<void()> task) override {
@@ -521,26 +530,27 @@ private:
     }
 
     std::shared_ptr<TlsSessionHolder> holder_;
+    std::thread worker_;
     bool closed_ = false;
 };
 
-huxerui::Task<ht::TerminalResult<std::unique_ptr<SocketOwner>>> ConnectRawTcpSocketAsync(
+huxerui::Task<ht::TerminalResult<std::shared_ptr<SocketOwner>>> ConnectRawTcpSocketAsync(
     std::string host,
     std::uint16_t port,
     int timeout_ms) {
-    co_return co_await huxerui::AwaitCallback<ht::TerminalResult<std::unique_ptr<SocketOwner>>>(
+    co_return co_await huxerui::AwaitCallback<ht::TerminalResult<std::shared_ptr<SocketOwner>>>(
         [host = std::move(host), port, timeout_ms](
-            huxerui::CallbackCompletion<ht::TerminalResult<std::unique_ptr<SocketOwner>>> done) mutable {
-            auto owner = std::make_shared<std::unique_ptr<SocketOwner>>(std::make_unique<SocketOwner>());
+            huxerui::CallbackCompletion<ht::TerminalResult<std::shared_ptr<SocketOwner>>> done) mutable {
+            auto owner = std::make_shared<SocketOwner>();
             auto cancelled = std::make_shared<std::atomic<bool>>(false);
 
             std::thread([owner, cancelled, host = std::move(host), port, timeout_ms, done = std::move(done)]() mutable {
                 asio::error_code ec;
-                auto& raw = **owner;
+                auto& raw = *owner;
                 asio::ip::tcp::resolver resolver(raw.io);
                 const auto results = resolver.resolve(host, std::to_string(port), ec);
                 if (ec) {
-                    done.Complete(ht::TerminalResult<std::unique_ptr<SocketOwner>>::Failure({
+                    done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
                         .message = "Resolve failed: " + ec.message(),
                     }));
@@ -576,31 +586,29 @@ huxerui::Task<ht::TerminalResult<std::unique_ptr<SocketOwner>>> ConnectRawTcpSoc
                 }
                 raw.io.restart();
                 if (timed_out) {
-                    done.Complete(ht::TerminalResult<std::unique_ptr<SocketOwner>>::Failure({
+                    done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
                         .message = "Connection timed out",
                     }));
                     return;
                 }
                 if (connect_ec) {
-                    done.Complete(ht::TerminalResult<std::unique_ptr<SocketOwner>>::Failure({
+                    done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
                         .message = connect_ec.message(),
                     }));
                     return;
                 }
                 raw.sock.set_option(asio::ip::tcp::no_delay(true), ec);
-                done.Complete(ht::TerminalResult<std::unique_ptr<SocketOwner>>::Success(std::move(*owner)));
+                done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Success(std::move(owner)));
             }).detach();
 
             return [owner, cancelled] {
                 cancelled->store(true, std::memory_order_release);
-                if (*owner) {
-                    asio::post((*owner)->io, [o = owner->get()] {
-                        asio::error_code ignored;
-                        o->sock.close(ignored);
-                    });
-                }
+                asio::post(owner->io, [o = owner] {
+                    asio::error_code ignored;
+                    o->sock.close(ignored);
+                });
             };
         });
 }
