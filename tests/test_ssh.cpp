@@ -315,8 +315,11 @@ UTest ssh_known_hosts_list_and_remove{"ListKnownHosts and RemoveKnownHostEntry m
 
     // Matching removal preserves comments, @cert-authority, and ssh-ed25519 entries
     expect(pssh::RemoveKnownHostEntryMatching("beta.example", "ecdsa-sha2-nistp256", list2[1].sha256_fingerprint, kh));
-    std::ifstream in(kh);
-    const std::string after((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string after;
+    {
+        std::ifstream in(kh);
+        after.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
     expect(after.find("# keep-this-comment") != std::string::npos);
     expect(after.find("@cert-authority *.corp.example") != std::string::npos);
     expect(after.find("gamma.example ssh-ed25519") != std::string::npos);
@@ -348,8 +351,11 @@ UTest ssh_known_hosts_list_and_remove{"ListKnownHosts and RemoveKnownHostEntry m
                "gamma.example", 2223, raw_ecdsa_key.data(), raw_ecdsa_key.size(),
                LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh) == pssh::detail::KnownHostCheckOutcome::NotFound);
 
-    std::ifstream in2(kh);
-    const std::string after2((std::istreambuf_iterator<char>(in2)), std::istreambuf_iterator<char>());
+    std::string after2;
+    {
+        std::ifstream in2(kh);
+        after2.assign((std::istreambuf_iterator<char>(in2)), std::istreambuf_iterator<char>());
+    }
     expect(after2.find("gamma.example ssh-ed25519") != std::string::npos);
     expect(after2.find("gamma.example ecdsa-sha2-nistp256") != std::string::npos);
     expect(after2.find("[gamma.example]:2222 ecdsa-sha2-nistp256") != std::string::npos);
