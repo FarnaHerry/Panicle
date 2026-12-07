@@ -8,7 +8,9 @@ import paniterm.hosts;
 import paniterm.log;
 import paniterm.settings;
 import paniterm.ssh;
+import paniterm.ui.icons;
 import paniterm.ui.kit;
+import paniterm.ui.palette;
 
 using namespace huxerui;
 namespace ps = paniterm::session;
@@ -50,22 +52,27 @@ void UpdateAndSave(
 
 [[huxerui::composable]]
 View CategoryNavItem(
+    IconGlyph icon,
     StringResource label,
     bool selected,
     std::function<void()> on_select) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const std::string label_str = UseString(label);
+    const Color fg = selected ? colors.on_primary_container : colors.on_surface_variant;
     return Row {
+        GlyphIcon(icon, 15.0F, selected ? colors.primary : colors.on_surface_variant),
         Text(label)
-            .Style({Font::System(13.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular),
-                    selected ? colors.on_primary_container : colors.on_surface_variant})
+            .Style({Font::System(13.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular), fg})
             .LineLimit(1)
             .With(Grow(1.0F)),
     }.With(
-        Padding(EdgeInsets::Symmetric(12.0F, 9.0F)),
+        Padding(EdgeInsets::Symmetric(11.0F, 9.0F)),
+        Spacing(9.0F),
+        CrossAlign(CrossAxisAlignment::Center),
         CornerRadius(theme.shapes.small),
         Background(selected ? colors.primary_container : Color::Transparent()),
+        Border{selected ? SettingsAlpha(colors.primary, 0.36F) : Color::Transparent(), selected ? 1.0F : 0.0F},
         Indication{
             .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
             .hover = IndicationLayer{
@@ -86,6 +93,7 @@ View CategoryNavItem(
 View ShortcutItemRow(StringResource action_label, std::string keys) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     return Row {
         Text(action_label)
             .Style({Font::System(13.0F), colors.on_surface})
@@ -95,8 +103,9 @@ View ShortcutItemRow(StringResource action_label, std::string keys) {
                 .Style({Font::Monospace(11.5F).WithWeight(FontWeight::Medium), colors.on_secondary_container}),
         }.With(
             Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
-            CornerRadius(6.0F),
-            Background(colors.secondary_container)),
+            CornerRadius(5.5F),
+            Background(colors.surface_container_highest),
+            Border{pal.border_subtle, 1.0F}),
     }.With(
         Frame{.min_height = 38.0F},
         Padding(EdgeInsets::Symmetric(14.0F, 6.0F)),
@@ -115,19 +124,21 @@ View PathCopyRow(
     const std::string utf8_path = mcpplibs::os::fs::utf8(path);
     return Row {
         Column {
-            Text(label).Style({Font::System(12.0F), colors.on_surface_variant}),
+            Text(label).Style({Font::System(11.5F), colors.on_surface_variant}),
             Text(utf8_path)
                 .Style({Font::Monospace(11.5F), colors.on_surface})
                 .LineLimit(1),
         }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-        IconButton(app::images::icon_copy, app::strings::action_copy)
-            .With(Tooltip(app::strings::action_copy))
-            .OnClick([application, toast, utf8_path] {
+        IconActionButton(
+            IconGlyph::Copy,
+            app::strings::action_copy,
+            [application, toast, utf8_path] {
                 if (auto cb = application.Clipboard()) {
                     (void)cb->WriteText(utf8_path);
                     toast.Show(app::strings::toast_copied);
                 }
-            }),
+            },
+            IconButtonSize::Toolbar),
     }.With(
         Frame{.min_height = 48.0F},
         Padding(EdgeInsets::Symmetric(14.0F, 6.0F)),
@@ -145,6 +156,7 @@ export View SettingsDialogContent(
     std::function<void()> on_close_notify = {}) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     const ApplicationHandle application = UseApplication();
     const DialogHandle dialogs = UseDialog();
@@ -200,62 +212,73 @@ export View SettingsDialogContent(
         std::vector<View> appearance_rows;
         appearance_rows.push_back(SettingRow(
             app::strings::settings_color_mode,
-            SegmentedButton(
-                std::vector<SegmentedButtonItem>{
-                    SegmentedButtonItem(app::images::icon_theme_system, app::strings::appearance_system),
-                    SegmentedButtonItem(app::images::icon_sun, app::strings::appearance_light),
-                    SegmentedButtonItem(app::images::icon_moon, app::strings::appearance_dark),
+            GlyphSegmentedBar(
+                std::vector<GlyphSegmentItem>{
+                    {.icon = IconGlyph::Monitor, .label = app::strings::appearance_system},
+                    {.icon = IconGlyph::Sun, .label = app::strings::appearance_light},
+                    {.icon = IconGlyph::Moon, .label = app::strings::appearance_dark},
                 },
-                theme_idx)
-                .OnChanged([settings_state](std::size_t idx) {
+                theme_idx,
+                [settings_state](std::size_t idx) {
                     UpdateAndSave(settings_state, [idx](ps::AppSettings& s) {
                         if (idx == 1U) s.theme = ps::ThemePreference::Light;
                         else if (idx == 2U) s.theme = ps::ThemePreference::Dark;
                         else s.theme = ps::ThemePreference::System;
                     });
-                })));
+                })
+                .With(is_compact ? Frame{} : Frame{.width = 270.0F})));
         appearance_rows.push_back(SettingRow(
             app::strings::settings_terminal_font_size,
             Row {
-                IconButton(app::images::icon_remove, app::strings::settings_font_decrease)
-                    .With(Tooltip(app::strings::settings_font_decrease))
-                    .OnClick([settings_state] {
+                IconActionButton(
+                    IconGlyph::Remove,
+                    app::strings::settings_font_decrease,
+                    [settings_state] {
                         UpdateAndSave(settings_state, [](ps::AppSettings& s) { s.terminal_font_size -= 1; });
-                    }),
+                    },
+                    IconButtonSize::Toolbar),
                 Text(std::to_string(cur.terminal_font_size) + " px")
-                    .Style({Font::Monospace(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface}),
-                IconButton(app::images::icon_add, app::strings::settings_font_increase)
-                    .With(Tooltip(app::strings::settings_font_increase))
-                    .OnClick([settings_state] {
+                    .Style({Font::Monospace(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                    .With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))),
+                IconActionButton(
+                    IconGlyph::Add,
+                    app::strings::settings_font_increase,
+                    [settings_state] {
                         UpdateAndSave(settings_state, [](ps::AppSettings& s) { s.terminal_font_size += 1; });
-                    }),
-            }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center))));
+                    },
+                    IconButtonSize::Toolbar),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center))));
         appearance_rows.push_back(
             Row {
+                StatusDot(pal.success, 7.0F),
                 Text(app::strings::settings_terminal_preview)
-                    .Style({Font::Monospace(static_cast<float>(cur.terminal_font_size)), colors.on_surface})
-                    .LineLimit(1),
+                    .Style({PanitermMonospaceFont(static_cast<float>(cur.terminal_font_size)), colors.on_surface})
+                    .LineLimit(1)
+                    .With(Grow(1.0F)),
             }.With(
-                Padding(EdgeInsets::Symmetric(14.0F, 10.0F)),
-                Background(colors.surface)));
+                Padding(EdgeInsets::Symmetric(14.0F, 12.0F)),
+                Spacing(8.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background(pal.terminal_bg)));
 
         std::vector<View> behavior_rows;
         behavior_rows.push_back(SettingRow(
             app::strings::settings_language_title,
-            SegmentedButton(
-                std::vector<StringVariant>{
-                    app::strings::language_system,
-                    app::strings::language_en,
-                    app::strings::language_zh,
+            GlyphSegmentedBar(
+                std::vector<GlyphSegmentItem>{
+                    {.label = app::strings::language_system},
+                    {.label = app::strings::language_en},
+                    {.label = app::strings::language_zh},
                 },
-                lang_idx)
-                .OnChanged([settings_state](std::size_t idx) {
+                lang_idx,
+                [settings_state](std::size_t idx) {
                     UpdateAndSave(settings_state, [idx](ps::AppSettings& s) {
                         if (idx == 1U) s.language = "en";
                         else if (idx == 2U) s.language = "zh";
                         else s.language.clear();
                     });
-                })));
+                })
+                .With(is_compact ? Frame{} : Frame{.width = 246.0F})));
         behavior_rows.push_back(SettingSwitchRow(
             tray_available ? app::strings::settings_close_to_tray : app::strings::settings_tray_unavailable,
             cur.close_to_tray && tray_available,
@@ -307,13 +330,16 @@ export View SettingsDialogContent(
                     ? View(Text(std::to_string(cur.connect_timeout_ms) + " ms")
                                .Style({Font::Monospace(11.5F), colors.on_surface_variant}))
                     : View{},
-                SegmentedButton(
-                    std::vector<StringVariant>{"5 s", "10 s", "15 s", "30 s"},
-                    timeout_idx)
-                    .OnChanged([settings_state](std::size_t idx) {
+                GlyphSegmentedBar(
+                    std::vector<GlyphSegmentItem>{
+                        {.label = "5 s"}, {.label = "10 s"}, {.label = "15 s"}, {.label = "30 s"},
+                    },
+                    timeout_idx,
+                    [settings_state](std::size_t idx) {
                         const int ms = idx == 0U ? 5000 : (idx == 2U ? 15000 : (idx == 3U ? 30000 : 10000));
                         UpdateAndSave(settings_state, [ms](ps::AppSettings& s) { s.connect_timeout_ms = ms; });
-                    }),
+                    })
+                    .With(is_compact ? Frame{} : Frame{.width = 232.0F}),
             }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center))));
         conn_rows.push_back(SettingRow(
             app::strings::settings_default_sftp_dir,
@@ -342,12 +368,17 @@ export View SettingsDialogContent(
             {plog::LogLevel::Info, app::strings::log_level_info},
             {plog::LogLevel::Debug, app::strings::log_level_debug},
         }};
+        std::vector<DropdownOption> level_dropdown_options;
+        level_dropdown_options.reserve(level_choices.size());
         std::size_t level_idx = 3U;
         for (std::size_t i = 0; i < level_choices.size(); ++i) {
             if (level_choices[i].level == cur.log_level) {
                 level_idx = i;
-                break;
             }
+            level_dropdown_options.push_back(DropdownOption{
+                .label = UseString(level_choices[i].label),
+                .key = "lvl_" + std::to_string(static_cast<int>(level_choices[i].level)),
+            });
         }
         const std::size_t log_size_idx = cur.log_max_file_mb <= 2
             ? 0U
@@ -370,18 +401,17 @@ export View SettingsDialogContent(
         std::vector<View> log_rows;
         log_rows.push_back(SettingRow(
             app::strings::settings_log_level,
-            Select(
-                std::vector<LogLevelChoice>(level_choices.begin(), level_choices.end()),
+            DropdownSelect(
+                std::move(level_dropdown_options),
                 level_idx,
-                [](const LogLevelChoice& item) {
-                    const std::string lbl = UseString(item.label);
-                    return Text(lbl).Key(static_cast<int>(item.level));
-                })
-                .OnChanged([settings_state, level_choices](std::size_t idx) {
+                [settings_state, level_choices](std::size_t idx) {
                     if (idx >= level_choices.size()) return;
                     const auto lv = level_choices[idx].level;
                     UpdateAndSave(settings_state, [lv](ps::AppSettings& s) { s.log_level = lv; });
-                })));
+                },
+                app::strings::settings_log_level,
+                160.0F)
+                .With(is_compact ? Frame{} : Frame{.width = 160.0F})));
         log_rows.push_back(SettingRow(
             app::strings::settings_log_max_size,
             Row {
@@ -389,13 +419,16 @@ export View SettingsDialogContent(
                     ? View(Text(std::to_string(cur.log_max_file_mb) + " MB")
                                .Style({Font::Monospace(11.5F), colors.on_surface_variant}))
                     : View{},
-                SegmentedButton(
-                    std::vector<StringVariant>{"2 MB", "5 MB", "10 MB", "50 MB"},
-                    log_size_idx)
-                    .OnChanged([settings_state](std::size_t idx) {
+                GlyphSegmentedBar(
+                    std::vector<GlyphSegmentItem>{
+                        {.label = "2 MB"}, {.label = "5 MB"}, {.label = "10 MB"}, {.label = "50 MB"},
+                    },
+                    log_size_idx,
+                    [settings_state](std::size_t idx) {
                         const int mb = idx == 0U ? 2 : (idx == 2U ? 10 : (idx == 3U ? 50 : 5));
                         UpdateAndSave(settings_state, [mb](ps::AppSettings& s) { s.log_max_file_mb = mb; });
-                    }),
+                    })
+                    .With(is_compact ? Frame{} : Frame{.width = 248.0F}),
             }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center))));
 
         std::vector<View> path_rows;
@@ -430,13 +463,23 @@ export View SettingsDialogContent(
 
         std::vector<View> about_rows;
         about_rows.push_back(
-            Column {
-                Text(app::strings::settings_about_body)
-                    .Style({Font::System(13.0F), colors.on_surface}),
-                Text("Paniterm v0.2.3  ·  libssh2 " + pssh::Libssh2Version())
-                    .Style({Font::Monospace(12.0F), colors.on_surface_variant}),
-            }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(4.0F),
-                   CrossAlign(CrossAxisAlignment::Stretch)));
+            Row {
+                Row {
+                    GlyphIcon(IconGlyph::BrandMark, 20.0F, colors.primary),
+                }.With(
+                    Frame{.width = 38.0F, .height = 38.0F},
+                    MainAlign(MainAxisAlignment::Center),
+                    CrossAlign(CrossAxisAlignment::Center),
+                    CornerRadius(9.0F),
+                    Background(colors.primary_container)),
+                Column {
+                    Text(app::strings::settings_about_body)
+                        .Style({Font::System(13.0F), colors.on_surface}),
+                    Text("Paniterm v0.2.3  ·  libssh2 " + pssh::Libssh2Version())
+                        .Style({Font::Monospace(11.5F), colors.on_surface_variant}),
+                }.With(Grow(1.0F), Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(12.0F),
+                   CrossAlign(CrossAxisAlignment::Center)));
 
         right_content = Column {
             SettingSectionGroup(app::strings::settings_shortcuts_title, std::move(shortcut_rows)),
@@ -447,36 +490,37 @@ export View SettingsDialogContent(
     View body_view;
     if (is_compact) {
         body_view = Column {
-            SegmentedButton(
-                std::vector<StringVariant>{
-                    app::strings::settings_cat_general,
-                    app::strings::settings_cat_connection,
-                    app::strings::settings_cat_security,
-                    app::strings::settings_cat_shortcuts,
+            GlyphSegmentedBar(
+                std::vector<GlyphSegmentItem>{
+                    {.label = app::strings::settings_cat_general},
+                    {.label = app::strings::settings_cat_connection},
+                    {.label = app::strings::settings_cat_security},
+                    {.label = app::strings::settings_cat_shortcuts},
                 },
-                active_cat)
-                .OnChanged([category](std::size_t idx) { category = idx; }),
-            ScrollView(right_content)
-                .With(Grow(1.0F), ScrollBar{}),
+                active_cat,
+                [category](std::size_t idx) { category = idx; }),
+            ScrollPane(right_content, 520.0F)
+                .With(Grow(1.0F)),
         }.With(Grow(1.0F), Spacing(12.0F), CrossAlign(CrossAxisAlignment::Stretch));
     } else {
         View nav_rail = Column {
-            CategoryNavItem(app::strings::settings_cat_general, active_cat == 0U, [category] { category = 0U; }).Key("cat0"),
-            CategoryNavItem(app::strings::settings_cat_connection, active_cat == 1U, [category] { category = 1U; }).Key("cat1"),
-            CategoryNavItem(app::strings::settings_cat_security, active_cat == 2U, [category] { category = 2U; }).Key("cat2"),
-            CategoryNavItem(app::strings::settings_cat_shortcuts, active_cat == 3U, [category] { category = 3U; }).Key("cat3"),
+            CategoryNavItem(IconGlyph::Sun, app::strings::settings_cat_general, active_cat == 0U, [category] { category = 0U; }).Key("cat0"),
+            CategoryNavItem(IconGlyph::Connect, app::strings::settings_cat_connection, active_cat == 1U, [category] { category = 1U; }).Key("cat1"),
+            CategoryNavItem(IconGlyph::Shield, app::strings::settings_cat_security, active_cat == 2U, [category] { category = 2U; }).Key("cat2"),
+            CategoryNavItem(IconGlyph::Terminal, app::strings::settings_cat_shortcuts, active_cat == 3U, [category] { category = 3U; }).Key("cat3"),
             Spacer().With(Grow(1.0F)),
-        }.With(Frame{.width = 168.0F}, Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
+        }.With(Frame{.width = 176.0F}, Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
 
         body_view = Row {
             std::move(nav_rail),
             Divider(Axis::Vertical),
-            ScrollView(
+            ScrollPane(
                 Column {
                     right_content,
                 }.With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
-                       CrossAlign(CrossAxisAlignment::Stretch)))
-                .With(Grow(1.0F), ScrollBar{}),
+                       CrossAlign(CrossAxisAlignment::Stretch)),
+                520.0F)
+                .With(Grow(1.0F)),
         }.With(Grow(1.0F), Spacing(14.0F), CrossAlign(CrossAxisAlignment::Stretch));
     }
 
@@ -484,7 +528,8 @@ export View SettingsDialogContent(
         DialogHeader(
             app::strings::settings_title,
             dismiss_dialog,
-            ActionButton(app::strings::settings_reset, request_defaults_reset, ActionTone::Secondary)),
+            ActionButton(app::strings::settings_reset, request_defaults_reset, ActionTone::Ghost),
+            IconGlyph::Settings),
         std::move(body_view),
         {},
         DialogSize::Large,

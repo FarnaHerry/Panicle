@@ -8,7 +8,9 @@ import paniterm.settings;
 import paniterm.ssh;
 import paniterm.workspace;
 import paniterm.ui.connect;
+import paniterm.ui.icons;
 import paniterm.ui.kit;
+import paniterm.ui.palette;
 import paniterm.ui.windows;
 
 using namespace huxerui;
@@ -43,6 +45,7 @@ View TunnelsBody(
     std::function<void()> on_changed = {}) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const TaskScope tasks = UseTaskScope();
     const ToastHandle toast = UseToast();
 
@@ -85,6 +88,7 @@ View TunnelsBody(
         const std::string err_str = (running && !act_it->last_error.empty()) ? act_it->last_error : std::string{};
         row_views.push_back(Column {
             Row {
+                StatusDot(running ? pal.success : colors.on_surface_variant, 7.5F),
                 Column {
                     Text(FormatTunnelRule(rule) + status_str)
                         .Style({Font::Monospace(12.0F), colors.on_surface})
@@ -116,9 +120,10 @@ View TunnelsBody(
                         });
                     },
                     running ? ActionTone::Danger : ActionTone::Secondary),
-                IconButton(app::images::icon_delete, app::strings::action_delete)
-                    .With(Tooltip(app::strings::action_delete))
-                    .OnClick([manager, tasks, rules, sync_active, rule_id = rule.id, running] {
+                IconActionButton(
+                    IconGlyph::Delete,
+                    app::strings::action_delete,
+                    [manager, tasks, rules, sync_active, rule_id = rule.id, running] {
                         rules.Update([rule_id](std::vector<pssh::SshTunnelRule>& list) {
                             std::erase_if(list, [&](const pssh::SshTunnelRule& item) { return item.id == rule_id; });
                         });
@@ -128,43 +133,64 @@ View TunnelsBody(
                                 sync_active();
                             });
                         }
-                    }),
+                    },
+                    IconButtonSize::Compact,
+                    false,
+                    true,
+                    true),
             }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
-        }.With(Padding(10.0F), CornerRadius(theme.shapes.small), Background(colors.surface_container))
+        }.With(Padding(11.0F), CornerRadius(theme.shapes.medium), Background(colors.surface_container),
+               Border{pal.border_subtle, 1.0F})
          .Key(rule.id));
     }
     if (row_views.empty()) {
         row_views.push_back(
-            Text(app::strings::tunnel_empty).Style({Font::System(12.5F), colors.on_surface_variant}));
+            Text(app::strings::tunnel_empty)
+                .Style({Font::System(12.5F), colors.on_surface_variant})
+                .With(Padding(EdgeInsets::Symmetric(4.0F, 8.0F))));
     }
 
     const bool is_local = draft.kind == pssh::TunnelKind::LocalForward;
     return Column {
         standalone_window
             ? Row {
+                  Row {
+                      GlyphIcon(IconGlyph::Network, 15.0F, colors.primary),
+                  }.With(
+                      Frame{.width = 28.0F, .height = 28.0F},
+                      MainAlign(MainAxisAlignment::Center),
+                      CrossAlign(CrossAxisAlignment::Center),
+                      CornerRadius(7.0F),
+                      Background(colors.primary_container)),
                   Text(app::strings::tunnels_title)
-                      .Style({Font::System(17.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                      .Style({Font::System(16.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                       .With(Grow(1.0F)),
-                  IconButton(app::images::icon_refresh, app::strings::discover_refresh)
-                      .With(Tooltip(app::strings::discover_refresh))
-                      .OnClick([sync_active] { sync_active(); }),
-              }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center))
+                  IconActionButton(
+                      IconGlyph::Refresh,
+                      app::strings::discover_refresh,
+                      [sync_active] { sync_active(); },
+                      IconButtonSize::Toolbar),
+              }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center))
             : Row {
                   Spacer().With(Grow(1.0F)),
-                  IconButton(app::images::icon_refresh, app::strings::discover_refresh)
-                      .With(Tooltip(app::strings::discover_refresh))
-                      .OnClick([sync_active] { sync_active(); }),
+                  IconActionButton(
+                      IconGlyph::Refresh,
+                      app::strings::discover_refresh,
+                      [sync_active] { sync_active(); },
+                      IconButtonSize::Toolbar),
               }.With(CrossAlign(CrossAxisAlignment::Center)),
-        ScrollView(Column(std::move(row_views)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-            .With(Grow(1.0F), ScrollBar{}),
+        ScrollPane(
+            Column(std::move(row_views)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            300.0F)
+            .With(Grow(1.0F)),
         Divider(),
-        SegmentedButton(
-            std::vector<StringVariant>{
-                app::strings::tunnel_kind_local,
-                app::strings::tunnel_kind_socks5,
+        GlyphSegmentedBar(
+            std::vector<GlyphSegmentItem>{
+                {.label = app::strings::tunnel_kind_local},
+                {.label = app::strings::tunnel_kind_socks5},
             },
-            is_local ? std::size_t{0} : std::size_t{1})
-            .OnChanged([draft_state](std::size_t idx) {
+            is_local ? std::size_t{0} : std::size_t{1},
+            [draft_state](std::size_t idx) {
                 draft_state.Update([idx](TunnelDialogDraft& d) {
                     if (idx == 0) {
                         d.kind = pssh::TunnelKind::LocalForward;
@@ -194,7 +220,7 @@ View TunnelsBody(
                     draft_state.Update([v](TunnelDialogDraft& d) { d.listen_port = v; });
                 })
                 .With(Frame{.width = 96.0F}),
-        }.With(Spacing(theme.spacing.small)),
+        }.With(Spacing(8.0F)),
         is_local
             ? View(Row {
                   TextField(draft.target_host)
@@ -211,7 +237,7 @@ View TunnelsBody(
                           draft_state.Update([v](TunnelDialogDraft& d) { d.target_port = v; });
                       })
                       .With(Frame{.width = 96.0F}),
-              }.With(Spacing(theme.spacing.small)))
+              }.With(Spacing(8.0F)))
             : View{},
         Row {
             Spacer().With(Grow(1.0F)),
@@ -251,7 +277,7 @@ View TunnelsBody(
     }.With(
         Grow(1.0F),
         standalone_window ? Padding(EdgeInsets::All(20.0F)) : Padding(EdgeInsets::All(0.0F)),
-        Spacing(theme.spacing.small + 4.0F),
+        Spacing(12.0F),
         CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -265,11 +291,11 @@ export void ShowTunnelsDialog(
          initial_rules = std::move(initial_rules),
          on_changed = std::move(on_changed)](DialogContext ctx) -> View {
             return DialogScaffold(
-                DialogHeader(app::strings::tunnels_title, [ctx] { (void)ctx.Dismiss(); }),
+                DialogHeader(app::strings::tunnels_title, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Network),
                 TunnelsBody(manager, initial_rules, false, on_changed),
                 {},
                 DialogSize::Form,
-                490.0F);
+                500.0F);
         });
 }
 
@@ -297,7 +323,7 @@ export void OpenTunnelsWindow(
         settings_state,
         WindowOptions{
             .title = title,
-            .initial_size = {520.0F, 500.0F},
+            .initial_size = {540.0F, 520.0F},
             .minimum_size = Size{400.0F, 380.0F},
         },
         [manager = std::move(manager),

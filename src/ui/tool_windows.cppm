@@ -37,7 +37,7 @@ View ToolWindowRoot(
             }.With(
                 Grow(1.0F),
                 CrossAlign(CrossAxisAlignment::Stretch),
-                Background(BuildPanitermThemeSpec(brightness).colors.surface)),
+                Background(BuildPanitermThemeSpec(brightness).colors.surface_container_low)),
         });
 }
 

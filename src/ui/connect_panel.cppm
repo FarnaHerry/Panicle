@@ -8,7 +8,9 @@ import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.transport;
+import paniterm.ui.icons;
 import paniterm.ui.kit;
+import paniterm.ui.palette;
 
 using namespace huxerui;
 namespace pssh = paniterm::ssh;
@@ -514,7 +516,7 @@ View PasswordPromptContent(
         finish(std::nullopt);
     };
     return DialogScaffold(
-        DialogHeader(app::strings::prompt_auth_title, cancel),
+        DialogHeader(app::strings::prompt_auth_title, cancel, {}, IconGlyph::Lock),
         Column {
             Text(StringVariant::Format(app::strings::prompt_auth_body, target_label))
                 .Style({Font::System(13.0F), UseTheme().colors.on_surface_variant}),
@@ -526,7 +528,7 @@ View PasswordPromptContent(
                 .OnSubmitted(submit),
         }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
         DialogActionsBar({
-            ActionButton(app::strings::action_cancel, cancel, ActionTone::Secondary),
+            ActionButton(app::strings::action_cancel, cancel, ActionTone::Ghost),
             ActionButton(app::strings::action_confirm, submit, ActionTone::Primary),
         }),
         DialogSize::Compact);
@@ -562,51 +564,65 @@ export Task<std::optional<std::string>> PromptPasswordAsync(
 }
 
 struct HostDisplaySummary {
-    ImageVariant icon = app::images::icon_connect;
+    IconGlyph icon = IconGlyph::Connect;
+    Color accent;
+    std::string badge;
     std::string title;
     std::string subtitle;
 };
 
-HostDisplaySummary DescribeSavedHost(const ps::SavedHost& h) {
-    HostDisplaySummary out{.title = h.name};
+HostDisplaySummary DescribeSavedHost(
+    const ps::SavedHost& h,
+    const ColorScheme& colors,
+    const PanitermPalette& pal) {
+    HostDisplaySummary out{.accent = colors.primary, .badge = "SSH", .title = h.name};
     if (h.protocol == ps::SessionProtocol::Serial && h.serial_config.has_value()) {
-        out.icon = app::images::icon_serial;
+        out.icon = IconGlyph::Serial;
+        out.accent = pal.warning;
+        out.badge = "SER";
         if (out.title.empty()) out.title = h.serial_config->port_name;
-        out.subtitle = h.serial_config->port_name + " · " + std::to_string(h.serial_config->baud_rate) + " baud";
+        out.subtitle = h.serial_config->port_name + " · " + std::to_string(h.serial_config->baud_rate);
     } else if (IsTcpProto(h.protocol) && h.tcp_config.has_value()) {
-        out.icon = h.protocol == ps::SessionProtocol::TlsTcp
-            ? ImageVariant(app::images::icon_lock)
-            : ImageVariant(app::images::icon_network);
+        const bool is_tls = h.protocol == ps::SessionProtocol::TlsTcp;
+        out.icon = is_tls ? IconGlyph::Lock : IconGlyph::Network;
+        out.accent = is_tls ? pal.accent_violet : colors.secondary;
+        out.badge = is_tls ? "TLS" : (h.protocol == ps::SessionProtocol::RawTcp ? "TCP" : "TEL");
         if (out.title.empty()) out.title = h.tcp_config->host + ":" + std::to_string(h.tcp_config->port);
-        const std::string tag = h.protocol == ps::SessionProtocol::TlsTcp
-            ? "TLS"
-            : (h.protocol == ps::SessionProtocol::RawTcp ? "TCP" : "Telnet");
-        out.subtitle = tag + " · " + h.tcp_config->host + ":" + std::to_string(h.tcp_config->port);
+        out.subtitle = h.tcp_config->host + ":" + std::to_string(h.tcp_config->port);
     } else if (h.protocol == ps::SessionProtocol::UnixSocket && h.unix_socket_config.has_value()) {
-        out.icon = app::images::icon_socket;
+        out.icon = IconGlyph::Socket;
+        out.accent = colors.secondary;
+        out.badge = "UNIX";
         if (out.title.empty()) out.title = h.unix_socket_config->socket_path;
-        out.subtitle = "Unix · " + h.unix_socket_config->socket_path;
+        out.subtitle = h.unix_socket_config->socket_path;
     } else if (h.protocol == ps::SessionProtocol::Container && h.container_config.has_value()) {
-        out.icon = app::images::icon_container;
+        out.icon = IconGlyph::Container;
+        out.accent = pal.accent_cyan;
+        out.badge = h.container_config->runtime == pt::ContainerRuntime::Podman ? "POD" : "DKR";
         if (out.title.empty()) out.title = h.container_config->container_name;
-        const std::string rt = h.container_config->runtime == pt::ContainerRuntime::Podman ? "Podman" : "Docker";
-        out.subtitle = rt + " · " + h.container_config->container_name;
+        out.subtitle = h.container_config->container_name;
     } else if (h.protocol == ps::SessionProtocol::Wsl && h.wsl_config.has_value()) {
-        out.icon = app::images::icon_terminal;
+        out.icon = IconGlyph::Terminal;
+        out.accent = pal.success;
+        out.badge = "WSL";
         if (out.title.empty()) out.title = h.wsl_config->distro;
-        out.subtitle = "WSL · " + h.wsl_config->distro;
+        out.subtitle = h.wsl_config->distro;
     } else {
-        out.icon = (h.protocol == ps::SessionProtocol::Sftp)
-            ? ImageVariant(app::images::icon_sftp)
-            : ImageVariant(app::images::icon_connect);
+        const bool is_sftp = h.protocol == ps::SessionProtocol::Sftp;
+        out.icon = is_sftp ? IconGlyph::Sftp : IconGlyph::Connect;
+        out.accent = is_sftp ? pal.accent_cyan : colors.primary;
+        out.badge = is_sftp ? "SFTP" : "SSH";
         if (out.title.empty()) out.title = h.username + "@" + h.host;
-        out.subtitle = (h.protocol == ps::SessionProtocol::Sftp ? std::string("SFTP · ") : std::string{}) +
-                       h.username + "@" + h.host + ":" + std::to_string(h.port);
-        if (!h.jump_host_id.empty()) out.subtitle += "  -> jump";
-        if (!h.tunnels.empty()) out.subtitle += "  · " + std::to_string(h.tunnels.size()) + " tun";
+        out.subtitle = h.username + "@" + h.host + ":" + std::to_string(h.port);
+        if (!h.jump_host_id.empty()) out.subtitle += " · jump";
+        if (!h.tunnels.empty()) out.subtitle += " · " + std::to_string(h.tunnels.size()) + " tun";
     }
-    if (!h.group.empty()) out.subtitle = "[" + h.group + "] " + out.subtitle;
     return out;
+}
+
+Color SidebarAlpha(Color c, float alpha) noexcept {
+    c.alpha = alpha;
+    return c;
 }
 
 [[huxerui::composable]]
@@ -618,6 +634,7 @@ export View ConnectSidebar(
     std::function<void(std::string)> on_delete_host) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const DialogHandle dialogs = UseDialog();
     const ToastHandle toast = UseToast();
     const MenuHandle menu = UseMenu();
@@ -664,7 +681,7 @@ export View ConnectSidebar(
     std::vector<View> host_rows;
     for (const auto& h : hosts) {
         if (!ps::HostMatchesFilter(h, search_text, active_group)) continue;
-        const HostDisplaySummary summary = DescribeSavedHost(h);
+        const HostDisplaySummary summary = DescribeSavedHost(h, colors, pal);
         auto launch_host = [saved_hosts, h, on_connect, on_edit_host] {
             if ((h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
                 (h.auth == pssh::AuthMethod::Password || h.auth == pssh::AuthMethod::KeyboardInteractive)) {
@@ -674,84 +691,134 @@ export View ConnectSidebar(
             on_connect(BuildConnectRequestFromSaved(h, QuickConnectForm{}, saved_hosts.Get()));
         };
 
-        host_rows.push_back(Column {
+        host_rows.push_back(
             Row {
                 Row {
-                    Image(summary.icon)
-                        .Tint(colors.primary)
-                        .With(Frame{.width = 14.0F, .height = 14.0F}),
-                    Text(summary.title)
-                        .Style({Font::System(13.0F).WithWeight(FontWeight::Medium), colors.on_surface})
-                        .LineLimit(1)
-                        .With(Grow(1.0F)),
+                    Row {
+                        GlyphIcon(summary.icon, 14.0F, summary.accent),
+                    }.With(
+                        Frame{.width = 28.0F, .height = 28.0F},
+                        MainAlign(MainAxisAlignment::Center),
+                        CrossAlign(CrossAxisAlignment::Center),
+                        CornerRadius(7.0F),
+                        Background(SidebarAlpha(summary.accent, 0.14F))),
+                    Column {
+                        Row {
+                            Text(summary.title)
+                                .Style({Font::System(13.0F).WithWeight(FontWeight::Medium), colors.on_surface})
+                                .LineLimit(1)
+                                .With(Grow(1.0F)),
+                            ProtocolBadge(summary.badge, summary.accent, SidebarAlpha(summary.accent, 0.13F)),
+                        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+                        Text(h.group.empty() ? summary.subtitle : ("[" + h.group + "] " + summary.subtitle))
+                            .Style({Font::Monospace(10.5F), colors.on_surface_variant})
+                            .LineLimit(1),
+                    }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
                 }
                     .With(
                         Grow(1.0F),
                         Padding(EdgeInsets::Symmetric(6.0F, 5.0F)),
-                        Spacing(6.0F),
+                        Spacing(9.0F),
                         CrossAlign(CrossAxisAlignment::Center),
-                        CornerRadius(6.0F),
+                        CornerRadius(7.0F),
                         Indication{
-                            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.0F}},
+                            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{7.0F}},
                             .hover = IndicationLayer{
-                                .fill = colors.surface_container_high,
+                                .fill = SidebarAlpha(colors.on_surface, 0.05F),
                                 .placement = IndicationPlacement::BehindContent,
                             },
                             .press = IndicationLayer{
-                                .fill = colors.surface_container_highest,
+                                .fill = SidebarAlpha(colors.on_surface, 0.10F),
                                 .placement = IndicationPlacement::BehindContent,
                             },
                         })
                     .OnClick(launch_host),
-                IconButton(app::images::icon_edit, app::strings::action_edit)
-                    .With(Tooltip(app::strings::action_edit))
-                    .OnClick([on_edit_host, h] {
-                        if (on_edit_host) on_edit_host(h);
-                    }),
-                IconButton(app::images::icon_delete, app::strings::action_delete)
-                    .With(Tooltip(app::strings::action_delete))
-                    .OnClick([request_delete_host, h, title = summary.title] {
-                        request_delete_host(h, title);
-                    }),
-            }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
-            Text(summary.subtitle)
-                .Style({Font::Monospace(10.5F), colors.on_surface_variant})
-                .LineLimit(1)
-                .With(Padding(EdgeInsets{.left = 6.0F})),
-        }
-            .With(Padding(6.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch),
-                  CornerRadius(8.0F), Background(colors.surface_container))
-            .On<ViewEvents::ContextMenuRequested>(
-                [menu, launch_host, on_edit_host, request_delete_host, h, title = summary.title](Point pos) {
-                    std::vector<MenuEntry> entries;
-                    entries.emplace_back(MenuItem(app::images::icon_connect, app::strings::action_ssh_connect, launch_host));
-                    if (on_edit_host) {
-                        entries.emplace_back(MenuItem(app::images::icon_edit, app::strings::action_edit, [on_edit_host, h] {
-                            on_edit_host(h);
-                        }));
-                    }
-                    entries.emplace_back(MenuSection{});
-                    entries.emplace_back(MenuItem(app::images::icon_delete, app::strings::action_delete,
-                                                  [request_delete_host, h, title] {
-                                                      request_delete_host(h, title);
-                                                  }));
-                    menu.ShowAt(pos, std::move(entries));
-                })
-            .Key(h.id));
+                Column {
+                    IconActionButton(
+                        IconGlyph::Edit,
+                        app::strings::action_edit,
+                        [on_edit_host, h] {
+                            if (on_edit_host) on_edit_host(h);
+                        },
+                        IconButtonSize::Compact),
+                    IconActionButton(
+                        IconGlyph::Delete,
+                        app::strings::action_delete,
+                        [request_delete_host, h, title = summary.title] {
+                            request_delete_host(h, title);
+                        },
+                        IconButtonSize::Compact,
+                        false,
+                        true,
+                        true),
+                }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
+            }
+                .With(
+                    Padding(EdgeInsets{.top = 4.0F, .right = 6.0F, .bottom = 4.0F, .left = 4.0F}),
+                    Spacing(4.0F),
+                    CrossAlign(CrossAxisAlignment::Center),
+                    CornerRadius(9.0F),
+                    Background(colors.surface_container),
+                    Border{pal.border_subtle, 1.0F})
+                .On<ViewEvents::ContextMenuRequested>(
+                    [menu, launch_host, on_edit_host, request_delete_host, h, title = summary.title](Point pos) {
+                        std::vector<MenuEntry> entries;
+                        entries.emplace_back(MenuItem(app::strings::action_ssh_connect, launch_host));
+                        if (on_edit_host) {
+                            entries.emplace_back(MenuItem(app::strings::action_edit, [on_edit_host, h] {
+                                on_edit_host(h);
+                            }));
+                        }
+                        entries.emplace_back(MenuSection{});
+                        entries.emplace_back(MenuItem(app::strings::action_delete,
+                                                      [request_delete_host, h, title] {
+                                                          request_delete_host(h, title);
+                                                      }));
+                        menu.ShowAt(pos, std::move(entries));
+                    })
+                .Key(h.id));
     }
 
     if (host_rows.empty()) {
-        host_rows.push_back(Column {
-            Text(app::strings::empty_saved_hosts)
-                .Style({Font::System(12.5F), colors.on_surface_variant}),
-            on_add_session
-                ? View(ActionButton(app::strings::action_add_session, on_add_session, ActionTone::Primary))
-                : View{},
-        }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Start)));
+        host_rows.push_back(
+            Column {
+                Row {
+                    GlyphIcon(IconGlyph::Terminal, 20.0F, colors.primary),
+                }.With(
+                    Frame{.width = 40.0F, .height = 40.0F},
+                    MainAlign(MainAxisAlignment::Center),
+                    CrossAlign(CrossAxisAlignment::Center),
+                    CornerRadius(10.0F),
+                    Background(colors.primary_container)),
+                Text(app::strings::empty_saved_hosts)
+                    .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface}),
+                Text(app::strings::empty_saved_hosts_hint)
+                    .Style({Font::System(11.5F), colors.on_surface_variant})
+                    .Align(TextAlign::Center),
+                on_add_session
+                    ? View(ActionButton(app::strings::action_add_session, on_add_session, ActionTone::Primary))
+                    : View{},
+            }.With(
+                Padding(EdgeInsets::Symmetric(16.0F, 22.0F)),
+                Spacing(10.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                CornerRadius(10.0F),
+                Background(colors.surface_container),
+                Border{pal.border_subtle, 1.0F}));
     }
 
     return Column {
-        Text(app::strings::section_saved_hosts, TextRole::Title),
+        Row {
+            Text(app::strings::section_saved_hosts)
+                .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                .With(Grow(1.0F)),
+            !hosts.empty()
+                ? ProtocolBadge(std::to_string(hosts.size()), colors.on_surface_variant, colors.surface_container_high)
+                : View{},
+            on_add_session
+                ? IconActionButton(IconGlyph::Add, app::strings::action_add_session, on_add_session, IconButtonSize::Compact)
+                : View{},
+        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         TextField(search_input.Get())
             .Placeholder(app::strings::field_search)
             .Variant(TextFieldVariant::Outlined)
@@ -759,12 +826,17 @@ export View ConnectSidebar(
                 search_input.Update([v](TextEditingValue& cur) { cur = v; });
             }),
         !group_chips.empty()
-            ? Flow(std::move(group_chips)).With(Spacing(4.0F))
+            ? Flow(std::move(group_chips)).With(Spacing(5.0F))
             : View{},
-        ScrollView(Column(std::move(host_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-            .With(Grow(1.0F), ScrollBar{}),
-    }.With(Padding(theme.spacing.medium), Spacing(theme.spacing.small),
-           CrossAlign(CrossAxisAlignment::Stretch), Background(colors.surface_container_low));
+        ScrollPane(
+            Column(std::move(host_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            420.0F)
+            .With(Grow(1.0F)),
+    }.With(
+        Padding(EdgeInsets::All(12.0F)),
+        Spacing(10.0F),
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Background(colors.surface_container_low));
 }
 
 } // namespace paniterm::ui

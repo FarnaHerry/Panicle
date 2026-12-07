@@ -6,7 +6,9 @@ import app.resources;
 import paniterm.log;
 import paniterm.ssh;
 import paniterm.workspace;
+import paniterm.ui.icons;
 import paniterm.ui.kit;
+import paniterm.ui.palette;
 
 using namespace huxerui;
 namespace pssh = paniterm::ssh;
@@ -375,7 +377,7 @@ View NewFolderDialogContent(
     };
 
     return DialogScaffold(
-        DialogHeader(app::strings::sftp_mkdir, [ctx] { (void)ctx.Dismiss(); }),
+        DialogHeader(app::strings::sftp_mkdir, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Folder),
         Column {
             TextField(name_input.Get())
                 .Placeholder(app::strings::sftp_folder_name)
@@ -391,7 +393,7 @@ View NewFolderDialogContent(
                 : View{},
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
         DialogActionsBar({
-            ActionButton(app::strings::action_cancel, [ctx] { (void)ctx.Dismiss(); }, ActionTone::Secondary),
+            ActionButton(app::strings::action_cancel, [ctx] { (void)ctx.Dismiss(); }, ActionTone::Ghost),
             ActionButton(app::strings::sftp_mkdir, submit, ActionTone::Primary),
         }),
         DialogSize::Compact);
@@ -440,7 +442,7 @@ View RenameEntryDialogContent(
     };
 
     return DialogScaffold(
-        DialogHeader(app::strings::sftp_rename, [ctx] { (void)ctx.Dismiss(); }),
+        DialogHeader(app::strings::sftp_rename, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Edit),
         Column {
             TextField(name_input.Get())
                 .Placeholder(app::strings::sftp_rename_placeholder)
@@ -456,7 +458,7 @@ View RenameEntryDialogContent(
                 : View{},
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
         DialogActionsBar({
-            ActionButton(app::strings::action_cancel, [ctx] { (void)ctx.Dismiss(); }, ActionTone::Secondary),
+            ActionButton(app::strings::action_cancel, [ctx] { (void)ctx.Dismiss(); }, ActionTone::Ghost),
             ActionButton(app::strings::sftp_rename, submit, ActionTone::Primary),
         }),
         DialogSize::Compact);
@@ -495,6 +497,7 @@ export View SftpPanel(
     std::string initial_path = ".") {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const auto registry = UseService<SftpStoreRegistry>();
     const std::shared_ptr<SftpBrowserStore> store = registry->GetOrCreate(tab_id);
     const State<std::uint64_t> rev = UseState(std::uint64_t{0});
@@ -543,27 +546,27 @@ export View SftpPanel(
             ? StringVariant(app::strings::sftp_dir_badge)
             : (is_file ? StringVariant(FormatByteSize(entry.size))
                        : StringVariant(app::strings::sftp_link_badge));
-        const ImageVariant item_icon = is_dir ? ImageVariant(app::images::icon_folder)
-                                              : ImageVariant(app::images::icon_sftp);
 
         View row_label = Row {
-            Image(item_icon)
-                .Tint(is_dir ? colors.primary : colors.on_surface_variant)
-                .With(Frame{.width = 16.0F, .height = 16.0F}),
+            GlyphIcon(
+                is_dir ? IconGlyph::Folder : IconGlyph::File,
+                15.0F,
+                is_dir ? colors.primary : (is_link ? pal.accent_cyan : colors.on_surface_variant)),
             Text(entry.name)
-                .Style({Font::System(13.0F), colors.on_surface})
+                .Style({Font::System(12.5F).WithWeight(is_dir ? FontWeight::Medium : FontWeight::Regular),
+                        colors.on_surface})
                 .LineLimit(1)
                 .With(Grow(1.0F)),
             Text(badge)
-                .Style({Font::Monospace(11.0F), colors.on_surface_variant}),
+                .Style({Font::Monospace(10.5F), colors.on_surface_variant}),
         }.With(
             Grow(1.0F),
             Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
             Spacing(8.0F),
             CrossAlign(CrossAxisAlignment::Center),
-            CornerRadius(theme.shapes.small),
+            CornerRadius(6.0F),
             Indication{
-                .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+                .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.0F}},
                 .hover = IndicationLayer{
                     .fill = SftpAlpha(colors.on_surface, 0.06F),
                     .placement = IndicationPlacement::BehindContent,
@@ -583,20 +586,25 @@ export View SftpPanel(
         entry_rows.push_back(Row {
             std::move(row_label),
             (is_file || is_link)
-                ? View(IconButton(app::images::icon_download, app::strings::sftp_download)
-                           .With(Tooltip(app::strings::sftp_download))
-                           .OnClick([sftp, store, picker, application, app_tasks, window, toast, entry] {
-                               StartDownloadEntry(sftp, store, picker, application, app_tasks, window, toast, entry);
-                           }))
+                ? IconActionButton(
+                      IconGlyph::Download,
+                      app::strings::sftp_download,
+                      [sftp, store, picker, application, app_tasks, window, toast, entry] {
+                          StartDownloadEntry(sftp, store, picker, application, app_tasks, window, toast, entry);
+                      },
+                      IconButtonSize::Compact)
                 : View{},
-            IconButton(app::images::icon_edit, app::strings::sftp_rename)
-                .With(Tooltip(app::strings::sftp_rename))
-                .OnClick([dialogs, sftp, store, tasks, toast, entry] {
+            IconActionButton(
+                IconGlyph::Edit,
+                app::strings::sftp_rename,
+                [dialogs, sftp, store, tasks, toast, entry] {
                     PromptRenameEntry(dialogs, sftp, store, tasks, toast, entry);
-                }),
-            IconButton(app::images::icon_delete, app::strings::action_delete)
-                .With(Tooltip(app::strings::action_delete))
-                .OnClick([dialogs, sftp, store, tasks, toast, entry, current_dir = cur.current_path] {
+                },
+                IconButtonSize::Compact),
+            IconActionButton(
+                IconGlyph::Delete,
+                app::strings::action_delete,
+                [dialogs, sftp, store, tasks, toast, entry, current_dir = cur.current_path] {
                     ShowConfirmDialog(
                         dialogs,
                         app::strings::confirm_delete_remote_title,
@@ -623,7 +631,11 @@ export View SftpPanel(
                             });
                         },
                         true);
-                }),
+                },
+                IconButtonSize::Compact,
+                false,
+                true,
+                true),
         }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)).Key(entry.full_path));
     }
 
@@ -642,34 +654,57 @@ export View SftpPanel(
             status_text = StringVariant(FormatByteSize(t.transferred));
         }
 
+        const Color dir_col = !t.error.empty()
+            ? colors.error
+            : (t.finished ? pal.success : colors.primary);
+
         transfer_rows.push_back(Row {
-            Text(std::string(t.upload ? "↑ " : "↓ ") + t.name).LineLimit(1).With(Grow(1.0F)),
+            GlyphIcon(t.upload ? IconGlyph::Upload : IconGlyph::Download, 13.0F, dir_col),
+            Text(t.name)
+                .Style({Font::System(12.0F), colors.on_surface})
+                .LineLimit(1)
+                .With(Grow(1.0F)),
             Text(std::move(status_text))
-                .Style({Font::Monospace(11.0F), t.error.empty() ? colors.on_surface_variant : colors.error}),
+                .Style({Font::Monospace(10.5F), t.error.empty() ? colors.on_surface_variant : colors.error}),
             (!t.finished && t.cancel_flag)
-                ? View(IconButton(app::images::icon_close, app::strings::sftp_cancel)
-                           .With(Tooltip(app::strings::sftp_cancel))
-                           .OnClick([flag = t.cancel_flag] {
-                               flag->store(true, std::memory_order_release);
-                           }))
+                ? IconActionButton(
+                      IconGlyph::Close,
+                      app::strings::sftp_cancel,
+                      [flag = t.cancel_flag] {
+                          flag->store(true, std::memory_order_release);
+                      },
+                      IconButtonSize::Compact)
                 : View{},
-        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)).Key(t.id));
+        }.With(
+            Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
+            Spacing(6.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            CornerRadius(6.0F),
+            Background(colors.surface_container))
+         .Key(t.id));
     }
 
     return Column {
         Row {
-            Text(app::strings::sftp_title, TextRole::Title).With(Grow(1.0F)),
-            IconButton(app::images::icon_up, app::strings::sftp_up)
-                .With(Tooltip(app::strings::sftp_up))
-                .OnClick([sftp, store, tasks, cur_path = cur.current_path] {
+            GlyphIcon(IconGlyph::Sftp, 15.0F, pal.accent_cyan),
+            Text(app::strings::sftp_title)
+                .Style({Font::System(13.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                .With(Grow(1.0F)),
+            IconActionButton(
+                IconGlyph::Up,
+                app::strings::sftp_up,
+                [sftp, store, tasks, cur_path = cur.current_path] {
                     RefreshRemoteDir(sftp, store, tasks, pssh::ParentRemotePath(cur_path));
-                }),
-            IconButton(app::images::icon_refresh, app::strings::sftp_refresh)
-                .With(Tooltip(app::strings::sftp_refresh))
-                .OnClick([sftp, store, tasks, cur_path = cur.current_path] {
+                },
+                IconButtonSize::Compact),
+            IconActionButton(
+                IconGlyph::Refresh,
+                app::strings::sftp_refresh,
+                [sftp, store, tasks, cur_path = cur.current_path] {
                     RefreshRemoteDir(sftp, store, tasks, cur_path);
-                }),
-        }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+                },
+                IconButtonSize::Compact),
+        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         Row {
             TextField(path_input.Get())
                 .Variant(TextFieldVariant::Outlined)
@@ -696,31 +731,39 @@ export View SftpPanel(
                     PromptNewFolder(dialogs, sftp, store, tasks, toast);
                 },
                 ActionTone::Secondary),
-        }.With(Spacing(theme.spacing.small)),
+        }.With(Spacing(8.0F)),
         !cur.error.empty()
             ? View(Text(cur.error).Style({Font::System(12.0F), colors.error}))
             : View{},
         Text(app::strings::sftp_drop_hint)
             .Style({Font::System(11.0F), colors.on_surface_variant}),
-        ScrollView(Column(std::move(entry_rows)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-            .With(Grow(1.0F), ScrollBar{}),
+        ScrollPane(
+            Column(std::move(entry_rows)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            400.0F)
+            .With(Grow(1.0F)),
         Divider(),
         Row {
-            Text(app::strings::sftp_transfers, TextRole::Label).With(Grow(1.0F)),
-            IconButton(app::images::icon_delete, app::strings::sftp_clear_done)
-                .With(Tooltip(app::strings::sftp_clear_done))
-                .OnClick([store] {
+            Text(app::strings::sftp_transfers)
+                .Style({Font::System(11.5F).WithWeight(FontWeight::SemiBold), colors.on_surface_variant})
+                .With(Grow(1.0F)),
+            IconActionButton(
+                IconGlyph::Delete,
+                app::strings::sftp_clear_done,
+                [store] {
                     std::erase_if(store->transfers, [](const TransferItem& item) { return item.finished; });
                     store->Notify();
-                }),
+                },
+                IconButtonSize::Compact),
         }.With(CrossAlign(CrossAxisAlignment::Center)),
-        ScrollView(Column(std::move(transfer_rows)).With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-            .With(Frame{.height = 120.0F}, ScrollBar{}),
+        ScrollPane(
+            Column(std::move(transfer_rows)).With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            120.0F)
+            .With(Frame{.height = 120.0F}),
     }
         .With(
             Grow(1.0F),
-            Padding(theme.spacing.medium),
-            Spacing(theme.spacing.small),
+            Padding(EdgeInsets::All(12.0F)),
+            Spacing(8.0F),
             CrossAlign(CrossAxisAlignment::Stretch),
             Background(colors.surface_container_low),
             FileDropTarget::Accepts())

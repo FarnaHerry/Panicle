@@ -13,7 +13,9 @@ import paniterm.single_instance;
 import paniterm.transport;
 import paniterm.workspace;
 import paniterm.ui.connect;
+import paniterm.ui.icons;
 import paniterm.ui.kit;
+import paniterm.ui.palette;
 import paniterm.ui.launcher;
 import paniterm.ui.session_dialog;
 import paniterm.ui.keys;
@@ -126,6 +128,16 @@ StringVariant FormatStatus(const ht::TerminalSnapshot& snap) {
     return {};
 }
 
+Color StatusIndicatorColor(
+    const ht::TerminalSnapshot& snap,
+    const ColorScheme& colors,
+    const pui::PanitermPalette& pal) noexcept {
+    if (snap.error || snap.status == ht::TerminalStatus::Failed) return colors.error;
+    if (snap.status == ht::TerminalStatus::Open) return pal.success;
+    if (snap.status == ht::TerminalStatus::Closing) return pal.warning;
+    return colors.on_surface_variant;
+}
+
 std::string BackendBadgeLabel(const ps::SessionTab& tab) {
     if (tab.kind == ps::SessionKind::Serial && tab.serial_config.has_value()) {
         return std::to_string(tab.serial_config->baud_rate) + " baud";
@@ -157,7 +169,7 @@ Color StatusBarAlpha(Color c, float alpha) noexcept {
 
 [[huxerui::composable]]
 View StatusBarAction(
-    ImageVariant icon,
+    pui::IconGlyph icon,
     StringResource label,
     bool active,
     std::function<void()> on_click) {
@@ -165,16 +177,17 @@ View StatusBarAction(
     const ColorScheme& colors = theme.colors;
     const Color fg = active ? colors.on_primary_container : colors.on_surface_variant;
     return Row {
-        Image(std::move(icon)).Tint(fg).With(Frame{.width = 13.0F, .height = 13.0F}),
+        pui::GlyphIcon(icon, 12.5F, fg),
         Text(label).Style({Font::System(11.5F).WithWeight(FontWeight::Medium), fg}),
     }.With(
-        Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
+        Padding(EdgeInsets::Symmetric(8.0F, 2.5F)),
         Spacing(5.0F),
         CrossAlign(CrossAxisAlignment::Center),
-        CornerRadius(6.0F),
+        CornerRadius(5.5F),
         Background(active ? colors.primary_container : Color::Transparent()),
+        Border{active ? StatusBarAlpha(colors.primary, 0.36F) : Color::Transparent(), active ? 1.0F : 0.0F},
         Indication{
-            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.0F}},
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{5.5F}},
             .hover = IndicationLayer{
                 .fill = active ? Color::Transparent() : StatusBarAlpha(colors.on_surface, 0.08F),
                 .placement = IndicationPlacement::BehindContent,
@@ -196,6 +209,8 @@ View SessionPane(
     std::function<void()> on_toggle_sftp,
     std::function<void()> on_open_tunnels) {
     const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const pui::PanitermPalette pal = pui::BuildPanitermPalette(theme.brightness);
     const bool compact = UseViewportClass() == ViewportClass::Compact;
     const ViewHandle focus = UseViewHandle();
     const TaskScope tasks = UseTaskScope();
@@ -218,30 +233,43 @@ View SessionPane(
         ht::Terminal(session, pui::BuildPanitermTerminalStyle(theme, terminal_font_size))
             .Key(tab.id)
             .With(Grow(1.0F), focus),
+        Divider(),
         Row {
-            Text(FormatStatus(snap)).Key("status").With(Grow(1.0F)),
+            pui::StatusDot(StatusIndicatorColor(snap, colors, pal), 7.0F),
+            Text(FormatStatus(snap))
+                .Style({Font::System(11.5F), colors.on_surface_variant})
+                .LineLimit(1)
+                .Key("status")
+                .With(Grow(1.0F)),
             (ended && can_reconnect && on_reconnect)
-                ? StatusBarAction(app::images::icon_reconnect, app::strings::tab_reconnect, false, on_reconnect)
+                ? StatusBarAction(pui::IconGlyph::Reconnect, app::strings::tab_reconnect, false, on_reconnect)
                       .Key("reconnect")
                 : View{},
             (tab.tunnels && on_open_tunnels)
-                ? StatusBarAction(app::images::icon_network, app::strings::action_tunnels,
+                ? StatusBarAction(pui::IconGlyph::Network, app::strings::action_tunnels,
                                   active_tunnels > 0, on_open_tunnels)
                       .Key("tunnels_btn")
                 : View{},
             (tab.sftp && on_toggle_sftp)
-                ? StatusBarAction(app::images::icon_sftp,
+                ? StatusBarAction(pui::IconGlyph::Sftp,
                                   tab.sftp_open ? app::strings::action_hide_sftp : app::strings::action_sftp,
                                   tab.sftp_open, on_toggle_sftp)
                       .Key("sftp_toggle")
                 : View{},
             compact
                 ? View{}
-                : View(Text(BackendBadgeLabel(tab)).Key("ssh_version")),
-            Text(dims).Key("dimensions"),
+                : View(Text(BackendBadgeLabel(tab))
+                           .Style({Font::Monospace(11.0F), colors.on_surface_variant})
+                           .Key("ssh_version")),
+            Text(dims)
+                .Style({Font::Monospace(11.0F), colors.on_surface_variant})
+                .Key("dimensions"),
         }.Key("status_bar")
-         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.small),
-               CrossAlign(CrossAxisAlignment::Center), Background(theme.colors.surface_container)),
+         .With(Frame{.min_height = 28.0F},
+               Padding(EdgeInsets::Symmetric(12.0F, 3.0F)),
+               Spacing(8.0F),
+               CrossAlign(CrossAxisAlignment::Center),
+               Background(colors.surface)),
     }.Key("session_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -250,25 +278,38 @@ View StandaloneSftpPane(
     const ps::SessionTab& tab,
     std::function<void()> on_open_tunnels) {
     const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const pui::PanitermPalette pal = pui::BuildPanitermPalette(theme.brightness);
     const bool compact = UseViewportClass() == ViewportClass::Compact;
     const std::size_t active_tunnels = tab.tunnels ? tab.tunnels->ListActiveTunnels().size() : 0;
     return Column {
         pui::SftpPanel(tab.id, tab.sftp, tab.default_remote_dir)
             .Key("sftp_full_" + std::to_string(tab.id))
             .With(Grow(1.0F)),
+        Divider(),
         Row {
-            Text(tab.title).Key("status").With(Grow(1.0F)),
+            pui::StatusDot(pal.accent_cyan, 7.0F),
+            Text(tab.title)
+                .Style({Font::System(11.5F), colors.on_surface_variant})
+                .LineLimit(1)
+                .Key("status")
+                .With(Grow(1.0F)),
             (tab.tunnels && on_open_tunnels)
-                ? StatusBarAction(app::images::icon_network, app::strings::action_tunnels,
+                ? StatusBarAction(pui::IconGlyph::Network, app::strings::action_tunnels,
                                   active_tunnels > 0, on_open_tunnels)
                       .Key("sftp_tunnels_btn")
                 : View{},
             compact
                 ? View{}
-                : View(Text(BackendBadgeLabel(tab)).Key("ssh_version")),
+                : View(Text(BackendBadgeLabel(tab))
+                           .Style({Font::Monospace(11.0F), colors.on_surface_variant})
+                           .Key("ssh_version")),
         }.Key("sftp_status_bar")
-         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.small),
-               CrossAlign(CrossAxisAlignment::Center), Background(theme.colors.surface_container)),
+         .With(Frame{.min_height = 28.0F},
+               Padding(EdgeInsets::Symmetric(12.0F, 3.0F)),
+               Spacing(8.0F),
+               CrossAlign(CrossAxisAlignment::Center),
+               Background(colors.surface)),
     }.Key("sftp_only_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -276,6 +317,7 @@ View StandaloneSftpPane(
 View Workspace(State<ps::AppSettings> settings_state) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const pui::PanitermPalette pal = pui::BuildPanitermPalette(theme.brightness);
     const ViewportClass viewport = UseViewportClass();
     const bool is_compact = viewport == ViewportClass::Compact;
     const ps::AppSettings& settings = settings_state;
@@ -285,7 +327,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const State<bool> compact_sidebar_open = UseState(false);
     const State<std::uint64_t> tunnel_revision = UseState(std::uint64_t{0});
     const State<std::vector<Frame>> split_frames = UseState(std::vector<Frame>{
-        {.width = 240.0F, .min_width = 180.0F, .max_width = 440.0F},
+        {.width = 256.0F, .min_width = 200.0F, .max_width = 440.0F},
         {.min_width = 320.0F},
     });
     const State<std::vector<Grow>> split_grows = UseState(std::vector<Grow>{Grow(0.0F), Grow(1.0F)});
@@ -524,9 +566,21 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 [open_tunnels_for, tab = *active] { open_tunnels_for(tab); });
         }
         return View(Column {
+              Row {
+                  pui::GlyphIcon(
+                      (active && !active->error.empty()) ? pui::IconGlyph::Shield : pui::IconGlyph::Terminal,
+                      22.0F,
+                      (active && !active->error.empty()) ? colors.error : colors.primary),
+              }.With(
+                  Frame{.width = 46.0F, .height = 46.0F},
+                  MainAlign(MainAxisAlignment::Center),
+                  CrossAlign(CrossAxisAlignment::Center),
+                  CornerRadius(12.0F),
+                  Background((active && !active->error.empty()) ? pal.danger_container : colors.primary_container)),
               Text(std::move(fallback_text))
-                  .Style({Font::System(14.0F),
-                          (active && !active->error.empty()) ? colors.error : colors.on_surface_variant}),
+                  .Style({Font::System(13.5F),
+                          (active && !active->error.empty()) ? colors.error : colors.on_surface_variant})
+                  .Align(TextAlign::Center),
               (active && !active->connecting && HasReconnectTarget(*active))
                   ? View(pui::ActionButton(
                              app::strings::tab_reconnect,
@@ -539,8 +593,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
                   : View{},
           }
               .Key("terminal_fallback")
-              .With(Grow(1.0F), Padding(24.0F), Spacing(theme.spacing.medium),
-                    MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)));
+              .With(Grow(1.0F), Padding(24.0F), Spacing(14.0F),
+                    MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
+                    Background(pal.terminal_bg)));
     }();
 
     View sidebar = pui::ConnectSidebar(
@@ -616,32 +671,57 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const std::size_t active_tunnel_count =
         has_tunnels ? active->tunnels->ListActiveTunnels().size() : 0;
 
+    View brand_anchor = Row {
+        pui::GlyphIcon(pui::IconGlyph::BrandMark, 18.0F, colors.primary),
+        is_compact
+            ? View{}
+            : View(Text(app::strings::app_title)
+                       .Style({Font::System(13.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})),
+    }.With(
+        Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
+        Spacing(7.0F),
+        CrossAlign(CrossAxisAlignment::Center));
+
+    View title_sep = Row {}.With(
+        Frame{.width = 1.0F, .height = 18.0F},
+        Background(pal.border_default));
+
     View left_action_group = Row {
+        std::move(brand_anchor),
+        std::move(title_sep),
         is_compact
             ? pui::ToolbarActionButton(
-                  app::images::icon_hosts,
+                  pui::IconGlyph::Hosts,
                   app::strings::action_toggle_sidebar,
                   [compact_sidebar_open] { compact_sidebar_open = !compact_sidebar_open.Get(); },
                   compact_sidebar_open.Get())
                   .Key("title_sidebar")
             : View{},
+        is_compact
+            ? pui::ToolbarActionButton(
+                  pui::IconGlyph::Add,
+                  app::strings::action_add_session,
+                  open_add_session,
+                  true)
+                  .Key("title_add_session")
+            : pui::ToolbarPillButton(
+                  pui::IconGlyph::Add,
+                  app::strings::action_add_session,
+                  open_add_session,
+                  true)
+                  .Key("title_add_session"),
         pui::ToolbarActionButton(
-            app::images::icon_add,
-            app::strings::action_add_session,
-            open_add_session)
-            .Key("title_add_session"),
-        pui::ToolbarActionButton(
-            app::images::icon_terminal,
+            pui::IconGlyph::Terminal,
             app::strings::action_local_shell,
             [tabs, tasks] { OpenLocalShellTab(tabs, tasks); })
             .Key("title_shell"),
         pui::ToolbarActionButton(
-            app::images::icon_key,
+            pui::IconGlyph::Key,
             app::strings::action_keys,
             open_keys_window)
             .Key("title_keys"),
         pui::ToolbarActionButton(
-            app::images::icon_network,
+            pui::IconGlyph::Network,
             app::strings::action_tunnels,
             [open_tunnels_for, tabs] {
                 if (const ps::SessionTab* cur_tab = tabs.Get().ActiveTab()) {
@@ -652,7 +732,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
             has_tunnels)
             .Key("title_tunnels"),
     }.Key("title_action_group")
-     .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+     .With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
 
     return ProvideEnvironment(
         std::move(drawer_env),
@@ -661,14 +741,14 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 std::move(left_action_group),
                 Spacer().Key("title_spacer").With(Grow(1.0F)),
                 pui::ToolbarActionButton(
-                    app::images::icon_settings,
+                    pui::IconGlyph::Settings,
                     app::strings::action_settings,
                     open_settings_dialog)
                     .Key("title_settings"),
             }.With(
-                Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-                Spacing(4.0F),
-                Background(colors.surface_container_high)),
+                Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
+                Spacing(6.0F),
+                Background(colors.surface_container)),
             Divider(),
             std::move(body_layout).With(SafeAreaPadding{.top = false}),
         }

@@ -7,7 +7,9 @@ import app.resources;
 import paniterm.log;
 import paniterm.settings;
 import paniterm.ssh;
+import paniterm.ui.icons;
 import paniterm.ui.kit;
+import paniterm.ui.palette;
 import paniterm.ui.windows;
 
 using namespace huxerui;
@@ -26,6 +28,7 @@ View KeyManagerBody(
     bool standalone_window) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const ApplicationHandle application = UseApplication();
     const DialogHandle dialogs = UseDialog();
     const TaskScope tasks = UseTaskScope();
@@ -65,12 +68,15 @@ View KeyManagerBody(
         if (key_list.empty()) {
             list_rows.push_back(
                 Text(app::strings::keys_empty)
-                    .Style({Font::System(12.5F), colors.on_surface_variant}));
+                    .Style({Font::System(12.5F), colors.on_surface_variant})
+                    .With(Padding(EdgeInsets::Symmetric(4.0F, 8.0F))));
         } else {
+            const std::string has_priv_txt = UseString(app::strings::keys_has_private);
+            const std::string pub_only_txt = UseString(app::strings::keys_pub_only);
             for (const auto& entry : key_list) {
                 const std::string meta =
                     (entry.key_type.empty() ? std::string("unknown") : entry.key_type) +
-                    (entry.fingerprint.empty() ? std::string() : ("  |  " + entry.fingerprint));
+                    (entry.fingerprint.empty() ? std::string() : ("  ·  " + entry.fingerprint));
                 const std::string priv_utf8 = mcpplibs::os::fs::utf8(entry.private_path);
 
                 std::vector<View> row_actions;
@@ -99,15 +105,14 @@ View KeyManagerBody(
 
                 list_rows.push_back(Column {
                     Row {
+                        GlyphIcon(IconGlyph::Key, 14.5F, entry.has_private ? colors.primary : colors.on_surface_variant),
                         Text(entry.name)
                             .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                             .With(Grow(1.0F)),
                         entry.has_private
-                            ? Text(app::strings::keys_has_private)
-                                  .Style({Font::System(11.5F), colors.primary})
-                            : Text(app::strings::keys_pub_only)
-                                  .Style({Font::System(11.5F), colors.on_surface_variant}),
-                    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+                            ? ProtocolBadge(has_priv_txt, pal.success, pal.success_container)
+                            : ProtocolBadge(pub_only_txt, colors.on_surface_variant, colors.surface_container_high),
+                    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
                     Text(meta)
                         .Style({Font::Monospace(11.0F), colors.on_surface_variant})
                         .LineLimit(1),
@@ -115,8 +120,9 @@ View KeyManagerBody(
                         ? View{}
                         : Flow(std::move(row_actions)).With(Spacing(8.0F)),
                 }
-                    .With(Padding(10.0F), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch),
-                          CornerRadius(theme.shapes.small), Background(colors.surface_container))
+                    .With(Padding(12.0F), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch),
+                          CornerRadius(theme.shapes.medium), Background(colors.surface_container),
+                          Border{pal.border_subtle, 1.0F})
                     .Key("key:" + entry.name));
             }
         }
@@ -124,12 +130,14 @@ View KeyManagerBody(
         if (host_list.empty()) {
             list_rows.push_back(
                 Text(app::strings::known_hosts_empty)
-                    .Style({Font::System(12.5F), colors.on_surface_variant}));
+                    .Style({Font::System(12.5F), colors.on_surface_variant})
+                    .With(Padding(EdgeInsets::Symmetric(4.0F, 8.0F))));
         } else {
             for (const auto& kh : host_list) {
                 const std::string detail_text = kh.key_type + "  " +
                     (kh.sha256_fingerprint.empty() ? kh.key_prefix : kh.sha256_fingerprint);
                 list_rows.push_back(Row {
+                    GlyphIcon(IconGlyph::Shield, 15.0F, colors.primary),
                     Column {
                         Text(kh.host_pattern)
                             .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
@@ -138,12 +146,13 @@ View KeyManagerBody(
                             .Style({Font::Monospace(11.0F), colors.on_surface_variant})
                             .LineLimit(1),
                     }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-                    IconButton(app::images::icon_delete, app::strings::known_hosts_remove)
-                        .With(Tooltip(app::strings::known_hosts_remove))
-                        .OnClick([dialogs, tasks, reload_known_hosts, toast,
-                                  pattern = kh.host_pattern,
-                                  key_type = kh.key_type,
-                                  fp = kh.sha256_fingerprint] {
+                    IconActionButton(
+                        IconGlyph::Delete,
+                        app::strings::known_hosts_remove,
+                        [dialogs, tasks, reload_known_hosts, toast,
+                         pattern = kh.host_pattern,
+                         key_type = kh.key_type,
+                         fp = kh.sha256_fingerprint] {
                             ShowConfirmDialog(
                                 dialogs,
                                 app::strings::confirm_remove_known_host_title,
@@ -166,10 +175,15 @@ View KeyManagerBody(
                                     });
                                 },
                                 true);
-                        }),
+                        },
+                        IconButtonSize::Compact,
+                        false,
+                        true,
+                        true),
                 }
-                    .With(Padding(10.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center),
-                          CornerRadius(theme.shapes.small), Background(colors.surface_container))
+                    .With(Padding(11.0F), Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center),
+                          CornerRadius(theme.shapes.medium), Background(colors.surface_container),
+                          Border{pal.border_subtle, 1.0F})
                     .Key("kh:" + std::to_string(kh.index) + ":" + kh.host_pattern));
             }
         }
@@ -211,59 +225,70 @@ View KeyManagerBody(
             !generating.Get());
 
         generate_block = Column {
-            Text(app::strings::keys_generate_title, TextRole::Label),
+            FormFieldLabel(app::strings::keys_generate_title),
             is_compact
                 ? View(Column {
                       filename_field,
                       Row {
                           std::move(comment_field).With(Grow(1.0F)),
                           generate_btn,
-                      }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Center)),
+                      }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
                   }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
                 : View(Row {
                       std::move(filename_field).With(Grow(1.0F)),
                       std::move(comment_field).With(Grow(1.0F)),
                       generate_btn,
-                  }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Center))),
+                  }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center))),
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
     }
 
     return Column {
         standalone_window
             ? Row {
+                  Row {
+                      GlyphIcon(IconGlyph::Key, 15.0F, colors.primary),
+                  }.With(
+                      Frame{.width = 28.0F, .height = 28.0F},
+                      MainAlign(MainAxisAlignment::Center),
+                      CrossAlign(CrossAxisAlignment::Center),
+                      CornerRadius(7.0F),
+                      Background(colors.primary_container)),
                   Text(app::strings::keys_title)
-                      .Style({Font::System(17.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                      .Style({Font::System(16.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                       .With(Grow(1.0F)),
-              }.With(CrossAlign(CrossAxisAlignment::Center))
+              }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center))
             : View{},
         Row {
-            SegmentedButton(
-                std::vector<SegmentedButtonItem>{
-                    SegmentedButtonItem(app::images::icon_key, app::strings::keys_tab_keys),
-                    SegmentedButtonItem(app::images::icon_shield, app::strings::keys_tab_known_hosts),
+            GlyphSegmentedBar(
+                std::vector<GlyphSegmentItem>{
+                    {.icon = IconGlyph::Key, .label = app::strings::keys_tab_keys},
+                    {.icon = IconGlyph::Shield, .label = app::strings::keys_tab_known_hosts},
                 },
-                static_cast<std::size_t>(active_tab))
-                .OnChanged([tab_index, reload_keys, reload_known_hosts](std::size_t idx) {
+                static_cast<std::size_t>(active_tab),
+                [tab_index, reload_keys, reload_known_hosts](std::size_t idx) {
                     tab_index = static_cast<int>(idx);
                     if (idx == 1) reload_known_hosts();
                     else reload_keys();
                 })
                 .With(Grow(1.0F)),
-            IconButton(app::images::icon_refresh, app::strings::discover_refresh)
-                .With(Tooltip(app::strings::discover_refresh))
-                .OnClick([active_tab, reload_keys, reload_known_hosts] {
+            IconActionButton(
+                IconGlyph::Refresh,
+                app::strings::discover_refresh,
+                [active_tab, reload_keys, reload_known_hosts] {
                     if (active_tab == 1) reload_known_hosts();
                     else reload_keys();
-                }),
-        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+                },
+                IconButtonSize::Field),
+        }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
         generate_block,
-        ScrollView(
-            Column(std::move(list_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-            .With(Grow(1.0F), ScrollBar{}),
+        ScrollPane(
+            Column(std::move(list_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            360.0F)
+            .With(Grow(1.0F)),
     }.With(
-        standalone_window ? Grow(1.0F) : Grow(1.0F),
+        Grow(1.0F),
         standalone_window ? Padding(EdgeInsets::All(20.0F)) : Padding(EdgeInsets::All(0.0F)),
-        Spacing(theme.spacing.small + 4.0F),
+        Spacing(12.0F),
         CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -274,11 +299,11 @@ export void ShowKeyManagerDialog(
     std::function<void(std::string)> on_select_private_key) {
     dialogs.Show([on_select_private_key = std::move(on_select_private_key)](DialogContext ctx) -> View {
         return DialogScaffold(
-            DialogHeader(app::strings::keys_title, [ctx] { (void)ctx.Dismiss(); }),
+            DialogHeader(app::strings::keys_title, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Key),
             KeyManagerBody([ctx] { (void)ctx.Dismiss(); }, on_select_private_key, false),
             {},
             DialogSize::Wide,
-            490.0F);
+            510.0F);
     });
 }
 
@@ -298,7 +323,7 @@ export void OpenKeyManagerWindow(
         settings_state,
         WindowOptions{
             .title = window_title.empty() ? std::string("SSH Keys & Known Hosts") : std::move(window_title),
-            .initial_size = {580.0F, 520.0F},
+            .initial_size = {600.0F, 540.0F},
             .minimum_size = Size{420.0F, 400.0F},
         },
         [](WindowHandle win) -> View {
