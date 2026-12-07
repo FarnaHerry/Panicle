@@ -1,0 +1,73 @@
+export module paniterm.ui.windows;
+
+import std;
+import huxerui;
+import paniterm.settings;
+import paniterm.ui.theme;
+
+using namespace huxerui;
+namespace ps = paniterm::session;
+
+namespace paniterm::ui {
+
+[[huxerui::composable]]
+View ToolWindowRoot(
+    State<ps::AppSettings> settings_state,
+    std::function<View(WindowHandle)> content_factory) {
+    const ps::AppSettings& current = settings_state;
+    const ThemeBrightness brightness =
+        current.theme == ps::ThemePreference::Dark
+            ? ThemeBrightness::Dark
+            : (current.theme == ps::ThemePreference::Light
+                   ? ThemeBrightness::Light
+                   : UseSystemThemeBrightness());
+    const WindowHandle self_window = UseWindow();
+
+    Environment env;
+    if (!current.language.empty()) {
+        env.Set(Locale::FromLanguageTag(current.language));
+    }
+
+    return ProvideEnvironment(
+        std::move(env),
+        Theme {
+            BuildPanitermThemeDefinition(brightness),
+            Column {
+                content_factory(self_window),
+            }.With(
+                Grow(1.0F),
+                CrossAlign(CrossAxisAlignment::Stretch),
+                Background(BuildPanitermThemeSpec(brightness).colors.surface)),
+        });
+}
+
+export struct ToolWindowRegistry {
+    struct Entry {
+        WindowHandle handle;
+    };
+
+    std::unordered_map<std::string, Entry> windows;
+
+    void OpenOrFocus(
+        const ApplicationHandle& application,
+        const std::string& key,
+        State<ps::AppSettings> settings_state,
+        WindowOptions options,
+        std::function<View(WindowHandle)> content_factory) {
+        if (const auto it = windows.find(key); it != windows.end() && it->second.handle.IsOpen()) {
+            it->second.handle.Show();
+            it->second.handle.Activate();
+            return;
+        }
+
+        WindowHandle handle = application.OpenWindow(
+            [settings_state, content_factory = std::move(content_factory)]() -> View {
+                return ToolWindowRoot(settings_state, content_factory);
+            },
+            std::move(options));
+
+        windows.insert_or_assign(key, Entry{.handle = handle});
+    }
+};
+
+} // namespace paniterm::ui

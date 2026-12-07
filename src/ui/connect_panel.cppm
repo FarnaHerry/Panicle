@@ -4,14 +4,17 @@ import std;
 import mcpplibs.os;
 import huxerui;
 import app.resources;
+import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.transport;
+import paniterm.ui.kit;
 
 using namespace huxerui;
 namespace pssh = paniterm::ssh;
 namespace ps = paniterm::session;
 namespace pt = paniterm::transport;
+namespace plog = paniterm::log;
 
 namespace paniterm::ui {
 
@@ -449,9 +452,17 @@ export Task<bool> ConfirmHostKeyAsync(DialogHandle dialogs, pssh::HostKeyChallen
               challenge.port,
               challenge.key_type,
               challenge.sha256_fingerprint);
-    return ConfirmTrustDialogAsync(
+    const bool accepted = co_await ConfirmTrustDialogAsync(
         std::move(dialogs), std::move(title), std::move(message),
         app::strings::hostkey_trust, app::strings::hostkey_reject);
+    if (accepted) {
+        plog::LogInfo("ssh", "Trusted host key for " + challenge.host + ":" + std::to_string(challenge.port) +
+                                 " (" + challenge.key_type + " " + challenge.sha256_fingerprint + ")");
+    } else {
+        plog::LogWarn("ssh", "Rejected host key for " + challenge.host + ":" + std::to_string(challenge.port) +
+                                 " (" + challenge.key_type + ")");
+    }
+    co_return accepted;
 }
 
 export Task<bool> ConfirmTlsCertAsync(DialogHandle dialogs, pt::TlsCertChallenge challenge) {
@@ -461,12 +472,19 @@ export Task<bool> ConfirmTlsCertAsync(DialogHandle dialogs, pt::TlsCertChallenge
         challenge.port,
         challenge.subject.empty() ? std::string("-") : challenge.subject,
         challenge.sha256_fingerprint.empty() ? std::string("-") : challenge.sha256_fingerprint);
-    return ConfirmTrustDialogAsync(
+    const bool accepted = co_await ConfirmTrustDialogAsync(
         std::move(dialogs),
         StringVariant(app::strings::tlscert_title),
         std::move(message),
         app::strings::tlscert_trust,
         app::strings::tlscert_reject);
+    if (accepted) {
+        plog::LogInfo("tls", "Trusted TLS certificate for " + challenge.host + ":" + std::to_string(challenge.port) +
+                                 " (" + challenge.sha256_fingerprint + ")");
+    } else {
+        plog::LogWarn("tls", "Rejected TLS certificate for " + challenge.host + ":" + std::to_string(challenge.port));
+    }
+    co_return accepted;
 }
 
 struct HostDisplaySummary {
@@ -523,10 +541,12 @@ export View ConnectSidebar(
     std::function<void(ConnectRequest)> on_connect,
     std::function<void()> on_add_session,
     std::function<void(ps::SavedHost)> on_edit_host,
-    std::function<void(std::string)> on_delete_host,
-    std::function<void()> on_open_keys) {
+    std::function<void(std::string)> on_delete_host) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const DialogHandle dialogs = UseDialog();
+    const ToastHandle toast = UseToast();
+    const MenuHandle menu = UseMenu();
     const State<TextEditingValue> search_input = UseState(TextEditingValue{});
     const State<std::string> group_filter = UseState(std::string{});
 
@@ -552,10 +572,33 @@ export View ConnectSidebar(
         }
     }
 
+    auto request_delete_host = [dialogs, toast, on_delete_host](const ps::SavedHost& h, const std::string& title) {
+        ShowConfirmDialog(
+            dialogs,
+            app::strings::confirm_delete_host_title,
+            StringVariant::Format(app::strings::confirm_delete_host_body, title),
+            app::strings::action_delete,
+            app::strings::action_cancel,
+            [on_delete_host, toast, id = h.id, title] {
+                if (on_delete_host) on_delete_host(id);
+                plog::LogInfo("hosts", "Deleted saved session: " + title);
+                toast.Show(app::strings::toast_host_deleted);
+            },
+            true);
+    };
+
     std::vector<View> host_rows;
     for (const auto& h : hosts) {
         if (!ps::HostMatchesFilter(h, search_text, active_group)) continue;
         const HostDisplaySummary summary = DescribeSavedHost(h);
+        auto launch_host = [saved_hosts, h, on_connect, on_edit_host] {
+            if ((h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
+                h.auth == pssh::AuthMethod::Password) {
+                if (on_edit_host) on_edit_host(h);
+                return;
+            }
+            on_connect(BuildConnectRequestFromSaved(h, QuickConnectForm{}, saved_hosts.Get()));
+        };
 
         host_rows.push_back(Column {
             Row {
@@ -585,14 +628,7 @@ export View ConnectSidebar(
                                 .placement = IndicationPlacement::BehindContent,
                             },
                         })
-                    .OnClick([saved_hosts, h, on_connect, on_edit_host] {
-                        if ((h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
-                            h.auth == pssh::AuthMethod::Password) {
-                            if (on_edit_host) on_edit_host(h);
-                            return;
-                        }
-                        on_connect(BuildConnectRequestFromSaved(h, QuickConnectForm{}, saved_hosts.Get()));
-                    }),
+                    .OnClick(launch_host),
                 IconButton(app::images::icon_edit, app::strings::action_edit)
                     .With(Tooltip(app::strings::action_edit))
                     .OnClick([on_edit_host, h] {
@@ -600,8 +636,8 @@ export View ConnectSidebar(
                     }),
                 IconButton(app::images::icon_delete, app::strings::action_delete)
                     .With(Tooltip(app::strings::action_delete))
-                    .OnClick([on_delete_host, id = h.id] {
-                        if (on_delete_host) on_delete_host(id);
+                    .OnClick([request_delete_host, h, title = summary.title] {
+                        request_delete_host(h, title);
                     }),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
             Text(summary.subtitle)
@@ -611,35 +647,37 @@ export View ConnectSidebar(
         }
             .With(Padding(6.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch),
                   CornerRadius(8.0F), Background(colors.surface_container))
+            .On<ViewEvents::ContextMenuRequested>(
+                [menu, launch_host, on_edit_host, request_delete_host, h, title = summary.title](Point pos) {
+                    std::vector<MenuEntry> entries;
+                    entries.emplace_back(MenuItem(app::images::icon_connect, app::strings::action_ssh_connect, launch_host));
+                    if (on_edit_host) {
+                        entries.emplace_back(MenuItem(app::images::icon_edit, app::strings::action_edit, [on_edit_host, h] {
+                            on_edit_host(h);
+                        }));
+                    }
+                    entries.emplace_back(MenuSection{});
+                    entries.emplace_back(MenuItem(app::images::icon_delete, app::strings::action_delete,
+                                                  [request_delete_host, h, title] {
+                                                      request_delete_host(h, title);
+                                                  }));
+                    menu.ShowAt(pos, std::move(entries));
+                })
             .Key(h.id));
     }
 
     if (host_rows.empty()) {
         host_rows.push_back(Column {
             Text(app::strings::empty_saved_hosts)
-                .Style({Font::System(12.0F), colors.on_surface_variant}),
+                .Style({Font::System(12.5F), colors.on_surface_variant}),
             on_add_session
-                ? View(Chip(app::images::icon_add, app::strings::action_add_session, false)
-                           .OnChanged([on_add_session](bool) { on_add_session(); }))
+                ? View(ActionButton(app::strings::action_add_session, on_add_session, ActionTone::Primary))
                 : View{},
         }.With(Spacing(theme.spacing.small), CrossAlign(CrossAxisAlignment::Start)));
     }
 
     return Column {
-        Row {
-            Text(app::strings::section_saved_hosts, TextRole::Title).With(Grow(1.0F)),
-            Row {
-                Text(std::to_string(hosts.size()))
-                    .Style({Font::Monospace(11.0F).WithWeight(FontWeight::Medium), colors.on_secondary_container}),
-            }.With(Padding(EdgeInsets::Symmetric(8.0F, 2.0F)),
-                   CornerRadius(theme.shapes.small),
-                   Background(colors.secondary_container)),
-            IconButton(app::images::icon_key, app::strings::action_keys)
-                .With(Tooltip(app::strings::action_keys))
-                .OnClick([on_open_keys] {
-                    if (on_open_keys) on_open_keys();
-                }),
-        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+        Text(app::strings::section_saved_hosts, TextRole::Title),
         TextField(search_input.Get())
             .Placeholder(app::strings::field_search)
             .Variant(TextFieldVariant::Outlined)
@@ -651,7 +689,7 @@ export View ConnectSidebar(
             : View{},
         ScrollView(Column(std::move(host_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
             .With(Grow(1.0F), ScrollBar{}),
-    }.With(Grow(1.0F), Padding(theme.spacing.medium), Spacing(theme.spacing.small),
+    }.With(Padding(theme.spacing.medium), Spacing(theme.spacing.small),
            CrossAlign(CrossAxisAlignment::Stretch), Background(colors.surface_container_low));
 }
 

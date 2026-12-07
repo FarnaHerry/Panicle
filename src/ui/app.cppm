@@ -5,6 +5,7 @@ import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
 import app.resources;
+import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.settings;
@@ -12,6 +13,7 @@ import paniterm.single_instance;
 import paniterm.transport;
 import paniterm.workspace;
 import paniterm.ui.connect;
+import paniterm.ui.kit;
 import paniterm.ui.launcher;
 import paniterm.ui.session_dialog;
 import paniterm.ui.keys;
@@ -20,6 +22,7 @@ import paniterm.ui.tabs;
 import paniterm.ui.sftp;
 import paniterm.ui.tunnel_dialog;
 import paniterm.ui.theme;
+import paniterm.ui.windows;
 
 using namespace huxerui;
 namespace ht = huxerui::terminal;
@@ -27,11 +30,11 @@ namespace ps = paniterm::session;
 namespace pssh = paniterm::ssh;
 namespace pt = paniterm::transport;
 namespace pui = paniterm::ui;
+namespace plog = paniterm::log;
 
 using pui::CloseRemovedSessionsAsync;
 using pui::CloseTab;
 using pui::DuplicateTab;
-using pui::OpenConsoleTab;
 using pui::OpenLocalShellTab;
 using pui::OpenSshRequestTab;
 using pui::ReconnectTab;
@@ -94,6 +97,7 @@ void PublishTrayPresentation(
 void InstallTray(ApplicationContext& context) {
     auto tray_ctl = std::make_shared<TrayController>();
     context.Provide(tray_ctl);
+    context.Provide(std::make_shared<pui::ToolWindowRegistry>());
     const ApplicationHandle application = UseApplication();
     const SystemTrayHandle tray = application.SystemTray();
     tray.OnActivate([tray_ctl] { tray_ctl->ShowAndActivate(); });
@@ -145,6 +149,43 @@ bool HasReconnectTarget(const ps::SessionTab& tab) noexcept {
            tab.container_config.has_value() || tab.wsl_config.has_value();
 }
 
+Color StatusBarAlpha(Color c, float alpha) noexcept {
+    c.alpha = alpha;
+    return c;
+}
+
+[[huxerui::composable]]
+View StatusBarAction(
+    ImageVariant icon,
+    StringResource label,
+    bool active,
+    std::function<void()> on_click) {
+    const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const Color fg = active ? colors.on_primary_container : colors.on_surface_variant;
+    return Row {
+        Image(std::move(icon)).Tint(fg).With(Frame{.width = 13.0F, .height = 13.0F}),
+        Text(label).Style({Font::System(11.5F).WithWeight(FontWeight::Medium), fg}),
+    }.With(
+        Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
+        Spacing(5.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        CornerRadius(6.0F),
+        Background(active ? colors.primary_container : Color::Transparent()),
+        Indication{
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.0F}},
+            .hover = IndicationLayer{
+                .fill = active ? Color::Transparent() : StatusBarAlpha(colors.on_surface, 0.08F),
+                .placement = IndicationPlacement::BehindContent,
+            },
+            .press = IndicationLayer{
+                .fill = StatusBarAlpha(colors.on_surface, 0.14F),
+                .placement = IndicationPlacement::BehindContent,
+            },
+        })
+     .OnClick(std::move(on_click));
+}
+
 [[huxerui::composable]]
 View SessionPane(
     ht::TerminalSession session,
@@ -179,28 +220,26 @@ View SessionPane(
         Row {
             Text(FormatStatus(snap)).Key("status").With(Grow(1.0F)),
             (ended && can_reconnect && on_reconnect)
-                ? View(Chip(app::images::icon_reconnect, app::strings::tab_reconnect, false)
-                           .Key("reconnect")
-                           .OnChanged([cb = std::move(on_reconnect)](bool) { cb(); }))
+                ? StatusBarAction(app::images::icon_reconnect, app::strings::tab_reconnect, false, on_reconnect)
+                      .Key("reconnect")
                 : View{},
             (tab.tunnels && on_open_tunnels)
-                ? View(Chip(app::images::icon_network, app::strings::action_tunnels, active_tunnels > 0)
-                           .Key("tunnels_btn")
-                           .OnChanged([cb = std::move(on_open_tunnels)](bool) { cb(); }))
+                ? StatusBarAction(app::images::icon_network, app::strings::action_tunnels,
+                                  active_tunnels > 0, on_open_tunnels)
+                      .Key("tunnels_btn")
                 : View{},
             (tab.sftp && on_toggle_sftp)
-                ? View(Chip(app::images::icon_sftp,
-                            tab.sftp_open ? app::strings::action_hide_sftp : app::strings::action_sftp,
-                            tab.sftp_open)
-                           .Key("sftp_toggle")
-                           .OnChanged([cb = std::move(on_toggle_sftp)](bool) { cb(); }))
+                ? StatusBarAction(app::images::icon_sftp,
+                                  tab.sftp_open ? app::strings::action_hide_sftp : app::strings::action_sftp,
+                                  tab.sftp_open, on_toggle_sftp)
+                      .Key("sftp_toggle")
                 : View{},
             compact
                 ? View{}
                 : View(Text(BackendBadgeLabel(tab)).Key("ssh_version")),
             Text(dims).Key("dimensions"),
         }.Key("status_bar")
-         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.medium),
+         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.small),
                CrossAlign(CrossAxisAlignment::Center), Background(theme.colors.surface_container)),
     }.Key("session_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
@@ -219,15 +258,15 @@ View StandaloneSftpPane(
         Row {
             Text(tab.title).Key("status").With(Grow(1.0F)),
             (tab.tunnels && on_open_tunnels)
-                ? View(Chip(app::images::icon_network, app::strings::action_tunnels, active_tunnels > 0)
-                           .Key("sftp_tunnels_btn")
-                           .OnChanged([cb = std::move(on_open_tunnels)](bool) { cb(); }))
+                ? StatusBarAction(app::images::icon_network, app::strings::action_tunnels,
+                                  active_tunnels > 0, on_open_tunnels)
+                      .Key("sftp_tunnels_btn")
                 : View{},
             compact
                 ? View{}
                 : View(Text(BackendBadgeLabel(tab)).Key("ssh_version")),
         }.Key("sftp_status_bar")
-         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.medium),
+         .With(Padding(EdgeInsets::Symmetric(12.0F, 4.0F)), Spacing(theme.spacing.small),
                CrossAlign(CrossAxisAlignment::Center), Background(theme.colors.surface_container)),
     }.Key("sftp_only_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
@@ -238,19 +277,23 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const ColorScheme& colors = theme.colors;
     const ViewportClass viewport = UseViewportClass();
     const bool is_compact = viewport == ViewportClass::Compact;
-    const bool is_expanded = viewport == ViewportClass::Expanded;
     const ps::AppSettings& settings = settings_state;
 
     const State<ps::WorkspaceTabs> tabs = UseState(ps::WorkspaceTabs{});
     const State<std::vector<ps::SavedHost>> saved_hosts = UseState(std::vector<ps::SavedHost>{});
-    const State<bool> sidebar_open = UseState(true);
-    const State<bool> settings_open = UseState(false);
+    const State<bool> compact_sidebar_open = UseState(false);
+    const State<std::vector<Frame>> split_frames = UseState(std::vector<Frame>{
+        {.width = 240.0F, .min_width = 180.0F, .max_width = 440.0F},
+        {.min_width = 320.0F},
+    });
+    const State<std::vector<Grow>> split_grows = UseState(std::vector<Grow>{Grow(0.0F), Grow(1.0F)});
     const TaskScope tasks = UseTaskScope();
     const TaskScope app_tasks = UseApplicationTaskScope();
     const DialogHandle dialogs = UseDialog();
     const ApplicationHandle application = UseApplication();
     const WindowHandle window = UseWindow();
     const std::shared_ptr<TrayController> tray_ctl = UseService<TrayController>();
+    const std::shared_ptr<pui::ToolWindowRegistry> tool_windows = UseService<pui::ToolWindowRegistry>();
 
     Lifecycle([tray_ctl, window, app_tasks] {
         tray_ctl->main_window = window;
@@ -282,9 +325,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
         return false;
     });
 
-    Lifecycle([tabs, saved_hosts, app_tasks] {
+    Lifecycle([tabs, saved_hosts, tasks, app_tasks] {
         saved_hosts = ps::LoadSavedHosts();
-        OpenConsoleTab(tabs);
+        OpenLocalShellTab(tabs, tasks);
         return [tabs, app_tasks] {
             ps::RemovedSessions to_close;
             for (const auto& tab : tabs->tabs) {
@@ -296,8 +339,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
         };
     });
 
-    auto on_connect = [tabs, tasks, app_tasks, dialogs, settings_state, settings_open](pui::ConnectRequest req) {
-        settings_open = false;
+    auto on_connect = [tabs, tasks, app_tasks, dialogs, settings_state](pui::ConnectRequest req) {
         OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings_state.Get(), std::move(req));
     };
     auto on_save_host = [saved_hosts](ps::SavedHost host) {
@@ -310,6 +352,15 @@ View Workspace(State<ps::AppSettings> settings_state) {
     };
     auto on_pick_key = [dialogs](std::function<void(std::string)> on_pick) {
         pui::ShowKeyManagerDialog(dialogs, std::move(on_pick));
+    };
+    const std::string keys_win_title = UseString(app::strings::keys_title);
+    const std::string tunnels_win_title = UseString(app::strings::tunnels_title);
+
+    auto open_keys_window = [application, dialogs, tool_windows, settings_state, keys_win_title] {
+        pui::OpenKeyManagerWindow(application, dialogs, tool_windows, settings_state, keys_win_title);
+    };
+    auto open_settings_dialog = [dialogs, settings_state, open_keys_window] {
+        (void)pui::ShowSettingsDialog(dialogs, settings_state, open_keys_window);
     };
     auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key] {
         const ps::AppSettings cur = settings_state.Get();
@@ -338,9 +389,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
 
     const pui::TabCallbacks tab_callbacks{
         .on_new_shell = [tabs, tasks] { OpenLocalShellTab(tabs, tasks); },
-        .on_new_console = [tabs] { OpenConsoleTab(tabs); },
         .on_add_session = open_add_session,
-        .on_toggle_sidebar = [sidebar_open] { sidebar_open = !sidebar_open.Get(); },
         .on_toggle_sftp = [tabs] {
             tabs.Update([](ps::WorkspaceTabs& w) {
                 if (auto* t = w.active ? w.Find(*w.active) : nullptr; t != nullptr && t->sftp) {
@@ -348,7 +397,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 }
             });
         },
-        .on_open_keys = [dialogs] { pui::ShowKeyManagerDialog(dialogs, {}); },
+        .on_open_keys = open_keys_window,
         .on_duplicate = [tabs, tasks, app_tasks, dialogs, settings_state](ps::TabId id) {
             DuplicateTab(tabs, tasks, app_tasks, dialogs, settings_state.Get(), id);
         },
@@ -370,7 +419,6 @@ View Workspace(State<ps::AppSettings> settings_state) {
 
     const ps::WorkspaceTabs& current = tabs;
     const ps::SessionTab* active = current.ActiveTab();
-    const bool in_settings = settings_open.Get();
 
     StringVariant fallback_text = app::strings::empty_title;
     if (active) {
@@ -379,11 +427,20 @@ View Workspace(State<ps::AppSettings> settings_state) {
         else fallback_text = app::strings::status_opening;
     }
 
-    auto open_tunnels_for = [dialogs](const ps::SessionTab& tab) {
+    auto open_tunnels_for = [application, dialogs, tool_windows, settings_state, tunnels_win_title](const ps::SessionTab& tab) {
         if (!tab.tunnels) return;
         const std::vector<pssh::SshTunnelRule> saved =
             tab.ssh_config ? tab.ssh_config->tunnels : std::vector<pssh::SshTunnelRule>{};
-        pui::ShowTunnelsDialog(dialogs, tab.tunnels, saved);
+        pui::OpenTunnelsWindow(
+            application,
+            dialogs,
+            tool_windows,
+            settings_state,
+            tab.id,
+            tunnels_win_title,
+            tab.title,
+            tab.tunnels,
+            saved);
     };
 
     View terminal_body = [&]() -> View {
@@ -412,10 +469,12 @@ View Workspace(State<ps::AppSettings> settings_state) {
                   .Style({Font::System(14.0F),
                           (active && !active->error.empty()) ? colors.error : colors.on_surface_variant}),
               (active && !active->connecting && HasReconnectTarget(*active))
-                  ? View(Button(app::strings::tab_reconnect)
-                             .OnClick([tabs, tasks, app_tasks, dialogs, id = active->id] {
+                  ? View(pui::ActionButton(
+                             app::strings::tab_reconnect,
+                             [tabs, tasks, app_tasks, dialogs, id = active->id] {
                                  ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
-                             }))
+                             },
+                             pui::ActionTone::Primary))
                   : View{},
           }
               .Key("terminal_fallback")
@@ -423,35 +482,24 @@ View Workspace(State<ps::AppSettings> settings_state) {
                     MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)));
     }();
 
-    View sidebar = sidebar_open.Get()
-        ? pui::ConnectSidebar(
-              saved_hosts,
-              on_connect,
-              open_add_session,
-              open_edit_session,
-              [saved_hosts](std::string id) {
-                  saved_hosts.Update([id](std::vector<ps::SavedHost>& list) {
-                      std::erase_if(list, [&id](const ps::SavedHost& item) { return item.id == id; });
-                  });
-                  (void)ps::SaveHostsToFile(saved_hosts.Get());
-              },
-              [dialogs] { pui::ShowKeyManagerDialog(dialogs, {}); })
-              .Key("hosts_sidebar")
-        : View{};
+    View sidebar = pui::ConnectSidebar(
+        saved_hosts,
+        on_connect,
+        open_add_session,
+        open_edit_session,
+        [saved_hosts](std::string id) {
+            saved_hosts.Update([id](std::vector<ps::SavedHost>& list) {
+                std::erase_if(list, [&id](const ps::SavedHost& item) { return item.id == id; });
+            });
+            (void)ps::SaveHostsToFile(saved_hosts.Get());
+        })
+        .Key("hosts_sidebar");
 
     View workspace_pane = Column {
         pui::TabBar(tabs, tab_callbacks),
         Divider(),
         std::move(terminal_body),
     }.Key("workspace_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
-
-    std::optional<StartDrawer> start_drawer;
-    if (sidebar_open.Get()) {
-        start_drawer.emplace(
-            StartDrawer(std::move(sidebar))
-                .Open(true)
-                .OnOpenChanged([sidebar_open](bool next) { sidebar_open = next; }));
-    }
 
     std::optional<EndDrawer> end_drawer;
     if (active && active->kind != ps::SessionKind::Sftp && active->sftp && active->sftp_open) {
@@ -465,152 +513,104 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 }));
     }
 
-    View drawer_host = [&]() -> View {
-        if (start_drawer && end_drawer) {
-            return DrawerLayout(std::move(workspace_pane), std::move(*start_drawer), std::move(*end_drawer))
-                .With(Grow(1.0F));
+    View body_layout;
+    if (is_compact) {
+        StartDrawer start_drawer = StartDrawer(std::move(sidebar))
+            .Open(compact_sidebar_open.Get())
+            .OnOpenChanged([compact_sidebar_open](bool next) { compact_sidebar_open = next; });
+        body_layout = end_drawer
+            ? DrawerLayout(std::move(workspace_pane), std::move(start_drawer), std::move(*end_drawer))
+                  .With(Grow(1.0F))
+            : DrawerLayout(std::move(workspace_pane), std::move(start_drawer))
+                  .With(Grow(1.0F));
+    } else {
+        View right_host = end_drawer
+            ? DrawerLayout(std::move(workspace_pane), std::move(*end_drawer)).With(Grow(1.0F))
+            : std::move(workspace_pane);
+        const std::vector<Frame> frames_cur = split_frames.Get();
+        const std::vector<Grow> grows_cur = split_grows.Get();
+        body_layout = SplitLayout {
+            std::move(sidebar).With(frames_cur[0], grows_cur[0]).Key("hosts_sidebar"),
+            std::move(right_host).With(frames_cur[1], grows_cur[1]).Key("workspace_host"),
         }
-        if (start_drawer) {
-            return DrawerLayout(std::move(workspace_pane), std::move(*start_drawer)).With(Grow(1.0F));
-        }
-        if (end_drawer) {
-            return DrawerLayout(std::move(workspace_pane), std::move(*end_drawer)).With(Grow(1.0F));
-        }
-        return DrawerLayout(std::move(workspace_pane)).With(Grow(1.0F));
-    }();
+            .OnChanged([split_frames, split_grows](const std::vector<SplitChange>& changes) {
+                std::vector<Frame> next_frames = split_frames.Get();
+                std::vector<Grow> next_grows = split_grows.Get();
+                for (const auto& change : changes) {
+                    if (change.index < next_frames.size()) {
+                        next_frames[change.index] = change.frame;
+                        next_grows[change.index] = change.grow;
+                    }
+                }
+                split_frames = std::move(next_frames);
+                split_grows = std::move(next_grows);
+            })
+            .With(Grow(1.0F));
+    }
 
     Environment drawer_env;
     drawer_env.Set(pui::BuildPanitermDrawerStyle(theme, viewport));
 
-    View main_content = in_settings
-        ? pui::SettingsPage(
-              settings_state,
-              [settings_open] { settings_open = false; },
-              [dialogs] { pui::ShowKeyManagerDialog(dialogs, {}); })
-              .Key("settings_page")
-        : std::move(drawer_host).Key("workspace_row");
+    const bool has_tunnels = active && active->tunnels;
+    const std::size_t active_tunnel_count =
+        has_tunnels ? active->tunnels->ListActiveTunnels().size() : 0;
 
-    const StringVariant title_context = in_settings
-        ? StringVariant(app::strings::settings_title)
-        : (active ? StringVariant(active->title) : StringVariant{});
-
-    View title_leading = in_settings
-        ? (is_compact
-               ? View(IconButton(app::images::icon_back, app::strings::action_back)
-                          .Key("title_back")
-                          .With(Tooltip(app::strings::action_back))
-                          .OnClick([settings_open] { settings_open = false; }))
-               : View(Chip(app::images::icon_back, app::strings::action_back, false)
-                          .Key("title_back")
-                          .OnChanged([settings_open](bool) { settings_open = false; })))
-        : View(Row {
-              is_compact
-                  ? View(IconButton(app::images::icon_hosts,
-                                    sidebar_open.Get() ? app::strings::action_hide_hosts : app::strings::action_hosts)
-                             .Key("title_hosts")
-                             .With(Tooltip(sidebar_open.Get() ? app::strings::action_hide_hosts
-                                                              : app::strings::action_hosts))
-                             .OnClick([sidebar_open] { sidebar_open = !sidebar_open.Get(); }))
-                  : View(Chip(app::images::icon_hosts,
-                              sidebar_open.Get() ? app::strings::action_hide_hosts : app::strings::action_hosts,
-                              sidebar_open.Get())
-                             .Key("title_hosts")
-                             .OnChanged([sidebar_open](bool on) { sidebar_open = on; })),
-              is_compact
-                  ? View(IconButton(app::images::icon_add, app::strings::action_add_session)
-                             .Key("title_add_session")
-                             .With(Tooltip(app::strings::action_add_session))
-                             .OnClick([open_add_session] { open_add_session(); }))
-                  : View(Chip(app::images::icon_add, app::strings::action_add_session, false)
-                             .Key("title_add_session")
-                             .OnChanged([open_add_session](bool) { open_add_session(); })),
-          }.Key("title_left_actions")
-           .With(Spacing(is_compact ? 2.0F : 4.0F), CrossAlign(CrossAxisAlignment::Center)));
-
-    View title_console = is_expanded
-        ? View(Chip(app::images::icon_console, app::strings::action_console, false)
-                   .Key("title_console")
-                   .OnChanged([tabs, settings_open](bool) {
-                       settings_open = false;
-                       OpenConsoleTab(tabs);
-                   }))
-        : View(IconButton(app::images::icon_console, app::strings::action_console)
-                   .Key("title_console")
-                   .With(Tooltip(app::strings::action_console))
-                   .OnClick([tabs, settings_open] {
-                       settings_open = false;
-                       OpenConsoleTab(tabs);
-                   }));
-
-    View title_shell = is_expanded
-        ? View(Chip(app::images::icon_terminal, app::strings::action_local_shell, false)
-                   .Key("title_shell")
-                   .OnChanged([tabs, tasks, settings_open](bool) {
-                       settings_open = false;
-                       OpenLocalShellTab(tabs, tasks);
-                   }))
-        : View(IconButton(app::images::icon_terminal, app::strings::action_local_shell)
-                   .Key("title_shell")
-                   .With(Tooltip(app::strings::action_local_shell))
-                   .OnClick([tabs, tasks, settings_open] {
-                       settings_open = false;
-                       OpenLocalShellTab(tabs, tasks);
-                   }));
-
-    View title_settings = is_compact
-        ? View(IconButton(app::images::icon_settings, app::strings::action_settings)
-                   .Key("title_settings")
-                   .With(Tooltip(app::strings::action_settings))
-                   .OnClick([settings_open] { settings_open = !settings_open.Get(); }))
-        : View(Chip(app::images::icon_settings, app::strings::action_settings, in_settings)
-                   .Key("title_settings")
-                   .OnChanged([settings_open](bool on) { settings_open = on; }));
+    View left_action_group = Row {
+        pui::ToolbarActionButton(
+            app::images::icon_add,
+            app::strings::action_add_session,
+            open_add_session)
+            .Key("title_add_session"),
+        pui::ToolbarActionButton(
+            app::images::icon_terminal,
+            app::strings::action_local_shell,
+            [tabs, tasks] { OpenLocalShellTab(tabs, tasks); })
+            .Key("title_shell"),
+        pui::ToolbarActionButton(
+            app::images::icon_key,
+            app::strings::action_keys,
+            open_keys_window)
+            .Key("title_keys"),
+        pui::ToolbarActionButton(
+            app::images::icon_network,
+            app::strings::action_tunnels,
+            [open_tunnels_for, active] {
+                if (active) open_tunnels_for(*active);
+            },
+            active_tunnel_count > 0,
+            has_tunnels)
+            .Key("title_tunnels"),
+    }.Key("title_action_group")
+     .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
 
     return ProvideEnvironment(
         std::move(drawer_env),
         Column {
             WindowTitleBar {
-                std::move(title_leading),
-                Row {
-                    Stack {}.With(Frame{.width = 10.0F, .height = 10.0F}, CornerRadius(5.0F), Background(colors.primary)),
-                    Text(app::strings::app_title, TextRole::Title),
-                }.Key("title_brand").With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
-                is_expanded && (active || in_settings)
-                    ? View(
-                          Row {
-                              Text(title_context)
-                                  .Style({Font::System(12.0F).WithWeight(FontWeight::Medium),
-                                          colors.on_secondary_container})
-                                  .LineLimit(1),
-                          }.Key("title_context")
-                           .With(
-                               Frame{.max_width = 240.0F},
-                               Padding(EdgeInsets::Symmetric(10.0F, 3.0F)),
-                               CornerRadius(theme.shapes.small),
-                               Background(colors.secondary_container)))
-                    : View{},
+                std::move(left_action_group),
                 Spacer().Key("title_spacer").With(Grow(1.0F)),
-                std::move(title_console),
-                std::move(title_shell),
-                std::move(title_settings),
+                pui::ToolbarActionButton(
+                    app::images::icon_settings,
+                    app::strings::action_settings,
+                    open_settings_dialog)
+                    .Key("title_settings"),
             }.With(
-                Padding(EdgeInsets::Symmetric(is_compact ? 6.0F : 10.0F, 4.0F)),
-                Spacing(is_compact ? 4.0F : theme.spacing.small),
+                Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+                Spacing(4.0F),
                 Background(colors.surface_container_high)),
             Divider(),
-            std::move(main_content).With(SafeAreaPadding{.top = false}),
+            std::move(body_layout).With(SafeAreaPadding{.top = false}),
         }
             .With(CrossAlign(CrossAxisAlignment::Stretch), Background(colors.background))
-            .On<ViewEvents::KeyIntercept>([tabs, tab_callbacks, settings_open, settings_state](const KeyEvent& event) {
+            .On<ViewEvents::KeyIntercept>([tabs, tab_callbacks, open_settings_dialog, settings_state](const KeyEvent& event) {
                 if (event.type != KeyEventType::Down) return false;
                 if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta &&
                     !event.modifiers.shift) {
                     if (event.key == Key::Comma) {
-                        settings_open = !settings_open.Get();
+                        open_settings_dialog();
                         return true;
                     }
-                    if (!settings_open.Get() &&
-                        (event.key == Key::Equal || event.key == Key::Minus || event.key == Key::Digit0)) {
+                    if (event.key == Key::Equal || event.key == Key::Minus || event.key == Key::Digit0) {
                         ps::AppSettings next = settings_state.Get();
                         if (event.key == Key::Equal) next.terminal_font_size += 1;
                         else if (event.key == Key::Minus) next.terminal_font_size -= 1;
@@ -620,13 +620,6 @@ View Workspace(State<ps::AppSettings> settings_state) {
                         (void)ps::SaveAppSettings(next);
                         return true;
                     }
-                }
-                if (settings_open.Get()) {
-                    if (event.key == Key::Escape) {
-                        settings_open = false;
-                        return true;
-                    }
-                    return false;
                 }
                 return pui::HandleTabKeyShortcut(event, tabs, tab_callbacks);
             }));
@@ -651,8 +644,8 @@ export View App() {
 
     return ProvideEnvironment(
         std::move(env),
-        MaterialTheme {
-            pui::BuildPanitermThemeSpec(brightness),
+        Theme {
+            pui::BuildPanitermThemeDefinition(brightness),
             Workspace(settings),
         });
 }

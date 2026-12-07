@@ -1,6 +1,7 @@
 import std;
 import mcpplibs.mtest;
 import paniterm.hosts;
+import paniterm.log;
 import paniterm.settings;
 import paniterm.ssh;
 import paniterm.transport;
@@ -212,6 +213,8 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
         .connect_timeout_ms = 15'000,
         .default_sftp_dir = "/srv",
         .close_to_tray = false,
+        .log_level = paniterm::log::LogLevel::Debug,
+        .log_max_file_mb = 20,
     };
     expect(ps::SaveAppSettings(custom, file));
     expect(ps::LoadAppSettings(file) == custom);
@@ -223,6 +226,7 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
         .default_port = 0,
         .connect_timeout_ms = 500,
         .default_sftp_dir = "",
+        .log_max_file_mb = 500,
     });
     expect(clamped.language.empty());
     expect(eq(clamped.terminal_font_size, 10));
@@ -230,6 +234,7 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
     expect(eq(clamped.default_port, std::uint16_t{22}));
     expect(eq(clamped.connect_timeout_ms, 2000));
     expect(eq(clamped.default_sftp_dir, std::string(".")));
+    expect(eq(clamped.log_max_file_mb, 100));
 
     std::filesystem::remove_all(dir, ec);
 }};

@@ -1,6 +1,6 @@
 [package]
 name        = "paniterm"
-version     = "0.2.2"
+version     = "0.2.3"
 standard    = "c++23"
 description = "A cross-platform SSH client built with HuxerUI, Lib-Terminal, and mcpp"
 license     = "Apache-2.0"

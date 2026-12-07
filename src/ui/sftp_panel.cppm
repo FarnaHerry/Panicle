@@ -3,12 +3,15 @@ export module paniterm.ui.sftp;
 import std;
 import huxerui;
 import app.resources;
+import paniterm.log;
 import paniterm.ssh;
 import paniterm.workspace;
+import paniterm.ui.kit;
 
 using namespace huxerui;
 namespace pssh = paniterm::ssh;
 namespace ps = paniterm::session;
+namespace plog = paniterm::log;
 
 namespace paniterm::ui {
 
@@ -31,6 +34,11 @@ struct SftpBrowserState {
     std::uint64_t next_transfer_id = 1;
     std::vector<TransferItem> transfers;
 };
+
+Color SftpAlpha(Color c, float alpha) noexcept {
+    c.alpha = alpha;
+    return c;
+}
 
 std::string FormatByteSize(std::uint64_t bytes) {
     if (bytes < 1024) return std::to_string(bytes) + " B";
@@ -64,6 +72,7 @@ void RefreshRemoteDir(
         }
         auto list_res = co_await sftp->ListDirAsync(resolved);
         if (!list_res.Succeeded()) {
+            plog::LogError("sftp", "ListDir failed for " + resolved + ": " + list_res.Error().message);
             state.Update([err = list_res.Error().message](SftpBrowserState& s) {
                 s.loading = false;
                 s.error = err;
@@ -83,8 +92,8 @@ void RefreshRemoteDir(
 void StartUploadFiles(
     const std::shared_ptr<pssh::SftpClient>& sftp,
     State<SftpBrowserState> state,
-    State<TextEditingValue> path_input,
     const TaskScope& app_tasks,
+    const ToastHandle& toast,
     std::vector<FileReference> files) {
     if (!sftp || files.empty()) return;
     const std::string remote_dir = state.Get().current_path;
@@ -110,7 +119,8 @@ void StartUploadFiles(
         });
 
         const std::string remote_path = pssh::JoinRemotePath(remote_dir, name);
-        app_tasks.Launch([sftp, state, path_input, file_ref, remote_path, remote_dir, tid, cancel_flag]() -> Task<void> {
+        plog::LogInfo("sftp", "Uploading " + name + " -> " + remote_path);
+        app_tasks.Launch([sftp, state, toast, file_ref, remote_path, remote_dir, name, tid, cancel_flag]() -> Task<void> {
             auto res = co_await sftp->UploadFileAsync(
                 file_ref,
                 remote_path,
@@ -139,7 +149,14 @@ void StartUploadFiles(
                     break;
                 }
             });
-            if (res.Succeeded() && state.Get().current_path == remote_dir) {
+            if (!res.Succeeded()) {
+                plog::LogError("sftp", "Upload failed for " + remote_path + ": " + res.Error().message);
+                toast.Show(StringVariant(res.Error().message));
+                co_return;
+            }
+            plog::LogInfo("sftp", "Upload complete for " + remote_path);
+            toast.Show(StringVariant::Format(app::strings::toast_sftp_upload_done, name));
+            if (state.Get().current_path == remote_dir) {
                 auto list_res = co_await sftp->ListDirAsync(remote_dir);
                 if (list_res.Succeeded()) {
                     state.Update([entries = std::move(list_res).Value()](SftpBrowserState& s) mutable {
@@ -157,6 +174,7 @@ void StartDownloadEntry(
     const std::shared_ptr<FilePicker>& picker,
     const ApplicationHandle& application,
     const TaskScope& app_tasks,
+    const ToastHandle& toast,
     pssh::SftpEntry entry) {
     if (!sftp || !pssh::IsSafeSingleSegmentName(entry.name)) return;
     auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
@@ -174,7 +192,8 @@ void StartDownloadEntry(
         });
     });
 
-    app_tasks.Launch([sftp, state, picker, application, entry = std::move(entry), tid, cancel_flag]() -> Task<void> {
+    plog::LogInfo("sftp", "Downloading " + entry.full_path);
+    app_tasks.Launch([sftp, state, picker, application, toast, entry = std::move(entry), tid, cancel_flag]() -> Task<void> {
         const AppDirectories dirs = application.Directories();
         (void)co_await dirs.temporary_directory.CreateDirectoriesAsync();
         const File temp_file = dirs.temporary_directory.Child("paniterm-sftp-" + std::to_string(tid) + "-" + entry.name);
@@ -198,6 +217,8 @@ void StartDownloadEntry(
 
         if (!res.Succeeded()) {
             (void)temp_file.Delete();
+            plog::LogError("sftp", "Download failed for " + entry.full_path + ": " + res.Error().message);
+            toast.Show(StringVariant(res.Error().message));
             state.Update([tid, err = res.Error().message](SftpBrowserState& s) {
                 for (auto& item : s.transfers) {
                     if (item.id == tid) {
@@ -222,6 +243,13 @@ void StartDownloadEntry(
         }
         (void)temp_file.Delete();
 
+        if (!saved) {
+            plog::LogWarn("sftp", "Save cancelled or failed for " + entry.full_path);
+            toast.Show(app::strings::toast_sftp_save_failed);
+        } else {
+            plog::LogInfo("sftp", "Download saved for " + entry.full_path);
+        }
+
         state.Update([tid, saved, bytes = res.Value()](SftpBrowserState& s) {
             for (auto& item : s.transfers) {
                 if (item.id != tid) continue;
@@ -239,50 +267,57 @@ View NewFolderDialogContent(
     DialogContext ctx,
     const std::shared_ptr<pssh::SftpClient>& sftp,
     State<SftpBrowserState> state,
-    const TaskScope& tasks) {
-    const ThemeSpec& theme = UseTheme();
+    const TaskScope& tasks,
+    const ToastHandle& toast) {
     const State<TextEditingValue> name_input = UseState(TextEditingValue{});
     const std::string current_dir = state.Get().current_path;
-    return Column {
-        Text(app::strings::sftp_mkdir, TextRole::Title),
-        TextField(name_input)
+    auto submit = [ctx, sftp, state, tasks, toast, name_input, current_dir] {
+        const std::string name = name_input.Get().text;
+        if (!pssh::IsSafeSingleSegmentName(name)) return;
+        (void)ctx.Dismiss();
+        const std::string full = pssh::JoinRemotePath(current_dir, name);
+        tasks.Launch([sftp, state, toast, full, current_dir]() -> Task<void> {
+            auto mk_res = co_await sftp->MkdirAsync(full);
+            if (!mk_res.Succeeded()) {
+                plog::LogError("sftp", "Mkdir failed for " + full + ": " + mk_res.Error().message);
+                toast.Show(StringVariant(mk_res.Error().message));
+                state.Update([err = mk_res.Error().message](SftpBrowserState& s) { s.error = err; });
+                co_return;
+            }
+            plog::LogInfo("sftp", "Created remote directory " + full);
+            toast.Show(app::strings::toast_sftp_dir_created);
+            auto list_res = co_await sftp->ListDirAsync(current_dir);
+            if (list_res.Succeeded()) {
+                state.Update([entries = std::move(list_res).Value()](SftpBrowserState& s) mutable {
+                    s.entries = std::move(entries);
+                });
+            }
+        });
+    };
+
+    return DialogScaffold(
+        DialogHeader(app::strings::sftp_mkdir, [ctx] { (void)ctx.Dismiss(); }),
+        TextField(name_input.Get())
             .Placeholder(app::strings::sftp_folder_name)
             .Variant(TextFieldVariant::Outlined)
-            .OnChanged([name_input](const TextEditingValue& v) mutable { name_input = v; }),
-        Row {
-            Spacer().With(Grow(1.0F)),
-            Button(app::strings::sftp_cancel).OnClick([ctx] { (void)ctx.Dismiss(); }),
-            Button(app::strings::sftp_mkdir).OnClick([ctx, sftp, state, tasks, name_input, current_dir] {
-                const std::string name = name_input.Get().text;
-                if (!pssh::IsSafeSingleSegmentName(name)) return;
-                (void)ctx.Dismiss();
-                const std::string full = pssh::JoinRemotePath(current_dir, name);
-                tasks.Launch([sftp, state, full, current_dir]() -> Task<void> {
-                    auto mk_res = co_await sftp->MkdirAsync(full);
-                    if (!mk_res.Succeeded()) {
-                        state.Update([err = mk_res.Error().message](SftpBrowserState& s) { s.error = err; });
-                        co_return;
-                    }
-                    auto list_res = co_await sftp->ListDirAsync(current_dir);
-                    if (list_res.Succeeded()) {
-                        state.Update([entries = std::move(list_res).Value()](SftpBrowserState& s) mutable {
-                            s.entries = std::move(entries);
-                        });
-                    }
-                });
-            }),
-        }.With(Spacing(theme.spacing.small)),
-    }.With(Padding(theme.spacing.large), Spacing(theme.spacing.medium), CrossAlign(CrossAxisAlignment::Stretch));
+            .OnChanged([name_input](const TextEditingValue& v) { name_input = v; })
+            .OnSubmitted(submit),
+        DialogActionsBar({
+            ActionButton(app::strings::action_cancel, [ctx] { (void)ctx.Dismiss(); }, ActionTone::Secondary),
+            ActionButton(app::strings::sftp_mkdir, submit, ActionTone::Primary),
+        }),
+        DialogSize::Compact);
 }
 
 void PromptNewFolder(
     const DialogHandle& dialogs,
     const std::shared_ptr<pssh::SftpClient>& sftp,
     State<SftpBrowserState> state,
-    const TaskScope& tasks) {
+    const TaskScope& tasks,
+    const ToastHandle& toast) {
     if (!sftp) return;
-    dialogs.Show([sftp, state, tasks](DialogContext ctx) -> View {
-        return NewFolderDialogContent(ctx, sftp, state, tasks);
+    dialogs.Show([sftp, state, tasks, toast](DialogContext ctx) -> View {
+        return NewFolderDialogContent(ctx, sftp, state, tasks, toast);
     });
 }
 
@@ -298,6 +333,7 @@ export View SftpPanel(
     const TaskScope tasks = UseTaskScope();
     const TaskScope app_tasks = UseApplicationTaskScope();
     const DialogHandle dialogs = UseDialog();
+    const ToastHandle toast = UseToast();
     const ApplicationHandle application = UseApplication();
     const std::shared_ptr<FilePicker> picker = UseService<FilePicker>();
 
@@ -313,39 +349,80 @@ export View SftpPanel(
     for (const auto& entry : cur.entries) {
         const bool is_dir = entry.kind == pssh::SftpEntryKind::Directory;
         const bool is_file = entry.kind == pssh::SftpEntryKind::File;
-        const std::string tag = is_dir ? "[DIR]" : (is_file ? FormatByteSize(entry.size) : "[LNK]");
-        entry_rows.push_back(Row {
-            Button(entry.name)
-                .OnClick([is_dir, sftp, state, path_input, tasks, full = entry.full_path] {
-                    if (is_dir) RefreshRemoteDir(sftp, state, path_input, tasks, full);
-                })
+        const StringVariant badge = is_dir
+            ? StringVariant(app::strings::sftp_dir_badge)
+            : (is_file ? StringVariant(FormatByteSize(entry.size))
+                       : StringVariant(app::strings::sftp_link_badge));
+        const ImageVariant item_icon = is_dir ? ImageVariant(app::images::icon_folder)
+                                              : ImageVariant(app::images::icon_sftp);
+
+        View row_label = Row {
+            Image(item_icon)
+                .Tint(is_dir ? colors.primary : colors.on_surface_variant)
+                .With(Frame{.width = 16.0F, .height = 16.0F}),
+            Text(entry.name)
+                .Style({Font::System(13.0F), colors.on_surface})
+                .LineLimit(1)
                 .With(Grow(1.0F)),
-            Text(tag).Style({Font::Monospace(11.0F), colors.on_surface_variant}),
+            Text(badge)
+                .Style({Font::Monospace(11.0F), colors.on_surface_variant}),
+        }.With(
+            Grow(1.0F),
+            Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
+            Spacing(8.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            CornerRadius(theme.shapes.small),
+            Indication{
+                .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+                .hover = IndicationLayer{
+                    .fill = SftpAlpha(colors.on_surface, 0.06F),
+                    .placement = IndicationPlacement::BehindContent,
+                },
+                .press = IndicationLayer{
+                    .fill = SftpAlpha(colors.on_surface, 0.12F),
+                    .placement = IndicationPlacement::BehindContent,
+                },
+            });
+        if (is_dir) {
+            row_label = std::move(row_label).OnClick(
+                [sftp, state, path_input, tasks, full = entry.full_path] {
+                    RefreshRemoteDir(sftp, state, path_input, tasks, full);
+                });
+        }
+
+        entry_rows.push_back(Row {
+            std::move(row_label),
             is_file
                 ? View(IconButton(app::images::icon_download, app::strings::sftp_download)
                            .With(Tooltip(app::strings::sftp_download))
-                           .OnClick([sftp, state, picker, application, app_tasks, entry] {
-                               StartDownloadEntry(sftp, state, picker, application, app_tasks, entry);
+                           .OnClick([sftp, state, picker, application, app_tasks, toast, entry] {
+                               StartDownloadEntry(sftp, state, picker, application, app_tasks, toast, entry);
                            }))
                 : View{},
             IconButton(app::images::icon_delete, app::strings::action_delete)
                 .With(Tooltip(app::strings::action_delete))
-                .OnClick([dialogs, sftp, state, tasks, entry, current_dir = cur.current_path] {
-                    dialogs.Show(
-                        app::strings::action_delete,
+                .OnClick([dialogs, sftp, state, tasks, toast, entry, current_dir = cur.current_path] {
+                    ShowConfirmDialog(
+                        dialogs,
+                        app::strings::confirm_delete_remote_title,
                         entry.full_path,
                         app::strings::action_delete,
-                        app::strings::sftp_cancel,
-                        [sftp, state, tasks, entry, current_dir] {
-                            tasks.Launch([sftp, state, entry, current_dir]() -> Task<void> {
+                        app::strings::action_cancel,
+                        [sftp, state, tasks, toast, entry, current_dir] {
+                            tasks.Launch([sftp, state, toast, entry, current_dir]() -> Task<void> {
                                 auto rm_res = co_await sftp->RemoveAsync(
                                     entry.full_path, entry.kind == pssh::SftpEntryKind::Directory);
                                 if (!rm_res.Succeeded()) {
+                                    plog::LogError("sftp", "Remove failed for " + entry.full_path + ": " +
+                                                               rm_res.Error().message);
+                                    toast.Show(StringVariant(rm_res.Error().message));
                                     state.Update([err = rm_res.Error().message](SftpBrowserState& s) {
                                         s.error = err;
                                     });
                                     co_return;
                                 }
+                                plog::LogInfo("sftp", "Removed remote entry " + entry.full_path);
+                                toast.Show(app::strings::toast_sftp_deleted);
                                 auto list_res = co_await sftp->ListDirAsync(current_dir);
                                 if (list_res.Succeeded()) {
                                     state.Update([entries = std::move(list_res).Value()](SftpBrowserState& s) mutable {
@@ -353,9 +430,10 @@ export View SftpPanel(
                                     });
                                 }
                             });
-                        });
+                        },
+                        true);
                 }),
-        }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)).Key(entry.full_path));
+        }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)).Key(entry.full_path));
     }
 
     std::vector<View> transfer_rows;
@@ -411,25 +489,29 @@ export View SftpPanel(
                 .With(Grow(1.0F)),
         },
         Flow {
-            Chip(app::images::icon_upload, app::strings::sftp_upload, false)
-                .OnChanged([picker, sftp, state, path_input, app_tasks, tasks](bool) {
+            ActionButton(
+                app::strings::sftp_upload,
+                [picker, sftp, state, app_tasks, tasks, toast] {
                     if (!picker || !picker->CanOpenFiles()) return;
-                    tasks.Launch([picker, sftp, state, path_input, app_tasks]() -> Task<void> {
+                    tasks.Launch([picker, sftp, state, app_tasks, toast]() -> Task<void> {
                         auto picked = co_await picker->OpenFilesAsync();
-                        StartUploadFiles(sftp, state, path_input, app_tasks, std::move(picked));
+                        StartUploadFiles(sftp, state, app_tasks, toast, std::move(picked));
                     });
-                }),
-            Chip(app::images::icon_folder_add, app::strings::sftp_mkdir, false)
-                .OnChanged([dialogs, sftp, state, tasks](bool) {
-                    PromptNewFolder(dialogs, sftp, state, tasks);
-                }),
+                },
+                ActionTone::Primary),
+            ActionButton(
+                app::strings::sftp_mkdir,
+                [dialogs, sftp, state, tasks, toast] {
+                    PromptNewFolder(dialogs, sftp, state, tasks, toast);
+                },
+                ActionTone::Secondary),
         }.With(Spacing(theme.spacing.small)),
         !cur.error.empty()
             ? View(Text(cur.error).Style({Font::System(12.0F), colors.error}))
             : View{},
         Text(app::strings::sftp_drop_hint)
             .Style({Font::System(11.0F), colors.on_surface_variant}),
-        ScrollView(Column(std::move(entry_rows)).With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+        ScrollView(Column(std::move(entry_rows)).With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
             .With(Grow(1.0F), ScrollBar{}),
         Divider(),
         Row {
@@ -452,9 +534,9 @@ export View SftpPanel(
             CrossAlign(CrossAxisAlignment::Stretch),
             Background(colors.surface_container_low),
             FileDropTarget::Accepts())
-        .On<FileDropEvents::Dropped>([sftp, state, path_input, app_tasks](
+        .On<FileDropEvents::Dropped>([sftp, state, app_tasks, toast](
                                          const std::vector<FileReference>& files, const FileDropEvent&) {
-            StartUploadFiles(sftp, state, path_input, app_tasks, files);
+            StartUploadFiles(sftp, state, app_tasks, toast, files);
         });
 }
 

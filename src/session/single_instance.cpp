@@ -27,6 +27,7 @@ module paniterm.single_instance;
 
 import std;
 import mcpplibs.os;
+import paniterm.log;
 
 namespace paniterm::session {
 
@@ -577,10 +578,12 @@ bool PrepareGuiSingleInstance(
     }
     const auto status = guard.TryAcquire();
     if (status == InstanceAcquireResult::AlreadyRunning) {
+        paniterm::log::LogInfo("instance", "Forwarded activation to existing Paniterm instance");
         std::cerr << "Paniterm is already running." << '\n';
         return false;
     }
     if (status == InstanceAcquireResult::Error) {
+        paniterm::log::LogWarn("instance", "Single-instance lock unavailable: " + guard.LastError());
         std::cerr << "Warning: single-instance lock unavailable ("
                   << guard.LastError() << "); continuing anyway." << '\n';
     }

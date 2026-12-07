@@ -856,7 +856,7 @@ int RunCliArgs(std::span<const std::string_view> args, const CliIo& io) {
     }
 
     const std::string_view cmd = args[0];
-    if (cmd == "--version" || cmd == "-V" || cmd == "version") {
+    if (cmd == "--version" || cmd == "-V" || cmd == "version" || cmd == "ssh-version") {
         return detail::HandleVersionCommand(io, fmt);
     }
 

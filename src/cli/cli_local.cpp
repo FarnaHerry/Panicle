@@ -15,7 +15,7 @@ namespace pt = paniterm::transport;
 
 namespace {
 
-constexpr const char* kPanitermVersion = "0.2.1";
+constexpr const char* kPanitermVersion = "0.2.3";
 
 std::string_view ProtocolName(ps::SessionProtocol p) noexcept {
     switch (p) {

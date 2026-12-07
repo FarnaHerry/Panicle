@@ -133,11 +133,33 @@ jobs:
     name: Update stable download site and Linux repositories
     needs: [validate, publish]
     if: needs.validate.outputs.prerelease == 'false'
-    uses: ./.github/workflows/pages.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
+      actions: write
       contents: read
-      pages: write
-      id-token: write
-    secrets:
-      REPOSITORY_GPG_PRIVATE_KEY: ${{ secrets.REPOSITORY_GPG_PRIVATE_KEY }}
-      REPOSITORY_GPG_PASSPHRASE: ${{ secrets.REPOSITORY_GPG_PASSPHRASE }}
+    steps:
+      - name: Trigger Pages deployment on main and wait for completion
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          started_at=$(date -u -d '10 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run pages.yml --repo "$GH_REPO" --ref main
+          run_id=""
+          for _ in $(seq 1 24); do
+            sleep 5
+            run_id=$(gh run list --repo "$GH_REPO" --workflow pages.yml --branch main --event workflow_dispatch --limit 10 \
+              --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"${started_at}\")] | .[0].databaseId // empty")
+            if [ -n "$run_id" ]; then
+              break
+            fi
+          done
+          if [ -z "$run_id" ]; then
+            echo "Timed out waiting for triggered pages.yml run" >&2
+            exit 1
+          fi
+          gh run watch "$run_id" --repo "$GH_REPO" --exit-status

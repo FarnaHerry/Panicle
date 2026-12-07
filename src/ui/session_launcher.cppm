@@ -4,6 +4,7 @@ import std;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
+import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.settings;
@@ -16,28 +17,50 @@ namespace ht = huxerui::terminal;
 namespace ps = paniterm::session;
 namespace pssh = paniterm::ssh;
 namespace pt = paniterm::transport;
+namespace plog = paniterm::log;
 
 namespace paniterm::ui {
 
+std::map<std::string, std::string> BuildLocalShellEnv() {
+    std::map<std::string, std::string> env;
+    if (const auto self_exe = mcpplibs::os::env::image(); self_exe.has_value()) {
+        const std::filesystem::path self_dir = self_exe->parent_path();
+        if (!self_dir.empty()) {
+            std::vector<std::filesystem::path> path_entries;
+            path_entries.push_back(self_dir);
+            for (auto& existing : mcpplibs::os::env::search_path()) {
+                if (existing != self_dir) {
+                    path_entries.push_back(std::move(existing));
+                }
+            }
+            env["PATH"] = mcpplibs::os::env::join_list(path_entries);
+        }
+    }
+    return env;
+}
+
 std::optional<ht::TerminalShellOptions> DefaultShellOptions() {
+    std::optional<ht::TerminalShellOptions> opts;
     if constexpr (mcpplibs::os::is_windows) {
-        return ht::TerminalShellOptions{
+        opts = ht::TerminalShellOptions{
             .executable = "powershell.exe",
             .arguments = {"-NoLogo", "-NoProfile"},
         };
     } else if constexpr (mcpplibs::os::is_macos) {
-        return ht::TerminalShellOptions{
+        opts = ht::TerminalShellOptions{
             .executable = "/bin/zsh",
             .arguments = {"-f"},
         };
     } else if constexpr (mcpplibs::os::is_linux) {
-        return ht::TerminalShellOptions{
+        opts = ht::TerminalShellOptions{
             .executable = "/bin/bash",
             .arguments = {"--noprofile", "--norc"},
         };
-    } else {
-        return std::nullopt;
     }
+    if (opts.has_value()) {
+        opts->environment = BuildLocalShellEnv();
+    }
+    return opts;
 }
 
 ht::TerminalResult<ht::TerminalSession> OpenConsoleSession() {
@@ -58,7 +81,7 @@ ht::TerminalResult<ht::TerminalSession> OpenConsoleSession() {
 
 export void OpenConsoleTab(State<ps::WorkspaceTabs> tabs) {
     ps::WorkspaceTabs next = tabs;
-    const ps::TabId id = next.AppendTab(ps::SessionKind::Console, "Console " + std::to_string(next.next_id));
+    const ps::TabId id = next.AppendTab(ps::SessionKind::Console, "Terminal " + std::to_string(next.next_id));
     auto res = OpenConsoleSession();
     if (auto* tab = next.Find(id)) {
         if (res.Succeeded()) tab->terminal = std::move(res).Value();
@@ -71,14 +94,37 @@ void LaunchCommandTab(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
     ps::TabId id,
-    ht::TerminalShellOptions options) {
-    tasks.Launch([tabs, id, options = std::move(options)]() mutable -> Task<void> {
+    ht::TerminalShellOptions options,
+    bool fallback_to_console) {
+    tasks.Launch([tabs, id, options = std::move(options), fallback_to_console]() mutable -> Task<void> {
         auto res = co_await ht::OpenShellAsync(options);
+        if (!res.Succeeded() && fallback_to_console &&
+            res.Error().code == ht::TerminalErrorCode::Unsupported) {
+            plog::LogWarn("terminal", "PTY unsupported on host; falling back to embedded command console");
+            auto fallback = OpenConsoleSession();
+            ps::WorkspaceTabs updated = tabs;
+            if (auto* tab = updated.Find(id)) {
+                tab->kind = ps::SessionKind::Console;
+                tab->connecting = false;
+                if (fallback.Succeeded()) tab->terminal = std::move(fallback).Value();
+                else tab->error = std::move(fallback).Error().message;
+                tabs = std::move(updated);
+            } else if (fallback.Succeeded()) {
+                (void)co_await fallback.Value().CloseAsync();
+            }
+            co_return;
+        }
         ps::WorkspaceTabs updated = tabs;
         if (auto* tab = updated.Find(id)) {
             tab->connecting = false;
-            if (res.Succeeded()) tab->terminal = std::move(res).Value();
-            else tab->error = std::move(res).Error().message;
+            if (res.Succeeded()) {
+                plog::LogInfo("terminal", "Opened local process tab #" + std::to_string(id));
+                tab->terminal = std::move(res).Value();
+            } else {
+                plog::LogError("terminal", "Failed to open local process tab #" + std::to_string(id) +
+                                               ": " + res.Error().message);
+                tab->error = std::move(res).Error().message;
+            }
             tabs = std::move(updated);
         } else if (res.Succeeded()) {
             (void)co_await res.Value().CloseAsync();
@@ -98,17 +144,21 @@ void LaunchCommandTab(
         ht::TerminalShellOptions{
             .executable = std::move(spec.executable),
             .arguments = std::move(spec.arguments),
-        });
+        },
+        false);
 }
 
 export void OpenLocalShellTab(State<ps::WorkspaceTabs> tabs, const TaskScope& tasks) {
     const auto shell = DefaultShellOptions();
-    if (!shell) return;
+    if (!shell) {
+        OpenConsoleTab(tabs);
+        return;
+    }
     ps::WorkspaceTabs next = tabs;
     const ps::TabId id =
-        next.AppendTab(ps::SessionKind::LocalShell, "Shell " + std::to_string(next.next_id), true);
+        next.AppendTab(ps::SessionKind::LocalShell, "Terminal " + std::to_string(next.next_id), true);
     tabs = std::move(next);
-    LaunchCommandTab(tabs, tasks, id, *shell);
+    LaunchCommandTab(tabs, tasks, id, *shell, true);
 }
 
 export void CloseRemovedSessionsAsync(const TaskScope& app_tasks, ps::RemovedSessions removed) {
@@ -138,8 +188,11 @@ void LaunchSshConnect(
     DialogHandle dialogs,
     ps::TabId id,
     pssh::HostConfig config) {
+    const std::string target_desc = config.username + "@" + config.host + ":" + std::to_string(config.port);
     const std::vector<pssh::SshTunnelRule> auto_tunnels = config.tunnels;
-    tasks.Launch([tabs, app_tasks, dialogs, id, config = std::move(config), auto_tunnels]() mutable -> Task<void> {
+    plog::LogInfo("ssh", "Connecting to " + target_desc +
+                             (config.open_terminal_channel ? " (SSH)" : " (SFTP-only)"));
+    tasks.Launch([tabs, app_tasks, dialogs, id, target_desc, config = std::move(config), auto_tunnels]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
         auto conn_res = co_await pssh::ConnectSshAsync({
             .config = std::move(config),
@@ -149,6 +202,7 @@ void LaunchSshConnect(
             },
         });
         if (!conn_res.Succeeded()) {
+            plog::LogError("ssh", "Connection failed for " + target_desc + ": " + conn_res.Error().message);
             ps::WorkspaceTabs updated = tabs;
             if (auto* tab = updated.Find(id)) {
                 tab->connecting = false;
@@ -176,11 +230,13 @@ void LaunchSshConnect(
             if (auto* tab = updated.Find(id)) {
                 tab->connecting = false;
                 if (term_err.empty()) {
+                    plog::LogInfo("ssh", "Connected to " + target_desc);
                     if (term_session.has_value()) tab->terminal = std::move(*term_session);
                     tab->sftp = std::move(conn.sftp);
                     tab->tunnels = std::move(conn.tunnels);
                     started_tunnels = tab->tunnels;
                 } else {
+                    plog::LogError("ssh", "Terminal attach failed for " + target_desc + ": " + term_err);
                     tab->error = std::move(term_err);
                     if (conn.sftp) {
                         app_tasks.Launch([s = std::move(conn.sftp)]() -> Task<void> {
@@ -205,7 +261,10 @@ void LaunchSshConnect(
         if (started_tunnels) {
             for (const auto& rule : auto_tunnels) {
                 if (!rule.auto_start) continue;
-                (void)co_await started_tunnels->StartTunnelAsync(rule);
+                auto tun_res = co_await started_tunnels->StartTunnelAsync(rule);
+                if (!tun_res.Succeeded()) {
+                    plog::LogWarn("tunnel", "Auto-start tunnel failed: " + tun_res.Error().message);
+                }
             }
         }
     });
@@ -214,9 +273,11 @@ void LaunchSshConnect(
 Task<void> AttachBackendToTabAsync(
     State<ps::WorkspaceTabs> tabs,
     ps::TabId id,
+    std::string target_desc,
     ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>> conn_res,
     ht::TerminalSize initial_size) {
     if (!conn_res.Succeeded()) {
+        plog::LogError("transport", "Connect failed for " + target_desc + ": " + conn_res.Error().message);
         ps::WorkspaceTabs updated = tabs;
         if (auto* tab = updated.Find(id)) {
             tab->connecting = false;
@@ -231,8 +292,13 @@ Task<void> AttachBackendToTabAsync(
     ps::WorkspaceTabs updated = tabs;
     if (auto* tab = updated.Find(id)) {
         tab->connecting = false;
-        if (session_res.Succeeded()) tab->terminal = std::move(session_res).Value();
-        else tab->error = std::move(session_res).Error().message;
+        if (session_res.Succeeded()) {
+            plog::LogInfo("transport", "Connected " + target_desc);
+            tab->terminal = std::move(session_res).Value();
+        } else {
+            plog::LogError("transport", "OpenTransport failed for " + target_desc + ": " + session_res.Error().message);
+            tab->error = std::move(session_res).Error().message;
+        }
         tabs = std::move(updated);
     } else if (session_res.Succeeded()) {
         (void)co_await session_res.Value().CloseAsync();
@@ -244,10 +310,12 @@ void LaunchSerialConnect(
     const TaskScope& tasks,
     ps::TabId id,
     pt::SerialConfig config) {
-    tasks.Launch([tabs, id, config = std::move(config)]() mutable -> Task<void> {
+    const std::string desc = "serial:" + config.port_name;
+    plog::LogInfo("transport", "Connecting " + desc);
+    tasks.Launch([tabs, id, desc, config = std::move(config)]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
         auto conn_res = co_await pt::ConnectSerialAsync(std::move(config));
-        co_await AttachBackendToTabAsync(tabs, id, std::move(conn_res), initial_size);
+        co_await AttachBackendToTabAsync(tabs, id, desc, std::move(conn_res), initial_size);
     });
 }
 
@@ -257,7 +325,9 @@ void LaunchTcpConnect(
     DialogHandle dialogs,
     ps::TabId id,
     pt::TcpConfig config) {
-    tasks.Launch([tabs, dialogs, id, config = std::move(config)]() mutable -> Task<void> {
+    const std::string desc = "tcp:" + config.host + ":" + std::to_string(config.port);
+    plog::LogInfo("transport", "Connecting " + desc);
+    tasks.Launch([tabs, dialogs, id, desc, config = std::move(config)]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
         auto conn_res = co_await pt::ConnectTcpAsync({
             .config = std::move(config),
@@ -266,7 +336,7 @@ void LaunchTcpConnect(
                 co_return co_await ConfirmTlsCertAsync(dialogs, std::move(challenge));
             },
         });
-        co_await AttachBackendToTabAsync(tabs, id, std::move(conn_res), initial_size);
+        co_await AttachBackendToTabAsync(tabs, id, desc, std::move(conn_res), initial_size);
     });
 }
 
@@ -275,10 +345,12 @@ void LaunchUnixSocketConnect(
     const TaskScope& tasks,
     ps::TabId id,
     pt::UnixSocketConfig config) {
-    tasks.Launch([tabs, id, config = std::move(config)]() mutable -> Task<void> {
+    const std::string desc = "unix:" + config.socket_path;
+    plog::LogInfo("transport", "Connecting " + desc);
+    tasks.Launch([tabs, id, desc, config = std::move(config)]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
         auto conn_res = co_await pt::ConnectUnixSocketAsync(std::move(config));
-        co_await AttachBackendToTabAsync(tabs, id, std::move(conn_res), initial_size);
+        co_await AttachBackendToTabAsync(tabs, id, desc, std::move(conn_res), initial_size);
     });
 }
 
@@ -391,6 +463,7 @@ export void OpenSshRequestTab(
         : (req.config.username + "@" + req.config.host);
 
     if (!req.jump_error.empty()) {
+        plog::LogError("ssh", "Jump chain resolution failed for " + label + ": " + req.jump_error);
         ps::WorkspaceTabs next = tabs;
         const ps::TabId id = next.AppendTab(
             tab_kind, label, false, std::move(req.config), std::move(req.default_remote_dir));
@@ -421,7 +494,7 @@ export void DuplicateTab(
     DialogHandle dialogs,
     const ps::AppSettings& settings,
     ps::TabId id) {
-    ps::SessionKind kind = ps::SessionKind::Console;
+    ps::SessionKind kind = ps::SessionKind::LocalShell;
     std::optional<pssh::HostConfig> cfg;
     std::optional<pt::SerialConfig> serial_cfg;
     std::optional<pt::TcpConfig> tcp_cfg;
@@ -475,10 +548,10 @@ export void DuplicateTab(
             .protocol = ps::SessionProtocol::Wsl,
             .wsl_config = std::move(*wsl_cfg),
         });
-    } else if (kind == ps::SessionKind::LocalShell) {
-        OpenLocalShellTab(tabs, tasks);
-    } else {
+    } else if (kind == ps::SessionKind::Console) {
         OpenConsoleTab(tabs);
+    } else {
+        OpenLocalShellTab(tabs, tasks);
     }
 }
 

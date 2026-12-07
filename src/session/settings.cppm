@@ -1,6 +1,7 @@
 export module paniterm.settings;
 
 import std;
+import paniterm.log;
 
 namespace paniterm::session {
 
@@ -19,6 +20,8 @@ export struct AppSettings {
     int connect_timeout_ms = 10'000;
     std::string default_sftp_dir = ".";
     bool close_to_tray = true;
+    paniterm::log::LogLevel log_level = paniterm::log::LogLevel::Info;
+    int log_max_file_mb = 5;
 
     bool operator==(const AppSettings&) const = default;
 };

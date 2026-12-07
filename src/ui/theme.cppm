@@ -9,6 +9,11 @@ namespace ht = huxerui::terminal;
 
 namespace paniterm::ui {
 
+Color AlphaOf(Color c, float alpha) noexcept {
+    c.alpha = alpha;
+    return c;
+}
+
 // Paniterm botanical palette: deep sage-pine teal + warm oat amber accents
 // paired with warm stone paper (Light) or obsidian slate (Dark).
 export ThemeSpec BuildPanitermThemeSpec(ThemeBrightness brightness) {
@@ -39,10 +44,13 @@ export ThemeSpec BuildPanitermThemeSpec(ThemeBrightness brightness) {
         spec.colors.outline = Color::Rgb(118, 130, 124);
         spec.colors.inverse_surface = Color::Rgb(232, 237, 234);
         spec.colors.inverse_on_surface = Color::Rgb(26, 32, 29);
+        spec.colors.scrim = Color::Rgb(0, 0, 0, 0.54F);
         spec.colors.error = Color::Rgb(242, 130, 130);
 
+        spec.typography.title_large = 18.0F;
         spec.shapes.small = 8.0F;
         spec.shapes.medium = 12.0F;
+        spec.shapes.large = 16.0F;
         spec.interactions.focus_ring = FocusRing{spec.colors.primary, 2.0F, 2.0F};
         spec.brightness = ThemeBrightness::Dark;
         return spec;
@@ -74,13 +82,111 @@ export ThemeSpec BuildPanitermThemeSpec(ThemeBrightness brightness) {
     spec.colors.outline = Color::Rgb(112, 124, 118);
     spec.colors.inverse_surface = Color::Rgb(26, 32, 29);
     spec.colors.inverse_on_surface = Color::White();
+    spec.colors.scrim = Color::Rgb(0, 0, 0, 0.34F);
     spec.colors.error = Color::Rgb(186, 42, 47);
 
+    spec.typography.title_large = 18.0F;
     spec.shapes.small = 8.0F;
     spec.shapes.medium = 12.0F;
+    spec.shapes.large = 16.0F;
     spec.interactions.focus_ring = FocusRing{spec.colors.primary, 2.0F, 2.0F};
     spec.brightness = ThemeBrightness::Light;
     return spec;
+}
+
+export ThemeDefinition BuildPanitermThemeDefinition(ThemeBrightness brightness) {
+    const ThemeSpec spec = BuildPanitermThemeSpec(brightness);
+    ThemeDefinition def = MaterialThemeDefinition(spec);
+
+    def.Set(ToastStyle{
+        .background = spec.colors.inverse_surface,
+        .text_style = TextStyle{Font::System(13.0F), spec.colors.inverse_on_surface},
+        .padding = EdgeInsets::Symmetric(14.0F, 9.0F),
+        .shadow = Shadow{Color::Rgb(0, 0, 0, 0.22F), {0.0F, 2.0F}, 12.0F, 0.0F},
+        .corner_radii = CornerRadii{spec.shapes.small},
+        .minimum_height = 36.0F,
+        .maximum_width = 460.0F,
+        .viewport_padding = EdgeInsets{16.0F, 16.0F, 36.0F, 16.0F},
+        .placement = VerticalPlacement::Bottom,
+        .motion = PresentationMotion{
+            .initial_scale = 0.96F,
+            .slide_distance = 10.0F,
+            .enter = TweenSpec{.duration = spec.motion.normal},
+            .exit = TweenSpec{.duration = spec.motion.fast},
+        },
+    });
+
+    def.Set(DialogStyle{
+        .scrim = spec.colors.scrim,
+        .background = spec.colors.surface_container_high,
+        .shadow = Shadow{Color::Rgb(0, 0, 0, brightness == ThemeBrightness::Dark ? 0.42F : 0.20F),
+                         {0.0F, 6.0F}, 24.0F, 0.0F},
+        .title_style = TextStyle{Font::System(18.0F).WithWeight(FontWeight::SemiBold), spec.colors.on_surface},
+        .message_style = TextStyle{Font::System(13.5F), spec.colors.on_surface_variant},
+        .positive_action_style = TextStyle{Font::System(13.5F).WithWeight(FontWeight::Medium), spec.colors.on_primary},
+        .negative_action_style = TextStyle{Font::System(13.5F), spec.colors.on_surface},
+        .positive_action_background = spec.colors.primary,
+        .negative_action_background = Color::Transparent(),
+        .positive_action_indication = Indication{
+            .hover = IndicationLayer{.fill = AlphaOf(spec.colors.on_primary, 0.12F)},
+            .press = IndicationLayer{.fill = AlphaOf(spec.colors.on_primary, 0.20F)},
+        },
+        .negative_action_indication = Indication{
+            .hover = IndicationLayer{.fill = AlphaOf(spec.colors.on_surface, 0.06F)},
+            .press = IndicationLayer{.fill = AlphaOf(spec.colors.on_surface, 0.12F)},
+        },
+        .action_separator_color = Color::Transparent(),
+        .content_padding = EdgeInsets::All(20.0F),
+        .action_padding = EdgeInsets::Symmetric(14.0F, 8.0F),
+        .content_spacing = 12.0F,
+        .action_spacing = 8.0F,
+        .action_separator_thickness = 0.0F,
+        .action_corner_radii = CornerRadii{spec.shapes.small},
+        .minimum_action_height = 36.0F,
+        .corner_radii = CornerRadii{spec.shapes.large},
+        .minimum_width = 320.0F,
+        .maximum_width = 480.0F,
+        .viewport_margin = 20.0F,
+        .placement = VerticalPlacement::Center,
+        .content_alignment = HorizontalAlignment::Start,
+        .action_layout = Axis::Horizontal,
+        .action_alignment = HorizontalAlignment::End,
+        .motion = PresentationMotion{
+            .initial_scale = 0.96F,
+            .enter = TweenSpec{.duration = spec.motion.normal},
+            .exit = TweenSpec{.duration = spec.motion.fast},
+        },
+    });
+
+    def.Set(MenuStyle{
+        .background = spec.colors.surface_container_highest,
+        .foreground = spec.colors.on_surface,
+        .icon_tint = spec.colors.on_surface_variant,
+        .item_indication = Indication{
+            .hover = IndicationLayer{.fill = AlphaOf(spec.colors.on_surface, 0.06F)},
+            .press = IndicationLayer{.fill = AlphaOf(spec.colors.on_surface, 0.12F)},
+        },
+        .separator_color = AlphaOf(spec.colors.outline, 0.24F),
+        .separator_mode = MenuSeparatorMode::BetweenSections,
+        .separator_thickness = 1.0F,
+        .separator_padding = EdgeInsets::Symmetric(6.0F, 3.0F),
+        .content_padding = EdgeInsets::All(4.0F),
+        .item_padding = EdgeInsets::Symmetric(10.0F, 7.0F),
+        .item_content_spacing = 8.0F,
+        .icon_size = 16.0F,
+        .shadow = Shadow{Color::Rgb(0, 0, 0, brightness == ThemeBrightness::Dark ? 0.36F : 0.18F),
+                         {0.0F, 4.0F}, 14.0F, 0.0F},
+        .corner_radii = CornerRadii{spec.shapes.small},
+        .minimum_width = 168.0F,
+        .minimum_item_height = 34.0F,
+        .motion = PresentationMotion{
+            .initial_scale = 0.97F,
+            .enter = TweenSpec{.duration = spec.motion.fast},
+            .exit = TweenSpec{.duration = spec.motion.fast},
+        },
+    });
+
+    return def;
 }
 
 export ht::TerminalStyle BuildPanitermTerminalStyle(const ThemeSpec& theme, int font_size) {
@@ -139,8 +245,8 @@ export ht::TerminalStyle BuildPanitermTerminalStyle(const ThemeSpec& theme, int 
 export DrawerStyle BuildPanitermDrawerStyle(const ThemeSpec& theme, ViewportClass viewport) {
     DrawerStyle style = DrawerStyle::Default();
     style.background = theme.colors.surface_container_low;
-    style.scrim = Color::Rgb(0, 0, 0, theme.brightness == ThemeBrightness::Dark ? 0.56F : 0.34F);
-    style.preferred_width = viewport == ViewportClass::Expanded ? 316.0F : 292.0F;
+    style.scrim = theme.colors.scrim;
+    style.preferred_width = viewport == ViewportClass::Expanded ? 304.0F : 284.0F;
     style.minimum_width = 240.0F;
     style.minimum_content_width = 360.0F;
     style.corner_radius = theme.shapes.medium;

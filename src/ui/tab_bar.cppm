@@ -14,9 +14,7 @@ namespace paniterm::ui {
 
 export struct TabCallbacks {
     std::function<void()> on_new_shell;
-    std::function<void()> on_new_console;
     std::function<void()> on_add_session;
-    std::function<void()> on_toggle_sidebar;
     std::function<void()> on_toggle_sftp;
     std::function<void()> on_open_keys;
     std::function<void(ps::TabId)> on_duplicate;
@@ -42,10 +40,10 @@ ImageVariant KindIcon(ps::SessionKind kind) {
         case ps::SessionKind::UnixSocket: return app::images::icon_socket;
         case ps::SessionKind::Container: return app::images::icon_container;
         case ps::SessionKind::Wsl:
-        case ps::SessionKind::LocalShell: return app::images::icon_terminal;
-        case ps::SessionKind::Console: return app::images::icon_console;
+        case ps::SessionKind::LocalShell:
+        case ps::SessionKind::Console: return app::images::icon_terminal;
     }
-    return app::images::icon_console;
+    return app::images::icon_terminal;
 }
 
 Color TabStatusColor(const ps::SessionTab& tab, const ColorScheme& colors, bool active) {
@@ -108,16 +106,8 @@ export bool HandleTabKeyShortcut(
             if (callbacks.on_new_shell) callbacks.on_new_shell();
             return true;
         }
-        if (event.modifiers.shift && event.key == Key::O) {
-            if (callbacks.on_new_console) callbacks.on_new_console();
-            return true;
-        }
         if (event.modifiers.shift && event.key == Key::N) {
             if (callbacks.on_add_session) callbacks.on_add_session();
-            return true;
-        }
-        if (event.modifiers.shift && event.key == Key::B) {
-            if (callbacks.on_toggle_sidebar) callbacks.on_toggle_sidebar();
             return true;
         }
         if (event.modifiers.shift && event.key == Key::E) {
@@ -189,7 +179,6 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
     const ColorScheme& colors = theme.colors;
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     const MenuHandle menu = UseMenu();
-    const ViewHandle add_anchor = UseViewHandle();
     const ps::WorkspaceTabs& current = tabs;
     const std::size_t count = current.tabs.size();
 
@@ -313,19 +302,9 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
                 .ScrollAxis(Axis::Horizontal)
                 .With(Grow(1.0F), ScrollBar{}),
             IconButton(app::images::icon_add, app::strings::tab_new)
-                .With(add_anchor, Tooltip(app::strings::tab_new))
-                .OnClick([menu, add_anchor, callbacks] {
-                    std::vector<MenuEntry> entries;
-                    if (callbacks.on_new_shell) {
-                        entries.emplace_back(MenuItem(app::images::icon_terminal, app::strings::action_local_shell, callbacks.on_new_shell));
-                    }
-                    if (callbacks.on_new_console) {
-                        entries.emplace_back(MenuItem(app::images::icon_console, app::strings::action_console, callbacks.on_new_console));
-                    }
-                    menu.Show(
-                        add_anchor,
-                        std::move(entries),
-                        {.placement = {AnchorSide::Below, AnchorAlignment::End}});
+                .With(Tooltip(app::strings::tab_new))
+                .OnClick([on_new_shell = callbacks.on_new_shell] {
+                    if (on_new_shell) on_new_shell();
                 }),
         }.With(
             Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),

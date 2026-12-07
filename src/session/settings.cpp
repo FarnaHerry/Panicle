@@ -37,6 +37,7 @@ AppSettings NormalizeAppSettings(AppSettings settings) {
     if (settings.default_port == 0) settings.default_port = 22;
     settings.connect_timeout_ms = std::clamp(settings.connect_timeout_ms, 2000, 60'000);
     if (settings.default_sftp_dir.empty()) settings.default_sftp_dir = ".";
+    settings.log_max_file_mb = std::clamp(settings.log_max_file_mb, 1, 100);
     return settings;
 }
 
@@ -85,6 +86,12 @@ AppSettings LoadAppSettings(const std::filesystem::path& path) {
     if (doc.contains("close_to_tray") && doc["close_to_tray"].is_boolean()) {
         out.close_to_tray = doc["close_to_tray"].get<bool>();
     }
+    if (doc.contains("log_level") && doc["log_level"].is_string()) {
+        out.log_level = paniterm::log::ParseLogLevel(doc["log_level"].get<std::string>());
+    }
+    if (doc.contains("log_max_file_mb") && doc["log_max_file_mb"].is_number_integer()) {
+        out.log_max_file_mb = doc["log_max_file_mb"].get<int>();
+    }
     return NormalizeAppSettings(std::move(out));
 }
 
@@ -100,6 +107,8 @@ bool SaveAppSettings(const AppSettings& settings, const std::filesystem::path& p
     root["connect_timeout_ms"] = clean.connect_timeout_ms;
     root["default_sftp_dir"] = clean.default_sftp_dir;
     root["close_to_tray"] = clean.close_to_tray;
+    root["log_level"] = std::string(paniterm::log::LogLevelToString(clean.log_level));
+    root["log_max_file_mb"] = clean.log_max_file_mb;
 
     std::error_code ec;
     const auto parent = path.parent_path();
