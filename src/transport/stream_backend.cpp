@@ -87,6 +87,9 @@ std::vector<std::byte> BuildLocalEchoBytes(std::span<const std::byte> raw_tx) {
         if (ch == '\r') {
             out.push_back(std::byte{'\r'});
             out.push_back(std::byte{'\n'});
+            if (i + 1 < raw_tx.size() && static_cast<unsigned char>(raw_tx[i + 1]) == '\n') {
+                ++i;
+            }
         } else if (ch == '\x7f' || ch == '\b') {
             out.push_back(std::byte{'\b'});
             out.push_back(std::byte{' '});
@@ -101,6 +104,7 @@ std::vector<std::byte> BuildLocalEchoBytes(std::span<const std::byte> raw_tx) {
 namespace {
 
 struct PendingRead {
+    std::uint64_t id = 0;
     std::size_t max_bytes = 0;
     huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done;
 };
@@ -117,6 +121,7 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
     bool closed = false;
     bool reading = false;
     bool writing = false;
+    std::uint64_t next_read_id = 1;
     std::vector<std::byte> rx_buffer;
     std::array<std::byte, 8192> raw_read_buf{};
     std::optional<PendingRead> pending_read;
@@ -196,6 +201,11 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
                         self->DeliverReadIfReady();
                         if (self->fatal_error) {
                             self->FailPendingWrites(*self->fatal_error);
+                        } else if (self->peer_exit) {
+                            self->FailPendingWrites({
+                                .code = ht::TerminalErrorCode::Closed,
+                                .message = "Peer closed connection",
+                            });
                         }
                         return;
                     }
@@ -276,7 +286,8 @@ public:
         auto state = state_;
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<ht::TerminalRead>>(
             [state, maximum_bytes](huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done) {
-                state->adapter->PostTask([state, maximum_bytes, done = std::move(done)]() mutable {
+                auto req_id = std::make_shared<std::atomic<std::uint64_t>>(0);
+                state->adapter->PostTask([state, maximum_bytes, req_id, done = std::move(done)]() mutable {
                     if (state->closed) {
                         done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
                             .code = ht::TerminalErrorCode::Closed,
@@ -292,14 +303,22 @@ public:
                             .message = "Superseded by newer read request",
                         }));
                     }
+                    const std::uint64_t id = state->next_read_id++;
+                    req_id->store(id, std::memory_order_release);
                     state->pending_read.emplace(PendingRead{
+                        .id = id,
                         .max_bytes = maximum_bytes,
                         .done = std::move(done),
                     });
                     state->Pump();
                 });
-                return [state] {
-                    state->adapter->PostTask([state] { state->pending_read.reset(); });
+                return [state, req_id] {
+                    state->adapter->PostTask([state, req_id] {
+                        const std::uint64_t id = req_id->load(std::memory_order_acquire);
+                        if (id != 0 && state->pending_read && state->pending_read->id == id) {
+                            state->pending_read.reset();
+                        }
+                    });
                 };
             });
     }
@@ -313,6 +332,17 @@ public:
                         done.Complete(ht::TerminalResult<void>::Failure({
                             .code = ht::TerminalErrorCode::Closed,
                             .message = "Transport session is closed",
+                        }));
+                        return;
+                    }
+                    if (state->fatal_error) {
+                        done.Complete(ht::TerminalResult<void>::Failure(*state->fatal_error));
+                        return;
+                    }
+                    if (state->peer_exit) {
+                        done.Complete(ht::TerminalResult<void>::Failure({
+                            .code = ht::TerminalErrorCode::Closed,
+                            .message = "Peer closed connection",
                         }));
                         return;
                     }

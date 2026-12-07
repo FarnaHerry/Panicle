@@ -298,4 +298,34 @@ ConnectSshAsync(ConnectOptions options);
 export huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
 ExecSshCommandAsync(SshExecOptions options);
 
+namespace detail {
+
+export enum class KnownHostCheckOutcome {
+    Match,
+    Mismatch,
+    NotFound,
+    Error,
+};
+
+export std::string KnownHostKeyTypeLabel(int key_type);
+
+export KnownHostCheckOutcome CheckKnownHostKey(
+    const std::string& host,
+    std::uint16_t port,
+    const char* key_bytes,
+    std::size_t key_len,
+    int key_type,
+    const std::filesystem::path& custom_known_hosts_path);
+
+export bool SaveTrustedHostKey(
+    const std::string& host,
+    std::uint16_t port,
+    const char* key_bytes,
+    std::size_t key_len,
+    int key_type,
+    const std::filesystem::path& custom_known_hosts_path,
+    std::string& error_out);
+
+} // namespace detail
+
 } // namespace paniterm::ssh

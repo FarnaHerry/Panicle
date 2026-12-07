@@ -61,6 +61,16 @@ export struct ToolWindowRegistry {
         }
     }
 
+    void CloseAll() {
+        auto current = std::move(windows);
+        windows.clear();
+        for (auto& [_, entry] : current) {
+            if (entry.handle.IsOpen()) {
+                entry.handle.Close();
+            }
+        }
+    }
+
     void OpenOrFocus(
         const ApplicationHandle& application,
         const std::string& key,

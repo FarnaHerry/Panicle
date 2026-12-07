@@ -252,18 +252,9 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
                   ": " + LastSessionError(state->session);
     }
 
-    asio::error_code ec;
-    asio::ip::tcp::acceptor acceptor(
-        state->io, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
-    const asio::ip::tcp::endpoint ep = acceptor.local_endpoint(ec);
-    if (ec) {
-        (void)libssh2_channel_close(tunnel_ch);
-        libssh2_channel_free(tunnel_ch);
-        co_return "Failed to bind loopback jump bridge: " + ec.message();
-    }
-
-    // 使用共享状态同步等待 connect 与 accept 双方完成，杜绝栈帧释放后写悬垂引用
+    // 使用共享状态同步管理 acceptor、connect/accept 双方与有限超时，防止异常、半失败挂死与栈悬空
     struct BridgePair {
+        asio::ip::tcp::acceptor acceptor;
         asio::ip::tcp::socket bridge_sock;
         asio::ip::tcp::socket next_sock;
         asio::steady_timer done_signal;
@@ -271,11 +262,23 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
         asio::error_code accept_ec;
         bool connect_done = false;
         bool accept_done = false;
+        bool timed_out = false;
         explicit BridgePair(asio::io_context& io)
-            : bridge_sock(io), next_sock(io), done_signal(io) {
-            done_signal.expires_at(asio::steady_timer::time_point::max());
+            : acceptor(io), bridge_sock(io), next_sock(io), done_signal(io) {}
+
+        void AbortBoth() {
+            asio::error_code ignored;
+            acceptor.close(ignored);
+            if (next_sock.is_open()) next_sock.close(ignored);
+            if (bridge_sock.is_open()) bridge_sock.close(ignored);
+            done_signal.cancel();
         }
+
         void CheckDone() {
+            if (connect_ec || accept_ec) {
+                AbortBoth();
+                return;
+            }
             if (connect_done && accept_done) {
                 done_signal.cancel();
             }
@@ -283,12 +286,25 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
     };
 
     auto pair = std::make_shared<BridgePair>(state->io);
+    asio::error_code ec;
+    const asio::ip::tcp::endpoint bind_ep(asio::ip::address_v4::loopback(), 0);
+    pair->acceptor.open(bind_ep.protocol(), ec);
+    if (!ec) pair->acceptor.bind(bind_ep, ec);
+    if (!ec) pair->acceptor.listen(1, ec);
+    const asio::ip::tcp::endpoint ep = ec ? asio::ip::tcp::endpoint{} : pair->acceptor.local_endpoint(ec);
+    if (ec) {
+        (void)libssh2_channel_close(tunnel_ch);
+        libssh2_channel_free(tunnel_ch);
+        co_return "Failed to bind loopback jump bridge: " + ec.message();
+    }
+
+    pair->done_signal.expires_after(std::chrono::seconds(5));
     pair->next_sock.async_connect(ep, [pair](asio::error_code c_ec) {
         pair->connect_ec = c_ec;
         pair->connect_done = true;
         pair->CheckDone();
     });
-    acceptor.async_accept(pair->bridge_sock, [pair](asio::error_code a_ec) {
+    pair->acceptor.async_accept(pair->bridge_sock, [pair](asio::error_code a_ec) {
         pair->accept_ec = a_ec;
         pair->accept_done = true;
         pair->CheckDone();
@@ -296,12 +312,18 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
 
     asio::error_code wait_ec;
     co_await pair->done_signal.async_wait(asio::redirect_error(asio::use_awaitable, wait_ec));
-    acceptor.close(ec);
+    if (!wait_ec && (!pair->connect_done || !pair->accept_done)) {
+        pair->timed_out = true;
+        pair->AbortBoth();
+    } else {
+        asio::error_code close_ec;
+        pair->acceptor.close(close_ec);
+    }
 
-    if (pair->accept_ec || pair->connect_ec) {
+    if (pair->timed_out || !pair->connect_done || !pair->accept_done || pair->accept_ec || pair->connect_ec) {
         (void)libssh2_channel_close(tunnel_ch);
         libssh2_channel_free(tunnel_ch);
-        co_return "Loopback jump bridge failed";
+        co_return pair->timed_out ? "Loopback jump bridge timed out" : "Loopback jump bridge failed";
     }
 
     // 校验对端端口与本端发起连接的 socket 一致，防止同机其他进程抢占回环连接
@@ -315,8 +337,15 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
         co_return "Loopback jump bridge peer mismatch";
     }
 
-    pair->bridge_sock.non_blocking(true, ec);
-    pair->next_sock.non_blocking(true, ec);
+    asio::error_code nb_ec1;
+    asio::error_code nb_ec2;
+    pair->bridge_sock.non_blocking(true, nb_ec1);
+    pair->next_sock.non_blocking(true, nb_ec2);
+    if (nb_ec1 || nb_ec2) {
+        (void)libssh2_channel_close(tunnel_ch);
+        libssh2_channel_free(tunnel_ch);
+        co_return "Failed to configure non-blocking jump bridge";
+    }
 
     asio::ip::tcp::socket old_hop_sock = std::move(state->sock);
     state->sock = std::move(pair->next_sock);

@@ -211,7 +211,8 @@ struct Logger::Impl {
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(config.directory, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
             if (auto parsed = ParseAnyLogFile(entry.path()); parsed.has_value()) {
                 files.push_back(std::move(*parsed));
             }
@@ -223,7 +224,8 @@ struct Logger::Impl {
         });
         for (std::size_t i = config.max_retained_files; i < files.size(); ++i) {
             if (files[i].path == current_path) continue;
-            std::filesystem::remove(files[i].path, ec);
+            std::error_code rm_ec;
+            std::filesystem::remove(files[i].path, rm_ec);
         }
     }
 
@@ -277,7 +279,8 @@ struct Logger::Impl {
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(config.directory, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
             const std::string name = mcpplibs::os::fs::utf8(entry.path().filename());
             const auto part = ParsePartNumber(name, day);
             if (!part.has_value()) continue;
@@ -320,7 +323,7 @@ struct Logger::Impl {
 #else
         std::error_code sz_ec;
         const std::uintmax_t actual_sz = std::filesystem::file_size(current_path, sz_ec);
-        if (!sz_ec) current_bytes = actual_sz;
+        if (!sz_ec) current_bytes = std::max(current_bytes, actual_sz);
 #endif
         if (limit > 0 && current_bytes > 0 && current_bytes + line_bytes > limit) {
             const std::uint32_t next_part = current_part + 1;

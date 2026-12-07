@@ -76,12 +76,12 @@ huxerui::Task<ht::TerminalResult<T>> RunSftpStep(
     co_return co_await huxerui::AwaitCallback<ht::TerminalResult<T>>(
         [state, step = std::move(step), on_abort = std::move(on_abort)](
             huxerui::CallbackCompletion<ht::TerminalResult<T>> done) mutable {
-            asio::post(
-                state->io,
+            state->PostToWorkerOrRunStopped(
                 [state, step = std::move(step), on_abort = std::move(on_abort),
-                 done = std::move(done)]() mutable {
-                    if (state->session_closed || state->sftp_closed || state->session == nullptr) {
-                        if (on_abort) on_abort(state);
+                 done = std::move(done)](bool running) mutable {
+                    if (!running || state->session_closed.load(std::memory_order_acquire) ||
+                        state->sftp_closed || state->session == nullptr) {
+                        if (running && on_abort) on_abort(state);
                         done.Complete(ht::TerminalResult<T>::Failure({
                             .code = ht::TerminalErrorCode::Closed,
                             .message = "SFTP session is closed",
@@ -97,7 +97,8 @@ huxerui::Task<ht::TerminalResult<T>> RunSftpStep(
                     QueuedSftpTask task;
                     task.run = [state, shared_step, shared_done, shared_abort, settled]() -> bool {
                         if (settled->load(std::memory_order_acquire)) return true;
-                        if (state->session_closed || state->sftp_closed || state->session == nullptr) {
+                        if (state->session_closed.load(std::memory_order_acquire) ||
+                            state->sftp_closed || state->session == nullptr) {
                             if (!settled->exchange(true, std::memory_order_acq_rel)) {
                                 if (*shared_abort) (*shared_abort)(state);
                                 shared_done->Complete(ht::TerminalResult<T>::Failure({
@@ -153,8 +154,11 @@ public:
     explicit Libssh2SftpClient(std::shared_ptr<SshConnectionState> state) : state_(std::move(state)) {}
 
     ~Libssh2SftpClient() override {
-        if (state_ && !state_->io.stopped()) {
-            asio::post(state_->io, [state = state_] { state->BeginSftpCloseOnWorker(); });
+        if (state_) {
+            std::weak_ptr<SshConnectionState> weak = state_;
+            (void)state_->PostToWorker([weak] {
+                if (const auto s = weak.lock()) s->BeginSftpCloseOnWorker();
+            });
         }
     }
 
@@ -184,6 +188,7 @@ public:
         struct ListState {
             LIBSSH2_SFTP_HANDLE* handle = nullptr;
             bool closing = false;
+            std::optional<ht::TerminalError> failed_err;
             std::vector<SftpEntry> entries;
         };
         auto ls = std::make_shared<ListState>();
@@ -209,11 +214,11 @@ public:
                             ls->handle, name_buf.data(), name_buf.size(), nullptr, 0, &attrs);
                         if (rc == LIBSSH2_ERROR_EAGAIN) return false;
                         if (rc < 0) {
-                            (void)libssh2_sftp_closedir(ls->handle);
-                            ls->handle = nullptr;
-                            done.Complete(ht::TerminalResult<std::vector<SftpEntry>>::Failure(
-                                MakeSftpError(ht::TerminalErrorCode::IoFailed, "SFTP readdir failed", state)));
-                            return true;
+                            // 先捕获真实 SFTP 错误再走非阻塞 closedir，防止 closedir 清零 last_errno
+                            ls->failed_err = MakeSftpError(
+                                ht::TerminalErrorCode::IoFailed, "SFTP readdir failed", state);
+                            ls->closing = true;
+                            break;
                         }
                         if (rc == 0) {
                             ls->closing = true;
@@ -237,6 +242,10 @@ public:
                     const int close_rc = libssh2_sftp_closedir(ls->handle);
                     if (close_rc == LIBSSH2_ERROR_EAGAIN) return false;
                     ls->handle = nullptr;
+                }
+                if (ls->failed_err.has_value()) {
+                    done.Complete(ht::TerminalResult<std::vector<SftpEntry>>::Failure(std::move(*ls->failed_err)));
+                    return true;
                 }
                 std::ranges::sort(ls->entries, [](const SftpEntry& a, const SftpEntry& b) {
                     const bool a_dir = (a.kind == SftpEntryKind::Directory);
@@ -498,9 +507,9 @@ public:
         if (!state) co_return ht::TerminalResult<void>::Success();
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<void>>(
             [state](huxerui::CallbackCompletion<ht::TerminalResult<void>> done) {
-                asio::post(state->io, [state, done = std::move(done)]() mutable {
-                    state->pending_sftp_close = std::move(done);
-                    state->BeginSftpCloseOnWorker();
+                state->PostToWorkerOrRunStopped([state, done = std::move(done)](bool running) mutable {
+                    if (running) state->BeginSftpCloseOnWorker();
+                    done.Complete(ht::TerminalResult<void>::Success());
                 });
                 return std::function<void()>{};
             });
@@ -562,17 +571,33 @@ private:
             [handle, ws](
                 const std::shared_ptr<SshConnectionState>& state,
                 huxerui::CallbackCompletion<ht::TerminalResult<void>>& done) -> bool {
+                int zero_spins = 0;
                 while (ws->offset < ws->bytes.size()) {
                     const ssize_t rc = libssh2_sftp_write(
                         handle,
                         reinterpret_cast<const char*>(ws->bytes.data() + ws->offset),
                         ws->bytes.size() - ws->offset);
                     if (rc == LIBSSH2_ERROR_EAGAIN) return false;
-                    if (rc <= 0) {
+                    if (rc < 0) {
                         done.Complete(ht::TerminalResult<void>::Failure(
                             MakeSftpError(ht::TerminalErrorCode::IoFailed, "SFTP write failed", state)));
                         return true;
                     }
+                    if (rc == 0) {
+                        // 非阻塞小窗口下 libssh2_sftp_write 合法返回 0，要求同缓冲重试
+                        if (libssh2_session_block_directions(Raw(state->session)) != 0) {
+                            return false;
+                        }
+                        if (++zero_spins >= 64) {
+                            std::weak_ptr<SshConnectionState> weak = state;
+                            (void)state->PostToWorker([weak] {
+                                if (const auto s = weak.lock()) s->Pump();
+                            });
+                            return false;
+                        }
+                        continue;
+                    }
+                    zero_spins = 0;
                     ws->offset += static_cast<std::size_t>(rc);
                 }
                 done.Complete(ht::TerminalResult<void>::Success());

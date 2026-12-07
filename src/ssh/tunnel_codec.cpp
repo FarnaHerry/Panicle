@@ -97,6 +97,9 @@ Socks5RequestResult ParseSocks5ConnectRequest(std::span<const std::byte> data) {
         }
         if (data.size() < offset + len + 2) return {};
         host.assign(reinterpret_cast<const char*>(data.data() + offset), len);
+        if (host.find('\0') != std::string::npos) {
+            return {.complete = true, .ok = false, .reply_code = 0x01, .consumed = offset + len + 2, .error = "SOCKS5 domain contains NUL byte"};
+        }
         offset += len;
     } else if (atyp == kSocksAtypIpv6) {
         if (data.size() < offset + 16 + 2) return {};

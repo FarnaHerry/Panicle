@@ -152,6 +152,6 @@ UTest log_retention_and_permissions{"Logger prunes old rotated files and creates
     for (const auto& entry : std::filesystem::directory_iterator(logs_dir, ec)) {
         if (entry.is_regular_file(ec)) ++count;
     }
-    expect(le(count, std::size_t{2}));
+    expect(eq(count, std::size_t{2}));
     std::filesystem::remove_all(logs_dir, ec);
 }};

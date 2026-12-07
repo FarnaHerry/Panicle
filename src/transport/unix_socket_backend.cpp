@@ -103,11 +103,12 @@ struct UnixWriteState : std::enable_shared_from_this<UnixWriteState> {
                     return;
                 }
                 self->writing = false;
-                if (item->on_done) item->on_done(ec, n);
                 if (ec) {
                     self->FailRemaining(ec);
+                    if (item->on_done) item->on_done(ec, n);
                     return;
                 }
+                if (item->on_done) item->on_done(ec, n);
                 if (!self->closed) self->Flush();
             });
     }
@@ -124,14 +125,31 @@ public:
     }
 
     ~UnixSocketAdapter() override {
-        CloseSync();
-        if (owner_) owner_->StopIo();
+        auto owner = owner_;
+        auto ws = write_state_;
         if (worker_.joinable()) {
             if (worker_.get_id() == std::this_thread::get_id()) {
+                CloseSync();
+                if (owner) owner->StopIo();
                 worker_.detach();
             } else {
+                if (owner) {
+                    asio::post(owner->io, [owner, ws] {
+                        ws->closed = true;
+                        asio::error_code ec;
+                        if (owner->sock.is_open()) {
+                            owner->sock.shutdown(asio::local::stream_protocol::socket::shutdown_both, ec);
+                            owner->sock.close(ec);
+                        }
+                        ws->FailRemaining(std::make_error_code(std::errc::operation_canceled));
+                        owner->StopIo();
+                    });
+                }
                 worker_.join();
             }
+        } else {
+            CloseSync();
+            if (owner) owner->StopIo();
         }
     }
 

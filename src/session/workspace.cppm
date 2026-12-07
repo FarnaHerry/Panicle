@@ -29,6 +29,8 @@ export struct SessionTab {
     std::string title;
     bool connecting = false;
     bool sftp_open = false;
+    bool ssh_used_password = false;
+    bool ssh_used_passphrase = false;
     std::optional<paniterm::ssh::HostConfig> ssh_config;
     std::string default_remote_dir;
     std::optional<paniterm::transport::SerialConfig> serial_config;

@@ -45,26 +45,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-BASE_URL="${BASE_URL%/}"
-if [[ ! "$BASE_URL" =~ ^https://[^[:space:]]+$ ]]; then
-  die "Invalid --base-url (HTTPS required): $BASE_URL"
-fi
-
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   die "Root privileges are required to modify system repositories. Re-run with sudo:
-  curl -fsSL ${BASE_URL}/setup-repo.sh | sudo bash"
+  curl -fsSL ${BASE_URL%/}/setup-repo.sh | sudo bash"
 fi
-
-download_to() {
-  local url="$1" dest="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 3 --retry-delay 1 --proto '=https' "$url" -o "$dest"
-  elif command -v wget >/dev/null 2>&1; then
-    wget --https-only -qO "$dest" "$url"
-  else
-    die "Neither curl nor wget is installed."
-  fi
-}
 
 uninstall_repo() {
   local removed="0"
@@ -74,7 +58,8 @@ uninstall_repo() {
     "/etc/apt/sources.list.d/${REPO_ID}.list" \
     "/etc/apt/sources.list.d/${REPO_ID}.sources" \
     "/etc/apt/keyrings/${REPO_ID}.asc" \
-    "/etc/apt/keyrings/${REPO_ID}.gpg"
+    "/etc/apt/keyrings/${REPO_ID}.gpg" \
+    "/etc/pki/rpm-gpg/RPM-GPG-KEY-${REPO_ID}"
   do
     if [[ -e "$f" || -L "$f" ]]; then
       rm -f "$f"
@@ -94,6 +79,22 @@ if [[ "$UNINSTALL" == "1" ]]; then
   exit 0
 fi
 
+BASE_URL="${BASE_URL%/}"
+if [[ ! "$BASE_URL" =~ ^https://[^[:space:]]+$ ]]; then
+  die "Invalid --base-url (HTTPS required): $BASE_URL"
+fi
+
+download_to() {
+  local url="$1" dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --retry-delay 1 --proto '=https' "$url" -o "$dest"
+  elif command -v wget >/dev/null 2>&1; then
+    wget --https-only -qO "$dest" "$url"
+  else
+    die "Neither curl nor wget is installed."
+  fi
+}
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -103,16 +104,28 @@ download_to "${BASE_URL}/paniterm.asc" "$KEY_FILE" || die "Failed to download ${
 
 [[ -s "$KEY_FILE" ]] || die "Downloaded GPG public key is empty."
 
-if [[ "$EXPECTED_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]]; then
-  if ! command -v gpg >/dev/null 2>&1; then
-    die "gpg is required to verify signing key fingerprint ${EXPECTED_FINGERPRINT}; install gnupg and re-run."
-  fi
-  ACTUAL_FPR="$(gpg --batch --show-keys --with-colons "$KEY_FILE" 2>/dev/null | awk -F: '$1 == "fpr" {print toupper($10); exit}')"
-  if [[ -z "$ACTUAL_FPR" || "$ACTUAL_FPR" != "$EXPECTED_FINGERPRINT" ]]; then
-    die "GPG key fingerprint mismatch: expected ${EXPECTED_FINGERPRINT}, got ${ACTUAL_FPR:-<empty>}"
-  fi
-  log "Verified signing key fingerprint: ${ACTUAL_FPR}"
+EXPECTED_FPR_UPPER="$(printf '%s' "$EXPECTED_FINGERPRINT" | tr '[:lower:]' '[:upper:]')"
+if [[ ! "$EXPECTED_FPR_UPPER" =~ ^[0-9A-F]{40}$ ]]; then
+  die "Invalid or unconfigured signing key fingerprint in setup script."
 fi
+if ! command -v gpg >/dev/null 2>&1; then
+  die "gpg is required to verify signing key fingerprint ${EXPECTED_FPR_UPPER}; install gnupg and re-run."
+fi
+GPG_COLON_OUT="$(gpg --batch --show-keys --with-colons "$KEY_FILE" 2>/dev/null)" || die "Failed to parse downloaded GPG public key."
+KEY_SUMMARY="$(printf '%s\n' "$GPG_COLON_OUT" | awk -F: '
+  $1 == "pub" { pub_count++; want_fpr = (pub_count == 1) }
+  $1 == "fpr" && want_fpr { primary_fpr = toupper($10); want_fpr = 0 }
+  END { printf "%d:%s\n", pub_count + 0, primary_fpr }
+')"
+PUB_COUNT="${KEY_SUMMARY%%:*}"
+ACTUAL_FPR="${KEY_SUMMARY#*:}"
+if [[ "$PUB_COUNT" != "1" ]]; then
+  die "GPG key file must contain exactly 1 primary public key (found ${PUB_COUNT})."
+fi
+if [[ -z "$ACTUAL_FPR" || "$ACTUAL_FPR" != "$EXPECTED_FPR_UPPER" ]]; then
+  die "GPG key fingerprint mismatch: expected ${EXPECTED_FPR_UPPER}, got ${ACTUAL_FPR:-<empty>}"
+fi
+log "Verified signing key fingerprint: ${ACTUAL_FPR}"
 
 check_user_local_shadow() {
   local user_home=""
@@ -156,8 +169,10 @@ elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || command
     die "RPM repository currently provides x86_64 packages (detected: ${HOST_ARCH}). Download releases at https://github.com/${REPOSITORY}/releases/latest."
   fi
 
-  rpm --import "$KEY_FILE"
-  install -d -m 0755 /etc/yum.repos.d
+  install -d -m 0755 /etc/pki/rpm-gpg /etc/yum.repos.d
+  RPM_KEY_PATH="/etc/pki/rpm-gpg/RPM-GPG-KEY-${REPO_ID}"
+  install -m 0644 "$KEY_FILE" "$RPM_KEY_PATH"
+  rpm --import "$RPM_KEY_PATH"
   REPO_FILE="/etc/yum.repos.d/${REPO_ID}.repo"
   cat > "$REPO_FILE" <<EOF
 [${REPO_ID}]
@@ -166,7 +181,7 @@ baseurl=${BASE_URL}/rpm/\$basearch/
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=${BASE_URL}/rpm/paniterm.asc
+gpgkey=file://${RPM_KEY_PATH}
 metadata_expire=300
 EOF
   chmod 0644 "$REPO_FILE"
@@ -192,8 +207,10 @@ elif command -v zypper >/dev/null 2>&1; then
     die "RPM repository currently provides x86_64 packages (detected: ${HOST_ARCH}). Download releases at https://github.com/${REPOSITORY}/releases/latest."
   fi
 
-  rpm --import "$KEY_FILE"
-  install -d -m 0755 /etc/zypp/repos.d
+  install -d -m 0755 /etc/pki/rpm-gpg /etc/zypp/repos.d
+  RPM_KEY_PATH="/etc/pki/rpm-gpg/RPM-GPG-KEY-${REPO_ID}"
+  install -m 0644 "$KEY_FILE" "$RPM_KEY_PATH"
+  rpm --import "$RPM_KEY_PATH"
   REPO_FILE="/etc/zypp/repos.d/${REPO_ID}.repo"
   cat > "$REPO_FILE" <<EOF
 [${REPO_ID}]
@@ -203,10 +220,10 @@ enabled=1
 autorefresh=1
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=${BASE_URL}/rpm/paniterm.asc
+gpgkey=file://${RPM_KEY_PATH}
 EOF
   chmod 0644 "$REPO_FILE"
-  zypper --non-interactive --gpg-auto-import-keys refresh "$REPO_ID"
+  zypper --non-interactive refresh "$REPO_ID"
   log "Configured Zypper repository: ${REPO_FILE}"
   if [[ "$REPO_ONLY" != "1" ]]; then
     zypper --non-interactive install -y "$PKG_NAME"

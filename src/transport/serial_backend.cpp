@@ -85,14 +85,21 @@ public:
     SerialAdapter() : owner_(std::make_shared<SerialOwner>()) {}
 
     ~SerialAdapter() override {
-        CloseSync();
-        if (owner_) owner_->StopIo();
+        auto owner = owner_;
         if (worker_.joinable()) {
             if (worker_.get_id() == std::this_thread::get_id()) {
+                CloseSync();
+                if (owner) owner->StopIo();
                 worker_.detach();
             } else {
+                if (owner) {
+                    asio::post(owner->io, [owner] { owner->StopIo(); });
+                }
                 worker_.join();
             }
+        } else {
+            CloseSync();
+            if (owner) owner->StopIo();
         }
     }
 

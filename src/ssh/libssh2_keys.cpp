@@ -148,7 +148,7 @@ bool WritePrivateKeyFileExclusive(const std::filesystem::path& path, std::string
     }
     return true;
 #else
-    if (!mcpplibs::os::fs::write_atomic(path, content).has_value()) {
+    if (!mcpplibs::os::fs::publish(path, content).has_value()) {
         return false;
     }
     std::error_code ec;
@@ -443,13 +443,18 @@ ht::TerminalResult<SshKeyEntry> GenerateEcdsaKeyPair(
 
     const bool wrote_priv = WritePrivateKeyFileExclusive(priv_path, pem_text);
     SecureClearString(pem_text);
-    const bool wrote_pub = wrote_priv && mcpplibs::os::fs::write_atomic(pub_path, pub_line + "\n").has_value();
-    if (!wrote_priv || !wrote_pub) {
-        std::filesystem::remove(priv_path, ec);
-        std::filesystem::remove(pub_path, ec);
+    if (!wrote_priv) {
         return Result::Failure({
             .code = ht::TerminalErrorCode::IoFailed,
-            .message = "Failed to write generated SSH key files",
+            .message = "Failed to write generated SSH private key file",
+        });
+    }
+    const bool wrote_pub = mcpplibs::os::fs::write_atomic(pub_path, pub_line + "\n").has_value();
+    if (!wrote_pub) {
+        std::filesystem::remove(priv_path, ec);
+        return Result::Failure({
+            .code = ht::TerminalErrorCode::IoFailed,
+            .message = "Failed to write generated SSH public key file",
         });
     }
 
@@ -551,6 +556,62 @@ namespace detail {
 
 namespace {
 
+int KnownHostKeyBit(int key_type) {
+    switch (key_type) {
+        case LIBSSH2_HOSTKEY_TYPE_RSA: return LIBSSH2_KNOWNHOST_KEY_SSHRSA;
+        case LIBSSH2_HOSTKEY_TYPE_DSS: return LIBSSH2_KNOWNHOST_KEY_SSHDSS;
+        case LIBSSH2_HOSTKEY_TYPE_ECDSA_256: return LIBSSH2_KNOWNHOST_KEY_ECDSA_256;
+        case LIBSSH2_HOSTKEY_TYPE_ECDSA_384: return LIBSSH2_KNOWNHOST_KEY_ECDSA_384;
+        case LIBSSH2_HOSTKEY_TYPE_ECDSA_521: return LIBSSH2_KNOWNHOST_KEY_ECDSA_521;
+        case LIBSSH2_HOSTKEY_TYPE_ED25519: return LIBSSH2_KNOWNHOST_KEY_ED25519;
+        default: return 0;
+    }
+}
+
+std::string FormatKnownHostPattern(std::string_view host, std::uint16_t port) {
+    if (port == 22) return std::string(host);
+    return "[" + std::string(host) + "]:" + std::to_string(port);
+}
+
+std::string_view TrimCrLf(std::string_view line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+        line.remove_suffix(1);
+    }
+    return line;
+}
+
+bool ShouldSkipKnownHostReadline(std::string_view trimmed) {
+    std::size_t i = 0;
+    while (i < trimmed.size() && (trimmed[i] == ' ' || trimmed[i] == '\t')) ++i;
+    if (i >= trimmed.size()) return true;
+    return trimmed[i] == '#' || trimmed[i] == '@';
+}
+
+int ReadKnownHostLine(LIBSSH2_KNOWNHOSTS* hosts, std::string_view trimmed) {
+    // libssh2_knownhost_readline 末尾不检查 len 便判断 *cp == '\n'，必须传带 '\n' 与 '\0' 结尾的独立缓冲
+    std::string line(trimmed);
+    line.push_back('\n');
+    return libssh2_knownhost_readline(hosts, line.data(), line.size(), LIBSSH2_KNOWNHOST_FILE_OPENSSH);
+}
+
+int CheckKnownHostWithPortIsolation(
+    LIBSSH2_KNOWNHOSTS* hosts,
+    const std::string& host,
+    std::uint16_t port,
+    const char* key_bytes,
+    std::size_t key_len,
+    int key_bit) {
+    const int mask = LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW | key_bit;
+    if (port == 22) {
+        return libssh2_knownhost_checkp(hosts, host.c_str(), 22, key_bytes, key_len, mask, nullptr);
+    }
+    // 非 22 端口使用精确 [host]:port 模式匹配，避免 libssh2_knownhost_checkp 回退误命中 22 端口条目
+    const std::string pattern = FormatKnownHostPattern(host, port);
+    return libssh2_knownhost_check(hosts, pattern.c_str(), key_bytes, key_len, mask, nullptr);
+}
+
+} // namespace
+
 std::string KnownHostKeyTypeLabel(int key_type) {
     switch (key_type) {
         case LIBSSH2_HOSTKEY_TYPE_RSA: return "ssh-rsa";
@@ -563,25 +624,82 @@ std::string KnownHostKeyTypeLabel(int key_type) {
     }
 }
 
-std::string FormatKnownHostPattern(std::string_view host, std::uint16_t port) {
-    if (port == 22) return std::string(host);
-    return "[" + std::string(host) + "]:" + std::to_string(port);
-}
+KnownHostCheckOutcome CheckKnownHostKey(
+    const std::string& host,
+    std::uint16_t port,
+    const char* key_bytes,
+    std::size_t key_len,
+    int key_type,
+    const std::filesystem::path& custom_known_hosts_path) {
+    if (key_bytes == nullptr || key_len == 0) return KnownHostCheckOutcome::Error;
+    const int key_bit = KnownHostKeyBit(key_type);
+    if (key_bit == 0) return KnownHostCheckOutcome::NotFound;
 
-} // namespace
-
-// 仅移除与当前主机冲突的旧行并原子追加新行，完整保留原文件注释、证书与非兼容密钥行
-std::string SaveTrustedHostKey(OpaqueSession* opaque_session, const JumpHopConfig& config) {
-    auto* session = reinterpret_cast<LIBSSH2_SESSION*>(opaque_session);
-    if (session == nullptr) return "missing SSH session";
-
-    std::size_t hk_len = 0;
-    int hk_type = 0;
-    const char* hk_ptr = libssh2_session_hostkey(session, &hk_len, &hk_type);
-    if (hk_ptr == nullptr || hk_len == 0) return "missing server host key";
+    EnsureLibssh2Init();
+    LIBSSH2_SESSION* probe_session = libssh2_session_init();
+    if (probe_session == nullptr) return KnownHostCheckOutcome::Error;
+    LIBSSH2_KNOWNHOSTS* hosts = libssh2_knownhost_init(probe_session);
+    if (hosts == nullptr) {
+        libssh2_session_free(probe_session);
+        return KnownHostCheckOutcome::Error;
+    }
 
     const std::filesystem::path kh_path =
-        config.known_hosts_path.empty() ? DefaultKnownHostsPath() : config.known_hosts_path;
+        custom_known_hosts_path.empty() ? DefaultKnownHostsPath() : custom_known_hosts_path;
+    if (const auto content = mcpplibs::os::fs::read(kh_path); content.has_value()) {
+        std::size_t pos = 0;
+        while (pos < content->size()) {
+            const auto nl = content->find('\n', pos);
+            const std::string_view raw = (nl == std::string::npos)
+                ? std::string_view(*content).substr(pos)
+                : std::string_view(*content).substr(pos, nl - pos);
+            pos = (nl == std::string::npos) ? content->size() : (nl + 1);
+            const std::string_view trimmed = TrimCrLf(raw);
+            if (ShouldSkipKnownHostReadline(trimmed)) continue;
+            // 逐行宽容解析，单行畸形或 CRLF 不截断后续条目
+            (void)ReadKnownHostLine(hosts, trimmed);
+        }
+    }
+
+    const int check = CheckKnownHostWithPortIsolation(hosts, host, port, key_bytes, key_len, key_bit);
+    libssh2_knownhost_free(hosts);
+    libssh2_session_free(probe_session);
+
+    if (check == LIBSSH2_KNOWNHOST_CHECK_MATCH) return KnownHostCheckOutcome::Match;
+    if (check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH) return KnownHostCheckOutcome::Mismatch;
+    if (check == LIBSSH2_KNOWNHOST_CHECK_NOTFOUND) return KnownHostCheckOutcome::NotFound;
+    return KnownHostCheckOutcome::Error;
+}
+
+// 仅移除同主机、同端口、同算法的冲突旧行并原子追加新行，完整保留注释、证书与其他算法密钥行
+bool SaveTrustedHostKey(
+    const std::string& host,
+    std::uint16_t port,
+    const char* key_bytes,
+    std::size_t key_len,
+    int key_type,
+    const std::filesystem::path& custom_known_hosts_path,
+    std::string& error_out) {
+    if (key_bytes == nullptr || key_len == 0) {
+        error_out = "missing server host key";
+        return false;
+    }
+    const int key_bit = KnownHostKeyBit(key_type);
+    const std::string type_label = KnownHostKeyTypeLabel(key_type);
+    if (key_bit == 0 || type_label == "unknown") {
+        error_out = "unsupported server host key algorithm";
+        return false;
+    }
+
+    EnsureLibssh2Init();
+    LIBSSH2_SESSION* probe_session = libssh2_session_init();
+    if (probe_session == nullptr) {
+        error_out = "failed to allocate known_hosts probe session";
+        return false;
+    }
+
+    const std::filesystem::path kh_path =
+        custom_known_hosts_path.empty() ? DefaultKnownHostsPath() : custom_known_hosts_path;
     std::error_code ec;
     if (!kh_path.parent_path().empty()) {
         std::filesystem::create_directories(kh_path.parent_path(), ec);
@@ -598,17 +716,18 @@ std::string SaveTrustedHostKey(OpaqueSession* opaque_session, const JumpHopConfi
             pos = (nl == std::string::npos) ? existing->size() : (nl + 1);
 
             bool is_conflicting = false;
-            if (LIBSSH2_KNOWNHOSTS* probe = libssh2_knownhost_init(session)) {
-                if (libssh2_knownhost_readline(
-                        probe, raw_line.data(), raw_line.size(), LIBSSH2_KNOWNHOST_FILE_OPENSSH) == 0) {
-                    const int check = libssh2_knownhost_checkp(
-                        probe, config.host.c_str(), static_cast<int>(config.port), hk_ptr, hk_len,
-                        LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW, nullptr);
-                    if (check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH || check == LIBSSH2_KNOWNHOST_CHECK_MATCH) {
-                        is_conflicting = true;
+            const std::string_view trimmed = TrimCrLf(raw_line);
+            if (!ShouldSkipKnownHostReadline(trimmed)) {
+                if (LIBSSH2_KNOWNHOSTS* probe = libssh2_knownhost_init(probe_session)) {
+                    if (ReadKnownHostLine(probe, trimmed) == 0) {
+                        const int check = CheckKnownHostWithPortIsolation(
+                            probe, host, port, key_bytes, key_len, key_bit);
+                        if (check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH || check == LIBSSH2_KNOWNHOST_CHECK_MATCH) {
+                            is_conflicting = true;
+                        }
                     }
+                    libssh2_knownhost_free(probe);
                 }
-                libssh2_knownhost_free(probe);
             }
             if (!is_conflicting) {
                 out_content.append(raw_line);
@@ -618,19 +737,21 @@ std::string SaveTrustedHostKey(OpaqueSession* opaque_session, const JumpHopConfi
             out_content.push_back('\n');
         }
     }
+    libssh2_session_free(probe_session);
 
-    const std::string host_entry = FormatKnownHostPattern(config.host, config.port);
+    const std::string host_entry = FormatKnownHostPattern(host, port);
     const std::string key_b64 = Base64Encode(
-        std::span<const std::byte>{reinterpret_cast<const std::byte*>(hk_ptr), hk_len});
-    out_content += host_entry + " " + KnownHostKeyTypeLabel(hk_type) + " " + key_b64 + "\n";
+        std::span<const std::byte>{reinterpret_cast<const std::byte*>(key_bytes), key_len});
+    out_content += host_entry + " " + type_label + " " + key_b64 + "\n";
 
     if (!mcpplibs::os::fs::write_atomic(kh_path, out_content).has_value()) {
-        return "failed to persist known_hosts entry";
+        error_out = "failed to persist known_hosts entry";
+        return false;
     }
 #ifndef _WIN32
     (void)::chmod(kh_path.c_str(), 0600);
 #endif
-    return {};
+    return true;
 }
 
 } // namespace detail

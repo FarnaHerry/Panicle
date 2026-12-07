@@ -188,9 +188,15 @@ private:
             local_sock_.async_wait(asio::ip::tcp::socket::wait_read, [self](asio::error_code ec) {
                 self->wait_local_read_ = false;
                 if (self->closed_ || ec == asio::error::operation_aborted) return;
-                if (const auto state = self->state_.lock(); state && !state->session_closed) {
+                if (const auto state = self->state_.lock();
+                    state && !state->session_closed.load(std::memory_order_acquire)) {
                     const int dirs = self->Pump();
-                    state->ArmSocketWaits(dirs);
+                    if (self->closed_) {
+                        std::erase_if(state->forward_channels, [](const auto& ch) { return !ch || ch->IsClosed(); });
+                        state->MaybeCloseSessionIfIdle();
+                    } else {
+                        state->ArmSocketWaits(dirs);
+                    }
                 }
             });
         }
@@ -199,9 +205,15 @@ private:
             local_sock_.async_wait(asio::ip::tcp::socket::wait_write, [self](asio::error_code ec) {
                 self->wait_local_write_ = false;
                 if (self->closed_ || ec == asio::error::operation_aborted) return;
-                if (const auto state = self->state_.lock(); state && !state->session_closed) {
+                if (const auto state = self->state_.lock();
+                    state && !state->session_closed.load(std::memory_order_acquire)) {
                     const int dirs = self->Pump();
-                    state->ArmSocketWaits(dirs);
+                    if (self->closed_) {
+                        std::erase_if(state->forward_channels, [](const auto& ch) { return !ch || ch->IsClosed(); });
+                        state->MaybeCloseSessionIfIdle();
+                    } else {
+                        state->ArmSocketWaits(dirs);
+                    }
                 }
             });
         }
@@ -278,10 +290,16 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
     explicit TunnelRegistry(std::shared_ptr<SshConnectionState> state)
         : state(std::move(state)) {}
 
+    struct PendingResolve {
+        std::shared_ptr<asio::ip::tcp::resolver> resolver;
+        std::function<void()> fail_closed;
+    };
+
     std::shared_ptr<SshConnectionState> state;
     mutable std::mutex snapshot_mutex;
     std::vector<ActiveTunnelInfo> snapshot;
     std::vector<std::shared_ptr<TunnelListenerEntry>> listeners;
+    std::vector<PendingResolve> pending_resolves;
     std::atomic<bool> closed{false};
 
     void RefreshSnapshotOnWorker() {
@@ -303,7 +321,7 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
         std::string initial_to_local,
         std::string initial_to_remote,
         bool send_socks_error_on_fail) {
-        if (!state || state->session_closed || entry->closed) return;
+        if (!state || state->session_closed.load(std::memory_order_acquire) || entry->closed) return;
         auto reg = shared_from_this();
         std::weak_ptr<TunnelListenerEntry> entry_weak = entry;
 
@@ -321,7 +339,8 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
              initial_to_remote = std::move(initial_to_remote),
              send_socks_error_on_fail]() mutable -> bool {
                 const auto entry = entry_weak.lock();
-                if (!entry || entry->closed || state->session_closed || state->session == nullptr) {
+                if (!entry || entry->closed ||
+                    state->session_closed.load(std::memory_order_acquire) || state->session == nullptr) {
                     if (sock_ptr && sock_ptr->is_open()) {
                         asio::error_code ignored;
                         sock_ptr->close(ignored);
@@ -386,9 +405,14 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
         entry->pending_handshakes.push_back(sock_ptr);
 
         asio::steady_timer hs_timer(state->io);
+        auto hs_active = std::make_shared<bool>(true);
+        auto cancel_hs_timer = [&hs_timer, &hs_active]() {
+            *hs_active = false;
+            hs_timer.cancel();
+        };
         hs_timer.expires_after(std::chrono::seconds(10));
-        hs_timer.async_wait([sock_ptr](const asio::error_code& tec) {
-            if (!tec && sock_ptr && sock_ptr->is_open()) {
+        hs_timer.async_wait([sock_ptr, hs_active](const asio::error_code& tec) {
+            if (*hs_active && !tec && sock_ptr && sock_ptr->is_open()) {
                 asio::error_code ignored;
                 sock_ptr->close(ignored);
             }
@@ -405,12 +429,12 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
             const std::size_t n = co_await sock_ptr->async_read_some(
                 asio::buffer(chunk), asio::redirect_error(asio::use_awaitable, ec));
             if (ec || n == 0) {
-                hs_timer.cancel();
+                cancel_hs_timer();
                 co_return;
             }
             rx.insert(rx.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
             if (rx.size() > 512) {
-                hs_timer.cancel();
+                cancel_hs_timer();
                 co_return;
             }
         }
@@ -418,7 +442,7 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
         const auto sel = EncodeSocks5MethodSelection(greeting.accepted);
         co_await asio::async_write(*sock_ptr, asio::buffer(sel), asio::redirect_error(asio::use_awaitable, ec));
         if (ec || !greeting.accepted) {
-            hs_timer.cancel();
+            cancel_hs_timer();
             co_return;
         }
         rx.erase(rx.begin(), rx.begin() + static_cast<std::ptrdiff_t>(greeting.consumed));
@@ -430,17 +454,17 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
             const std::size_t n = co_await sock_ptr->async_read_some(
                 asio::buffer(chunk), asio::redirect_error(asio::use_awaitable, ec));
             if (ec || n == 0) {
-                hs_timer.cancel();
+                cancel_hs_timer();
                 co_return;
             }
             rx.insert(rx.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
             if (rx.size() > 1024) {
-                hs_timer.cancel();
+                cancel_hs_timer();
                 co_return;
             }
         }
 
-        hs_timer.cancel();
+        cancel_hs_timer();
         if (!req.ok) {
             const auto err_pkt = EncodeSocks5Reply(req.reply_code);
             co_await asio::async_write(*sock_ptr, asio::buffer(err_pkt), asio::redirect_error(asio::use_awaitable, ec));
@@ -457,7 +481,8 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
     }
 
     void StartAcceptLoop(const std::shared_ptr<TunnelListenerEntry>& entry) {
-        if (!entry || entry->closed || closed.load(std::memory_order_acquire) || !state || state->session_closed) {
+        if (!entry || entry->closed || closed.load(std::memory_order_acquire) || !state ||
+            state->session_closed.load(std::memory_order_acquire)) {
             return;
         }
         auto reg = shared_from_this();
@@ -485,8 +510,14 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
         });
     }
 
-    void CloseAllOnWorker() {
+    void CloseAllOnWorker(bool allow_idle_close = true) {
         closed.store(true, std::memory_order_release);
+        auto resolves = std::move(pending_resolves);
+        pending_resolves.clear();
+        for (auto& p : resolves) {
+            if (p.resolver) p.resolver->cancel();
+            if (p.fail_closed) p.fail_closed();
+        }
         for (const auto& entry : listeners) {
             if (entry) entry->CloseAll();
         }
@@ -494,7 +525,9 @@ struct TunnelRegistry : public std::enable_shared_from_this<TunnelRegistry> {
         if (state) {
             std::erase_if(state->forward_channels, [](const auto& ch) { return !ch || ch->IsClosed(); });
             state->active_tunnel_listeners = 0;
-            state->MaybeCloseSessionIfIdle();
+            if (allow_idle_close) {
+                state->MaybeCloseSessionIfIdle();
+            }
         }
         std::lock_guard lock(snapshot_mutex);
         snapshot.clear();
@@ -506,14 +539,30 @@ public:
     explicit Libssh2TunnelManager(std::shared_ptr<SshConnectionState> state)
         : reg_(std::make_shared<TunnelRegistry>(std::move(state))) {
         std::weak_ptr<TunnelRegistry> weak_reg = reg_;
-        reg_->state->on_tunnels_shutdown = [weak_reg] {
-            if (const auto r = weak_reg.lock()) r->CloseAllOnWorker();
-        };
+        const bool posted = reg_->state->PostToWorker([weak_reg] {
+            if (const auto r = weak_reg.lock(); r && r->state) {
+                if (r->state->session_closed.load(std::memory_order_acquire)) {
+                    r->closed.store(true, std::memory_order_release);
+                    return;
+                }
+                r->state->on_tunnels_shutdown = [weak_reg](bool allow_idle_close) {
+                    if (const auto locked = weak_reg.lock()) {
+                        locked->CloseAllOnWorker(allow_idle_close);
+                    }
+                };
+            }
+        });
+        if (!posted) {
+            reg_->closed.store(true, std::memory_order_release);
+        }
     }
 
     ~Libssh2TunnelManager() override {
-        if (reg_ && reg_->state && !reg_->state->io.stopped()) {
-            asio::post(reg_->state->io, [reg = reg_] { reg->CloseAllOnWorker(); });
+        if (reg_ && reg_->state) {
+            std::weak_ptr<TunnelRegistry> weak_reg = reg_;
+            (void)reg_->state->PostToWorker([weak_reg] {
+                if (const auto r = weak_reg.lock()) r->CloseAllOnWorker(true);
+            });
         }
     }
 
@@ -531,79 +580,108 @@ public:
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<ActiveTunnelInfo>>(
             [reg, rule = std::move(rule)](
                 huxerui::CallbackCompletion<ht::TerminalResult<ActiveTunnelInfo>> done) mutable {
-                asio::post(reg->state->io, [reg, rule = std::move(rule), done = std::move(done)]() mutable {
-                    if (reg->closed.load(std::memory_order_acquire) ||
-                        reg->state->session_closed || reg->state->session == nullptr) {
-                        done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
-                            .code = ht::TerminalErrorCode::Closed,
-                            .message = "SSH session is closed",
-                        }));
-                        return;
-                    }
-                    const auto existing = std::ranges::find_if(reg->listeners, [&](const auto& e) {
-                        return e && !e->closed && e->rule.id == rule.id;
-                    });
-                    if (existing != reg->listeners.end()) {
-                        done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Success((*existing)->Snapshot()));
-                        return;
-                    }
+                reg->state->PostToWorkerOrRunStopped(
+                    [reg, rule = std::move(rule), done = std::move(done)](bool running) mutable {
+                        if (!running || reg->closed.load(std::memory_order_acquire) ||
+                            reg->state->session_closed.load(std::memory_order_acquire) ||
+                            reg->state->session == nullptr) {
+                            done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                                .code = ht::TerminalErrorCode::Closed,
+                                .message = "SSH session is closed",
+                            }));
+                            return;
+                        }
+                        const auto existing = std::ranges::find_if(reg->listeners, [&](const auto& e) {
+                            return e && !e->closed && e->rule.id == rule.id;
+                        });
+                        if (existing != reg->listeners.end()) {
+                            done.Complete(ht::TerminalResult<ActiveTunnelInfo>::Success((*existing)->Snapshot()));
+                            return;
+                        }
 
-                    auto resolver = std::make_shared<asio::ip::tcp::resolver>(reg->state->io);
-                    auto shared_done =
-                        std::make_shared<huxerui::CallbackCompletion<ht::TerminalResult<ActiveTunnelInfo>>>(
-                            std::move(done));
-                    resolver->async_resolve(
-                        rule.listen_host,
-                        std::to_string(rule.listen_port),
-                        [reg, resolver, rule = std::move(rule), shared_done](
-                            const asio::error_code& ec,
-                            const asio::ip::tcp::resolver::results_type& resolved) mutable {
-                            if (reg->closed.load(std::memory_order_acquire) ||
-                                reg->state->session_closed || reg->state->session == nullptr) {
-                                shared_done->Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                        auto resolver = std::make_shared<asio::ip::tcp::resolver>(reg->state->io);
+                        auto shared_done =
+                            std::make_shared<huxerui::CallbackCompletion<ht::TerminalResult<ActiveTunnelInfo>>>(
+                                std::move(done));
+                        auto settled = std::make_shared<bool>(false);
+                        auto finish = [shared_done, settled](ht::TerminalResult<ActiveTunnelInfo> res) {
+                            if (*settled) return;
+                            *settled = true;
+                            shared_done->Complete(std::move(res));
+                        };
+                        reg->pending_resolves.push_back(TunnelRegistry::PendingResolve{
+                            .resolver = resolver,
+                            .fail_closed = [finish] {
+                                finish(ht::TerminalResult<ActiveTunnelInfo>::Failure({
                                     .code = ht::TerminalErrorCode::Closed,
                                     .message = "SSH session is closed",
                                 }));
-                                return;
-                            }
-                            if (ec || resolved.begin() == resolved.end()) {
-                                shared_done->Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
-                                    .code = ht::TerminalErrorCode::StartFailed,
-                                    .message = "Resolve listen host failed: " +
-                                               (ec ? ec.message() : std::string("no endpoint")),
-                                }));
-                                return;
-                            }
-                            const asio::ip::tcp::endpoint bind_ep = resolved.begin()->endpoint();
-                            asio::error_code bind_ec;
-                            asio::ip::tcp::acceptor acceptor(reg->state->io);
-                            acceptor.open(bind_ep.protocol(), bind_ec);
-#ifndef _WIN32
-                            if (!bind_ec) {
-                                acceptor.set_option(asio::ip::tcp::acceptor::reuse_address(true), bind_ec);
-                            }
-#endif
-                            if (!bind_ec) acceptor.bind(bind_ep, bind_ec);
-                            if (!bind_ec) acceptor.listen(asio::socket_base::max_listen_connections, bind_ec);
-                            if (bind_ec) {
-                                shared_done->Complete(ht::TerminalResult<ActiveTunnelInfo>::Failure({
-                                    .code = ht::TerminalErrorCode::StartFailed,
-                                    .message = "Listen failed on " + rule.listen_host + ":" +
-                                               std::to_string(rule.listen_port) + ": " + bind_ec.message(),
-                                }));
-                                return;
-                            }
-                            const std::uint16_t bound = acceptor.local_endpoint(bind_ec).port();
-                            auto entry = std::make_shared<TunnelListenerEntry>(
-                                std::move(rule), std::move(acceptor), bound);
-                            entry->state_weak = reg->state;
-                            entry->registry_weak = reg;
-                            reg->listeners.push_back(entry);
-                            reg->RefreshSnapshotOnWorker();
-                            reg->StartAcceptLoop(entry);
-                            shared_done->Complete(ht::TerminalResult<ActiveTunnelInfo>::Success(entry->Snapshot()));
+                            },
                         });
-                });
+                        resolver->async_resolve(
+                            rule.listen_host,
+                            std::to_string(rule.listen_port),
+                            [reg, resolver, rule = std::move(rule), finish](
+                                const asio::error_code& ec,
+                                const asio::ip::tcp::resolver::results_type& resolved) mutable {
+                                std::erase_if(reg->pending_resolves, [&](const TunnelRegistry::PendingResolve& p) {
+                                    return p.resolver == resolver;
+                                });
+                                if (reg->closed.load(std::memory_order_acquire) ||
+                                    reg->state->session_closed.load(std::memory_order_acquire) ||
+                                    reg->state->session == nullptr) {
+                                    finish(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                                        .code = ht::TerminalErrorCode::Closed,
+                                        .message = "SSH session is closed",
+                                    }));
+                                    return;
+                                }
+                                // 并发启动同 ID 隧道时，在解析完成后二次去重
+                                const auto dup = std::ranges::find_if(reg->listeners, [&](const auto& e) {
+                                    return e && !e->closed && e->rule.id == rule.id;
+                                });
+                                if (dup != reg->listeners.end()) {
+                                    finish(ht::TerminalResult<ActiveTunnelInfo>::Success((*dup)->Snapshot()));
+                                    return;
+                                }
+                                if (ec || resolved.begin() == resolved.end()) {
+                                    finish(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                                        .code = ht::TerminalErrorCode::StartFailed,
+                                        .message = "Resolve listen host failed: " +
+                                                   (ec ? ec.message() : std::string("no endpoint")),
+                                    }));
+                                    return;
+                                }
+                                const asio::ip::tcp::endpoint bind_ep = resolved.begin()->endpoint();
+                                asio::error_code bind_ec;
+                                asio::ip::tcp::acceptor acceptor(reg->state->io);
+                                acceptor.open(bind_ep.protocol(), bind_ec);
+#ifndef _WIN32
+                                if (!bind_ec) {
+                                    acceptor.set_option(asio::ip::tcp::acceptor::reuse_address(true), bind_ec);
+                                }
+#endif
+                                if (!bind_ec) acceptor.bind(bind_ep, bind_ec);
+                                if (!bind_ec) acceptor.listen(asio::socket_base::max_listen_connections, bind_ec);
+                                if (bind_ec) {
+                                    finish(ht::TerminalResult<ActiveTunnelInfo>::Failure({
+                                        .code = ht::TerminalErrorCode::StartFailed,
+                                        .message = "Listen failed on " + rule.listen_host + ":" +
+                                                   std::to_string(rule.listen_port) + ": " + bind_ec.message(),
+                                    }));
+                                    return;
+                                }
+                                const std::uint16_t bound = acceptor.local_endpoint(bind_ec).port();
+                                auto entry = std::make_shared<TunnelListenerEntry>(
+                                    std::move(rule), std::move(acceptor), bound);
+                                entry->state_weak = reg->state;
+                                entry->registry_weak = reg;
+                                reg->listeners.push_back(entry);
+                                reg->RefreshSnapshotOnWorker();
+                                reg->StartAcceptLoop(entry);
+                                finish(ht::TerminalResult<ActiveTunnelInfo>::Success(entry->Snapshot()));
+                            });
+                    });
                 return std::function<void()>{};
             });
     }
@@ -612,17 +690,19 @@ public:
         auto reg = reg_;
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<void>>(
             [reg, id = std::move(id)](huxerui::CallbackCompletion<ht::TerminalResult<void>> done) mutable {
-                asio::post(reg->state->io, [reg, id = std::move(id), done = std::move(done)]() mutable {
-                    for (auto& entry : reg->listeners) {
-                        if (entry && entry->rule.id == id) entry->CloseAll();
+                reg->state->PostToWorkerOrRunStopped([reg, id = std::move(id), done = std::move(done)](bool running) mutable {
+                    if (running) {
+                        for (auto& entry : reg->listeners) {
+                            if (entry && entry->rule.id == id) entry->CloseAll();
+                        }
+                        std::erase_if(reg->listeners, [](const auto& e) { return !e || e->closed; });
+                        if (reg->state) {
+                            std::erase_if(reg->state->forward_channels,
+                                          [](const auto& ch) { return !ch || ch->IsClosed(); });
+                        }
+                        reg->RefreshSnapshotOnWorker();
+                        if (reg->state) reg->state->MaybeCloseSessionIfIdle();
                     }
-                    std::erase_if(reg->listeners, [](const auto& e) { return !e || e->closed; });
-                    if (reg->state) {
-                        std::erase_if(reg->state->forward_channels,
-                                      [](const auto& ch) { return !ch || ch->IsClosed(); });
-                    }
-                    reg->RefreshSnapshotOnWorker();
-                    if (reg->state) reg->state->MaybeCloseSessionIfIdle();
                     done.Complete(ht::TerminalResult<void>::Success());
                 });
                 return std::function<void()>{};
@@ -636,15 +716,21 @@ public:
 
     bool IsSessionAlive() const noexcept override {
         return reg_ && !reg_->closed.load(std::memory_order_acquire) &&
-               reg_->state && !reg_->state->session_closed_atomic.load(std::memory_order_acquire);
+               reg_->state && !reg_->state->session_closed.load(std::memory_order_acquire);
     }
 
     huxerui::Task<ht::TerminalResult<void>> CloseAsync() override {
         auto reg = reg_;
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<void>>(
             [reg](huxerui::CallbackCompletion<ht::TerminalResult<void>> done) mutable {
-                asio::post(reg->state->io, [reg, done = std::move(done)]() mutable {
-                    reg->CloseAllOnWorker();
+                reg->state->PostToWorkerOrRunStopped([reg, done = std::move(done)](bool running) mutable {
+                    if (running) {
+                        reg->CloseAllOnWorker(true);
+                    } else {
+                        reg->closed.store(true, std::memory_order_release);
+                        std::lock_guard lock(reg->snapshot_mutex);
+                        reg->snapshot.clear();
+                    }
                     done.Complete(ht::TerminalResult<void>::Success());
                 });
                 return std::function<void()>{};

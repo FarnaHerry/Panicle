@@ -42,7 +42,7 @@ void WriteErr(const CliIo& io, std::string_view s) {
 
 int EmitJsonOk(const CliIo& io, nlohmann::json body, int exit_code = 0) {
     body["ok"] = true;
-    WriteOut(io, body.dump(2) + "\n");
+    WriteOut(io, body.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     return exit_code;
 }
 
@@ -57,7 +57,7 @@ int EmitError(
             {"code", std::string(code)},
             {"error", std::string(message)},
         };
-        WriteOut(io, body.dump(2) + "\n");
+        WriteOut(io, body.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     } else {
         WriteErr(io, std::string("error [") + std::string(code) + "]: " + std::string(message) + "\n");
     }
@@ -228,7 +228,13 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
         else pos.push_back(a);
     }
 
-    auto hosts = ps::LoadSavedHosts(hosts_file);
+    const auto loaded = ps::LoadSavedHostsDetailed(hosts_file);
+    if (loaded.parse_failed) {
+        return EmitError(
+            io, fmt, "corrupt_hosts_file",
+            loaded.error.empty() ? "Saved hosts file is malformed" : loaded.error);
+    }
+    auto hosts = loaded.hosts;
     if (sub == "list") {
         nlohmann::json arr = nlohmann::json::array();
         std::string text;
@@ -248,7 +254,7 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
         const auto* h = FindSavedHost(hosts, pos[0]);
         if (!h) return EmitError(io, fmt, "not_found", "Host not found: " + std::string(pos[0]));
         if (fmt == CliFormat::Json) return EmitJsonOk(io, {{"host", HostToJson(*h)}});
-        WriteOut(io, HostToJson(*h).dump(2) + "\n");
+        WriteOut(io, HostToJson(*h).dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
         return 0;
     }
     if (sub == "remove") {
@@ -361,62 +367,6 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
         return 0;
     }
     return EmitError(io, fmt, "invalid_args", "Unknown discover target: " + std::string(sub));
-}
-
-// 将任意原始字节清洗为合法 UTF-8，避免二进制响应导致 nlohmann::json::dump 抛异常
-std::string SanitizeUtf8ForJson(std::span<const std::byte> data) {
-    std::string out;
-    out.reserve(data.size());
-    std::size_t i = 0;
-    while (i < data.size()) {
-        const auto b0 = static_cast<unsigned char>(data[i]);
-        if (b0 <= 0x7FU) {
-            out.push_back(static_cast<char>(b0));
-            ++i;
-            continue;
-        }
-        auto is_cont = [&](std::size_t idx) noexcept -> bool {
-            return idx < data.size() && (static_cast<unsigned char>(data[idx]) & 0xC0U) == 0x80U;
-        };
-        if ((b0 & 0xE0U) == 0xC0U && is_cont(i + 1)) {
-            const auto b1 = static_cast<unsigned char>(data[i + 1]);
-            const std::uint32_t cp = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
-            if (cp >= 0x80U) {
-                out.push_back(static_cast<char>(b0));
-                out.push_back(static_cast<char>(b1));
-                i += 2;
-                continue;
-            }
-        } else if ((b0 & 0xF0U) == 0xE0U && is_cont(i + 1) && is_cont(i + 2)) {
-            const auto b1 = static_cast<unsigned char>(data[i + 1]);
-            const auto b2 = static_cast<unsigned char>(data[i + 2]);
-            const std::uint32_t cp = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
-            if (cp >= 0x800U && (cp < 0xD800U || cp > 0xDFFFU)) {
-                out.push_back(static_cast<char>(b0));
-                out.push_back(static_cast<char>(b1));
-                out.push_back(static_cast<char>(b2));
-                i += 3;
-                continue;
-            }
-        } else if ((b0 & 0xF8U) == 0xF0U && is_cont(i + 1) && is_cont(i + 2) && is_cont(i + 3)) {
-            const auto b1 = static_cast<unsigned char>(data[i + 1]);
-            const auto b2 = static_cast<unsigned char>(data[i + 2]);
-            const auto b3 = static_cast<unsigned char>(data[i + 3]);
-            const std::uint32_t cp =
-                ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U) | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
-            if (cp >= 0x10000U && cp <= 0x10FFFFU) {
-                out.push_back(static_cast<char>(b0));
-                out.push_back(static_cast<char>(b1));
-                out.push_back(static_cast<char>(b2));
-                out.push_back(static_cast<char>(b3));
-                i += 4;
-                continue;
-            }
-        }
-        out.append("\xEF\xBF\xBD");
-        ++i;
-    }
-    return out;
 }
 
 } // namespace paniterm::cli::detail

@@ -301,18 +301,20 @@ View Workspace(State<ps::AppSettings> settings_state) {
 
     (void)tunnel_revision.Get();
 
-    Lifecycle([tray_ctl, window, application, settings_state, app_tasks] {
-        tray_ctl->main_window = window;
-        window.OnCloseRequest([application, window, tray_ctl, settings_state] {
-            if (tray_ctl->quitting.load(std::memory_order_acquire)) {
-                return false;
-            }
-            if (settings_state.Get().close_to_tray && application.SystemTray().IsAvailable()) {
-                window.Hide();
-                return true;
-            }
+    // WindowHandle::OnCloseRequest 内部通过 Lifecycle 注册，必须在组合期顶层调用
+    window.OnCloseRequest([application, window, tray_ctl, settings_state] {
+        if (tray_ctl->quitting.load(std::memory_order_acquire)) {
             return false;
-        });
+        }
+        if (settings_state.Get().close_to_tray && application.SystemTray().IsAvailable()) {
+            window.Hide();
+            return true;
+        }
+        return false;
+    });
+
+    Lifecycle([tray_ctl, window, app_tasks] {
+        tray_ctl->main_window = window;
         ps::SetSingleInstanceActivationHandler([app_tasks, tray_ctl] {
             app_tasks.Post([tray_ctl] { tray_ctl->ShowAndActivate(); });
         });
@@ -330,14 +332,16 @@ View Workspace(State<ps::AppSettings> settings_state) {
         return [] {};
     }, settings.language);
 
-    Lifecycle([tabs, saved_hosts, tasks, app_tasks, toast] {
+    Lifecycle([tabs, saved_hosts, tasks, app_tasks, toast, tool_windows, sftp_stores] {
         const auto loaded = ps::LoadSavedHostsDetailed();
         saved_hosts = loaded.hosts;
         if (loaded.parse_failed) {
             toast.Show(app::strings::toast_hosts_corrupt);
         }
         OpenLocalShellTab(tabs, tasks);
-        return [tabs, app_tasks] {
+        return [tabs, app_tasks, tool_windows, sftp_stores] {
+            if (tool_windows) tool_windows->CloseAll();
+            if (sftp_stores) sftp_stores->Clear();
             ps::RemovedSessions to_close;
             for (const auto& tab : tabs->tabs) {
                 if (tab.cancel_connect) {
@@ -371,8 +375,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
         if (!entries.empty()) bump_tunnel_revision();
     };
 
-    auto on_connect = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state](
-                          pui::ConnectRequest req) {
+    auto on_connect = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state,
+                       compact_sidebar_open](pui::ConnectRequest req) {
+        compact_sidebar_open = false;
         OpenSshRequestTab(
             tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), std::move(req));
     };
@@ -396,7 +401,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
     auto open_settings_dialog = [dialogs, settings_state, open_keys_window] {
         (void)pui::ShowSettingsDialog(dialogs, settings_state, open_keys_window);
     };
-    auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key] {
+    auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key,
+                             compact_sidebar_open] {
+        compact_sidebar_open = false;
         const ps::AppSettings cur = settings_state.Get();
         pui::ShowSessionDialog(
             dialogs,
@@ -411,7 +418,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
             on_save_host,
             on_pick_key);
     };
-    auto open_edit_session = [dialogs, saved_hosts, on_connect, on_save_host, on_pick_key](const ps::SavedHost& host) {
+    auto open_edit_session = [dialogs, saved_hosts, on_connect, on_save_host, on_pick_key,
+                              compact_sidebar_open](const ps::SavedHost& host) {
+        compact_sidebar_open = false;
         pui::ShowEditSessionDialog(
             dialogs,
             host,

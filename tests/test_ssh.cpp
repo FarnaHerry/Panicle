@@ -1,7 +1,14 @@
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <unistd.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#else
+#include <sys/stat.h>
+#endif
+#include <libssh2.h>
 
 import std;
 import asio;
@@ -9,6 +16,7 @@ import huxerui;
 import huxerui.terminal;
 import mcpplibs.mtest;
 import paniterm.ssh;
+import paniterm.ssh.state;
 
 using namespace mcpplibs::mtest;
 namespace pssh = paniterm::ssh;
@@ -258,6 +266,12 @@ UTest ssh_ecdsa_keygen_discover_and_fingerprint{"GenerateEcdsaKeyPair creates va
     expect(eq(discovered[0].fingerprint, key.fingerprint));
     expect(eq(pssh::ComputeOpenSshPublicFingerprint(key.public_key_line), key.fingerprint));
 
+    // 向已存在密钥路径再次生成必须失败且不能删除原私钥/公钥文件
+    const auto dup = pssh::GenerateEcdsaKeyPair(dir, "id_paniterm_test", "overwrite-attempt");
+    expect(!dup.Succeeded());
+    expect(std::filesystem::exists(key.private_path, ec));
+    expect(std::filesystem::exists(key.public_path, ec));
+
     std::filesystem::remove_all(dir, ec);
 }};
 
@@ -308,6 +322,37 @@ UTest ssh_known_hosts_list_and_remove{"ListKnownHosts and RemoveKnownHostEntry m
     expect(after.find("gamma.example ssh-ed25519") != std::string::npos);
     expect(after.find("alpha.example") == std::string::npos);
     expect(after.find("beta.example") == std::string::npos);
+
+    // 验证多算法同主机与非 22 端口隔离：保存 ecdsa 与非 22 端口不应破坏原有 ssh-ed25519 或 22 端口条目
+    const std::string raw_ecdsa_key = "mock-ecdsa-raw-hostkey-bytes-for-test-0123456789";
+    const std::string raw_alt_port_key = "mock-ecdsa-alt-port-2222-key-bytes-9876543210";
+    std::string save_err;
+    expect(pssh::detail::SaveTrustedHostKey(
+        "gamma.example", 22, raw_ecdsa_key.data(), raw_ecdsa_key.size(),
+        LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh, save_err));
+    expect(pssh::detail::SaveTrustedHostKey(
+        "gamma.example", 2222, raw_alt_port_key.data(), raw_alt_port_key.size(),
+        LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh, save_err));
+
+    expect(pssh::detail::CheckKnownHostKey(
+               "gamma.example", 22, raw_ecdsa_key.data(), raw_ecdsa_key.size(),
+               LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh) == pssh::detail::KnownHostCheckOutcome::Match);
+    expect(pssh::detail::CheckKnownHostKey(
+               "gamma.example", 2222, raw_alt_port_key.data(), raw_alt_port_key.size(),
+               LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh) == pssh::detail::KnownHostCheckOutcome::Match);
+    expect(pssh::detail::CheckKnownHostKey(
+               "gamma.example", 2222, raw_ecdsa_key.data(), raw_ecdsa_key.size(),
+               LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh) == pssh::detail::KnownHostCheckOutcome::Mismatch);
+    // 未记录的非 22 端口必须返回 NotFound，绝不回退误匹配 22 端口条目
+    expect(pssh::detail::CheckKnownHostKey(
+               "gamma.example", 2223, raw_ecdsa_key.data(), raw_ecdsa_key.size(),
+               LIBSSH2_HOSTKEY_TYPE_ECDSA_256, kh) == pssh::detail::KnownHostCheckOutcome::NotFound);
+
+    std::ifstream in2(kh);
+    const std::string after2((std::istreambuf_iterator<char>(in2)), std::istreambuf_iterator<char>());
+    expect(after2.find("gamma.example ssh-ed25519") != std::string::npos);
+    expect(after2.find("gamma.example ecdsa-sha2-nistp256") != std::string::npos);
+    expect(after2.find("[gamma.example]:2222 ecdsa-sha2-nistp256") != std::string::npos);
 
     std::filesystem::remove_all(dir, ec);
 }};
@@ -452,6 +497,15 @@ UTest socks5_and_tunnel_helpers{
         expect(eq(rd.dest_host, std::string("example.com")));
         expect(eq(rd.dest_port, std::uint16_t{443}));
 
+        // Domain containing embedded NUL byte must be rejected
+        const std::array<std::byte, 10> nul_dom_req{
+            std::byte{0x05}, std::byte{0x01}, std::byte{0x00}, std::byte{0x03}, std::byte{3},
+            std::byte{'a'}, std::byte{0x00}, std::byte{'b'},
+            std::byte{0x00}, std::byte{80},
+        };
+        const auto rnul = paniterm::ssh::ParseSocks5ConnectRequest(nul_dom_req);
+        expect(rnul.complete && !rnul.ok);
+
         // CONNECT IPv6 ::1:22
         const std::array<std::byte, 22> ipv6_req{
             std::byte{0x05}, std::byte{0x01}, std::byte{0x00}, std::byte{0x04},
@@ -555,3 +609,87 @@ UTest ssh_exec_error_handling{"ExecSshCommandAsync validates command and fails c
     };
     expect(eq(LocalHeadless::Run(), std::string{}));
 }};
+
+UTest ssh_closed_session_no_hang{
+    "SSH terminal, SFTP, and tunnel async calls settle cleanly after session shutdown", [] {
+        struct ClosedSessionRunner {
+            static std::string Run() {
+                struct Rt final : huxerui::Runtime {
+                    std::mutex m;
+                    std::condition_variable cv;
+                    std::deque<std::function<void()>> q;
+                    Rt() : huxerui::Runtime([this](std::function<void()> cb) {
+                        { std::lock_guard l(m); q.push_back(std::move(cb)); }
+                        cv.notify_all();
+                    }) {}
+                    void OnRuntimeStopped() override {}
+                    void Start(const huxerui::Application& app) { InitializeApplication(app); }
+                    void Stop() { RequestShutdown(); Retire(); }
+                } rt;
+                std::atomic<bool> done{false};
+                std::string err;
+                const huxerui::Application app{
+                    []() -> huxerui::View { return huxerui::Spacer(); },
+                    {.application_hooks = {ht::Install, [&](huxerui::ApplicationContext&) {
+                        const auto scope = huxerui::UseApplicationTaskScope();
+                        scope.Launch([&]() -> huxerui::Task<void> {
+                            auto st = std::make_shared<pssh::detail::SshConnectionState>();
+                            st->StartWorker();
+                            auto backend = pssh::detail::MakeLibssh2TerminalBackend(st);
+                            auto sftp = pssh::detail::MakeLibssh2SftpClient(st);
+                            auto tunnels = pssh::detail::MakeLibssh2TunnelManager(st);
+
+                            // 依次关闭 terminal -> sftp -> tunnels，确认空闲退出 worker 后后续 CloseAsync 与操作绝不挂起
+                            (void)co_await backend->CloseAsync();
+                            (void)co_await sftp->CloseAsync();
+                            (void)co_await tunnels->CloseAsync();
+
+                            if (tunnels->IsSessionAlive()) err = "expected tunnel session to report dead";
+                            if (err.empty()) {
+                                auto r1 = co_await backend->ReadAsync(32);
+                                if (r1.Succeeded()) err = "expected ReadAsync after close to fail";
+                            }
+                            if (err.empty()) {
+                                auto r2 = co_await sftp->ListDirAsync(".");
+                                if (r2.Succeeded()) err = "expected ListDirAsync after close to fail";
+                            }
+                            if (err.empty()) {
+                                auto r3 = co_await tunnels->StartTunnelAsync({
+                                    .kind = pssh::TunnelKind::DynamicSocks5,
+                                    .listen_host = "127.0.0.1",
+                                    .listen_port = 0,
+                                });
+                                if (r3.Succeeded()) err = "expected StartTunnelAsync after close to fail";
+                            }
+                            if (err.empty()) {
+                                (void)co_await tunnels->CloseAsync();
+                                (void)co_await sftp->CloseAsync();
+                                (void)co_await backend->CloseAsync();
+                            }
+                            done.store(true, std::memory_order_release);
+                            rt.cv.notify_all();
+                        });
+                    }}},
+                };
+                rt.Start(app);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!done.load(std::memory_order_acquire)) {
+                    std::function<void()> cb;
+                    {
+                        std::unique_lock l(rt.m);
+                        if (!rt.cv.wait_until(l, deadline, [&] { return !rt.q.empty() || done.load(); })) {
+                            err = "timed out waiting for closed SSH session calls";
+                            break;
+                        }
+                        if (rt.q.empty()) continue;
+                        cb = std::move(rt.q.front());
+                        rt.q.pop_front();
+                    }
+                    if (cb) cb();
+                }
+                rt.Stop();
+                return err;
+            }
+        };
+        expect(eq(ClosedSessionRunner::Run(), std::string{}));
+    }};

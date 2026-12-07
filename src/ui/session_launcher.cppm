@@ -217,20 +217,27 @@ export void CloseRemovedSessionsAsync(const TaskScope& app_tasks, ps::RemovedSes
     for (auto& entry : removed.removed_tabs) {
         if (entry.cancel_connect) entry.cancel_connect();
     }
+    auto try_launch = [&app_tasks](auto&& fn) {
+        try {
+            app_tasks.Launch(std::forward<decltype(fn)>(fn));
+        } catch (...) {
+            // 应用退出阶段 TaskScope 可能已关闭，清理回调位于 noexcept 边界内不得抛出
+        }
+    };
     for (auto& session : removed.terminals) {
-        app_tasks.Launch([s = std::move(session)]() -> Task<void> {
+        try_launch([s = std::move(session)]() -> Task<void> {
             (void)co_await s.CloseAsync();
         });
     }
     for (auto& sftp : removed.sftps) {
         if (!sftp) continue;
-        app_tasks.Launch([client = std::move(sftp)]() -> Task<void> {
+        try_launch([client = std::move(sftp)]() -> Task<void> {
             (void)co_await client->CloseAsync();
         });
     }
     for (auto& tun : removed.tunnels) {
         if (!tun) continue;
-        app_tasks.Launch([mgr = std::move(tun)]() -> Task<void> {
+        try_launch([mgr = std::move(tun)]() -> Task<void> {
             (void)co_await mgr->CloseAsync();
         });
     }
@@ -324,8 +331,10 @@ void LaunchSshConnect(
             bool any_started = false;
             for (const auto& rule : auto_tunnels) {
                 if (!rule.auto_start) continue;
+                if (tabs.Get().Find(id) == nullptr || !started_tunnels->IsSessionAlive()) break;
                 auto tun_res = co_await started_tunnels->StartTunnelAsync(rule);
                 if (!tun_res.Succeeded()) {
+                    if (tabs.Get().Find(id) == nullptr || !started_tunnels->IsSessionAlive()) break;
                     plog::LogWarn("tunnel", "Auto-start tunnel failed: " + tun_res.Error().message);
                     toast.Show(StringVariant::Format(
                         app::strings::toast_tunnel_auto_failed, tun_res.Error().message));
@@ -333,7 +342,7 @@ void LaunchSshConnect(
                     any_started = true;
                 }
             }
-            if (any_started && on_tunnels_changed) {
+            if (any_started && on_tunnels_changed && tabs.Get().Find(id) != nullptr) {
                 on_tunnels_changed();
             }
         }
@@ -553,10 +562,16 @@ export void OpenSshRequestTab(
         return;
     }
 
-    // 标签页元数据不常驻明文密码或私钥口令，仅将其交给当前连接协程使用
+    // 标签页元数据不常驻明文密码或私钥口令，仅保留非敏感标志并在本次连接后剥离
+    const bool used_password = !req.config.password.empty();
+    const bool used_passphrase = !req.config.passphrase.empty();
     ps::WorkspaceTabs next = tabs;
     const ps::TabId id = next.AppendTab(
         tab_kind, label, true, StripSshSecrets(req.config), std::move(req.default_remote_dir));
+    if (auto* tab = next.Find(id)) {
+        tab->ssh_used_password = used_password;
+        tab->ssh_used_passphrase = used_passphrase;
+    }
     tabs = std::move(next);
     LaunchSshConnect(
         tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(req.config));
@@ -582,11 +597,17 @@ void LaunchSshWithSecretPromptIfNeeded(
     ToastHandle toast,
     std::function<void()> on_tunnels_changed,
     ps::TabId id,
-    pssh::HostConfig cfg) {
+    pssh::HostConfig cfg,
+    bool used_password,
+    bool used_passphrase,
+    bool remove_on_cancel) {
     const bool needs_password =
-        (cfg.auth == pssh::AuthMethod::Password || cfg.auth == pssh::AuthMethod::KeyboardInteractive) &&
+        (cfg.auth == pssh::AuthMethod::Password ||
+         cfg.auth == pssh::AuthMethod::KeyboardInteractive ||
+         used_password) &&
         cfg.password.empty();
-    if (!needs_password) {
+    const bool needs_passphrase = !needs_password && used_passphrase && cfg.passphrase.empty();
+    if (!needs_password && !needs_passphrase) {
         LaunchSshConnect(
             tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(cfg));
         return;
@@ -594,18 +615,27 @@ void LaunchSshWithSecretPromptIfNeeded(
     const std::string label = cfg.username + "@" + cfg.host + ":" + std::to_string(cfg.port);
     TaskHandle handle = tasks.Launch(
         [tabs, tasks, app_tasks, dialogs, toast, on_tunnels_changed = std::move(on_tunnels_changed),
-         id, label, cfg = std::move(cfg)]() mutable -> Task<void> {
-            const auto pw = co_await PromptPasswordAsync(dialogs, label);
-            if (!pw.has_value() || tabs.Get().Find(id) == nullptr) {
-                tabs.Update([id](ps::WorkspaceTabs& w) {
-                    if (auto* tab = w.Find(id)) {
-                        tab->connecting = false;
-                        tab->cancel_connect = {};
-                    }
-                });
+         id, label, cfg = std::move(cfg), needs_passphrase, remove_on_cancel]() mutable -> Task<void> {
+            const auto secret = co_await PromptPasswordAsync(dialogs, label);
+            if (!secret.has_value() || tabs.Get().Find(id) == nullptr) {
+                if (remove_on_cancel) {
+                    (void)CloseTab(tabs, app_tasks, id);
+                } else {
+                    tabs.Update([id](ps::WorkspaceTabs& w) {
+                        if (auto* tab = w.Find(id)) {
+                            tab->connecting = false;
+                            tab->cancel_connect = {};
+                            tab->error = "Authentication cancelled";
+                        }
+                    });
+                }
                 co_return;
             }
-            cfg.password = *pw;
+            if (needs_passphrase) {
+                cfg.passphrase = *secret;
+            } else {
+                cfg.password = *secret;
+            }
             LaunchSshConnect(
                 tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(cfg));
         });
@@ -629,6 +659,8 @@ export void DuplicateTab(
     std::optional<pt::ContainerConfig> container_cfg;
     std::optional<pt::WslConfig> wsl_cfg;
     std::string remote_dir;
+    bool used_password = false;
+    bool used_passphrase = false;
     {
         const ps::WorkspaceTabs& current = tabs.Get();
         const ps::SessionTab* source = current.Find(id);
@@ -641,6 +673,8 @@ export void DuplicateTab(
         container_cfg = source->container_config;
         wsl_cfg = source->wsl_config;
         remote_dir = source->default_remote_dir;
+        used_password = source->ssh_used_password;
+        used_passphrase = source->ssh_used_passphrase;
     }
     if ((kind == ps::SessionKind::Ssh || kind == ps::SessionKind::Sftp) && cfg.has_value()) {
         const bool is_sftp_only = kind == ps::SessionKind::Sftp;
@@ -654,9 +688,14 @@ export void DuplicateTab(
         const ps::TabId new_id = next.AppendTab(
             kind, label, true, StripSshSecrets(*cfg),
             remote_dir.empty() ? settings.default_sftp_dir : std::move(remote_dir));
+        if (auto* tab = next.Find(new_id)) {
+            tab->ssh_used_password = used_password;
+            tab->ssh_used_passphrase = used_passphrase;
+        }
         tabs = std::move(next);
         LaunchSshWithSecretPromptIfNeeded(
-            tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), new_id, std::move(*cfg));
+            tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), new_id, std::move(*cfg),
+            used_password, used_passphrase, true);
     } else if (kind == ps::SessionKind::Serial && serial_cfg.has_value()) {
         OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), settings, ConnectRequest{
             .protocol = ps::SessionProtocol::Serial,
@@ -705,8 +744,11 @@ export void ReconnectTab(
     std::optional<pt::UnixSocketConfig> unix_cfg;
     std::optional<pt::ContainerConfig> container_cfg;
     std::optional<pt::WslConfig> wsl_cfg;
+    bool used_password = false;
+    bool used_passphrase = false;
     ps::RemovedSessions old;
-    tabs.Update([&cfg, &serial_cfg, &tcp_cfg, &unix_cfg, &container_cfg, &wsl_cfg, &old, id](ps::WorkspaceTabs& w) {
+    tabs.Update([&cfg, &serial_cfg, &tcp_cfg, &unix_cfg, &container_cfg, &wsl_cfg,
+                 &used_password, &used_passphrase, &old, id](ps::WorkspaceTabs& w) {
         if (auto* tab = w.Find(id);
             tab != nullptr &&
             (tab->ssh_config.has_value() || tab->serial_config.has_value() ||
@@ -718,6 +760,8 @@ export void ReconnectTab(
             unix_cfg = tab->unix_socket_config;
             container_cfg = tab->container_config;
             wsl_cfg = tab->wsl_config;
+            used_password = tab->ssh_used_password;
+            used_passphrase = tab->ssh_used_passphrase;
             if (tab->cancel_connect) {
                 old.removed_tabs.push_back(ps::RemovedTabEntry{
                     .id = id,
@@ -742,7 +786,8 @@ export void ReconnectTab(
     CloseRemovedSessionsAsync(app_tasks, std::move(old));
     if (cfg.has_value()) {
         LaunchSshWithSecretPromptIfNeeded(
-            tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(*cfg));
+            tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(*cfg),
+            used_password, used_passphrase, false);
     } else if (serial_cfg.has_value()) {
         LaunchSerialConnect(tabs, tasks, id, *serial_cfg);
     } else if (tcp_cfg.has_value()) {

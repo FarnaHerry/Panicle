@@ -60,11 +60,13 @@ StringResource ValidationErrorFor(ps::SessionProtocol p) noexcept {
 bool ValidateDialogForm(const QuickConnectForm& f) {
     switch (f.protocol) {
         case ps::SessionProtocol::Serial:
-            return pt::ValidateSerialConfig(BuildSerialConfigFromForm(f)).ok;
+            return ParsePositiveBaud(f.serial_baud_input.text).has_value() &&
+                   pt::ValidateSerialConfig(BuildSerialConfigFromForm(f)).ok;
         case ps::SessionProtocol::Telnet:
         case ps::SessionProtocol::RawTcp:
         case ps::SessionProtocol::TlsTcp:
-            return pt::ValidateTcpConfig(BuildTcpConfigFromForm(f)).ok;
+            return !f.tcp_host.text.empty() && ParsePortOrDefault(f.tcp_port.text, 0) != 0 &&
+                   pt::ValidateTcpConfig(BuildTcpConfigFromForm(f)).ok;
         case ps::SessionProtocol::UnixSocket:
             return pt::ValidateUnixSocketConfig(BuildUnixConfigFromForm(f)).ok;
         case ps::SessionProtocol::Container:
@@ -73,7 +75,8 @@ bool ValidateDialogForm(const QuickConnectForm& f) {
             return pt::ValidateWslConfig(BuildWslConfigFromForm(f)).ok;
         case ps::SessionProtocol::Sftp:
         case ps::SessionProtocol::Ssh:
-            return !f.host.text.empty() && !f.username.text.empty();
+            return !f.host.text.empty() && !f.username.text.empty() &&
+                   ParsePortOrDefault(f.port.text, 0) != 0;
     }
     return false;
 }
@@ -458,9 +461,7 @@ View SessionDialogContent(
             .OnChanged([form_state](const TextEditingValue& v) {
                 form_state.Update([v](QuickConnectForm& f) {
                     f.serial_baud_input = v;
-                    if (const auto parsed = ParsePositiveBaud(v.text); parsed.has_value()) {
-                        f.serial_baud = *parsed;
-                    }
+                    f.serial_baud = ParsePositiveBaud(v.text).value_or(0);
                 });
             }),
         Text(app::strings::field_serial_databits, TextRole::Label),

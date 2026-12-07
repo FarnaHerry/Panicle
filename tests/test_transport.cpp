@@ -27,6 +27,7 @@ import huxerui;
 import huxerui.terminal;
 import mcpplibs.mtest;
 import paniterm.transport;
+import paniterm.transport.detail;
 
 using namespace mcpplibs::mtest;
 namespace pt = paniterm::transport;
@@ -387,6 +388,8 @@ UTest tcp_and_telnet_loopback{"ConnectTcpAsync exchanges bytes over Raw TCP and 
         co_return "";
     });
 
+    asio::error_code close_ec;
+    acceptor.close(close_ec);
     server_thread.join();
     expect(eq(err, std::string{}));
     expect(eq(server_seen, std::string("PING\r\n")));
@@ -665,6 +668,8 @@ UTest tls_loopback_cert_and_io{"ConnectTcpAsync TLS enforces cert callback and e
         co_return "";
     });
 
+    asio::error_code close_ec;
+    acceptor.close(close_ec);
     server_thread.join();
     mbedtls_ssl_config_free(&srv_conf);
     mbedtls_x509_crt_free(&srv_cert);
@@ -678,3 +683,55 @@ UTest tls_loopback_cert_and_io{"ConnectTcpAsync TLS enforces cert callback and e
     expect(!seen_reason.empty());
     expect(eq(server_seen, std::string("TLS_PING\r\n")));
 }};
+
+UTest stream_local_echo_and_peer_disconnect_write{
+    "BuildLocalEchoBytes filters VT/CRLF cleanly and StreamBackend WriteAsync fails after peer EOF", [] {
+        auto to_bytes = [](std::string_view s) {
+            std::vector<std::byte> b;
+            for (char ch : s) b.push_back(static_cast<std::byte>(ch));
+            return b;
+        };
+        auto to_str = [](std::span<const std::byte> b) {
+            std::string s;
+            for (std::byte v : b) s.push_back(static_cast<char>(v));
+            return s;
+        };
+
+        // CRLF 仅回显单个 \r\n，CSI 与 OSC 序列被过滤
+        const auto echo1 = pt::detail::BuildLocalEchoBytes(to_bytes("ab\r\n\x1b[31mhi\x1b]0;title\x07\x7f"));
+        expect(eq(to_str(echo1), std::string("ab\r\nhi\b \b")));
+
+        // 对端连接建立后立即关闭，客户端确认 EOF 后 WriteAsync 必须立即失败而不是永久挂起
+        asio::io_context srv_io;
+        asio::ip::tcp::acceptor acceptor(srv_io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+        const std::uint16_t port = acceptor.local_endpoint().port();
+        std::thread srv_thread([&] {
+            asio::error_code ec;
+            asio::ip::tcp::socket s(srv_io);
+            acceptor.accept(s, ec);
+            if (!ec) s.close(ec);
+        });
+
+        const std::string err = RunAsyncInHeadlessApp([port]() -> huxerui::Task<std::string> {
+            auto res = co_await pt::ConnectTcpAsync({
+                .config = {.host = "127.0.0.1", .port = port, .mode = pt::TcpMode::Raw},
+            });
+            if (!res.Succeeded()) co_return "connect failed: " + res.Error().message;
+            auto backend = std::move(res).Value();
+            auto rres = co_await backend->ReadAsync(64);
+            if (!rres.Succeeded() || !std::holds_alternative<ht::TerminalExit>(rres.Value())) {
+                (void)co_await backend->CloseAsync();
+                co_return "expected peer TerminalExit";
+            }
+            huxerui::Bytes payload{std::byte{'x'}};
+            auto wres = co_await backend->WriteAsync(std::move(payload));
+            (void)co_await backend->CloseAsync();
+            if (wres.Succeeded()) co_return "expected WriteAsync to fail after peer disconnect";
+            co_return "";
+        });
+
+        asio::error_code close_ec;
+        acceptor.close(close_ec);
+        srv_thread.join();
+        expect(eq(err, std::string{}));
+    }};

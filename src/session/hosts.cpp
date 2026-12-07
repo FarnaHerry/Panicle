@@ -432,9 +432,15 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
                 std::error_code copy_ec;
                 std::filesystem::copy_file(
                     path, backup, std::filesystem::copy_options::overwrite_existing, copy_ec);
-                paniterm::log::LogWarn(
-                    "hosts",
-                    "Backed up malformed hosts file before overwrite: " + mcpplibs::os::fs::utf8(backup));
+                if (!copy_ec) {
+                    paniterm::log::LogWarn(
+                        "hosts",
+                        "Backed up malformed hosts file before overwrite: " + mcpplibs::os::fs::utf8(backup));
+                } else {
+                    paniterm::log::LogWarn(
+                        "hosts",
+                        "Failed to back up malformed hosts file: " + copy_ec.message());
+                }
             }
         }
     }

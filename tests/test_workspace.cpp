@@ -178,4 +178,15 @@ UTest workspace_cancel_hooks_on_removal{"WorkspaceTabs carries cancel callbacks 
     expect(eq(r2.removed_tabs[0].id, t3));
     if (r2.removed_tabs[0].cancel_connect) r2.removed_tabs[0].cancel_connect();
     expect(eq(cancelled, 2));
+
+    const auto t4 = ws.AppendTab(ps::SessionKind::Ssh, "t4", true);
+    const auto t5 = ws.AppendTab(ps::SessionKind::Ssh, "t5", true);
+    ws.Find(t4)->cancel_connect = [&] { ++cancelled; };
+    ws.Find(t5)->cancel_connect = [&] { ++cancelled; };
+    const auto r3 = ws.RemoveTabsToRight(t1);
+    expect(eq(r3.removed_tabs.size(), std::size_t{2}));
+    for (const auto& entry : r3.removed_tabs) {
+        if (entry.cancel_connect) entry.cancel_connect();
+    }
+    expect(eq(cancelled, 4));
 }};

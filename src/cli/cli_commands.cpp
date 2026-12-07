@@ -21,12 +21,6 @@ namespace ps = paniterm::session;
 namespace pssh = paniterm::ssh;
 namespace pt = paniterm::transport;
 
-namespace detail {
-
-std::string SanitizeUtf8ForJson(std::span<const std::byte> data);
-
-} // namespace detail
-
 namespace {
 
 std::optional<std::uint16_t> ParsePortArg(std::string_view text) {
@@ -76,9 +70,10 @@ void WriteErr(const CliIo& io, std::string_view s) {
     if (io.write_err) io.write_err(s);
 }
 
-int EmitJsonOk(const CliIo& io, nlohmann::json body, int exit_code = 0) {
+int EmitJsonOk(const CliIo& io, nlohmann::json body, int exit_code = 0, bool compact_line = false) {
     body["ok"] = true;
-    WriteOut(io, body.dump(2) + "\n");
+    const int indent = compact_line ? -1 : 2;
+    WriteOut(io, body.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     return exit_code;
 }
 
@@ -88,12 +83,14 @@ int EmitError(
     std::string_view code,
     std::string_view message,
     nlohmann::json extra = nlohmann::json::object(),
-    int exit_code = 1) {
+    int exit_code = 1,
+    bool compact_line = false) {
     if (fmt == CliFormat::Json) {
         extra["ok"] = false;
         extra["code"] = std::string(code);
         extra["error"] = std::string(message);
-        WriteOut(io, extra.dump(2) + "\n");
+        const int indent = compact_line ? -1 : 2;
+        WriteOut(io, extra.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     } else {
         WriteErr(io, std::string("error [") + std::string(code) + "]: " + std::string(message) + "\n");
     }
@@ -404,17 +401,18 @@ int HandleExecCommand(std::span<const std::string_view> args, const CliIo& io, C
             co_return ReportHostKeyOrSshFailure(io, flags.fmt, res.Error(), audit);
         }
         const auto& out = res.Value();
+        const int effective_exit = (!out.exit_signal.empty() && out.exit_code == 0) ? 128 : out.exit_code;
         if (flags.fmt == CliFormat::Json) {
             co_return EmitJsonOk(io, {
                 {"exit_code", out.exit_code},
                 {"exit_signal", out.exit_signal},
                 {"stdout", out.stdout_text},
                 {"stderr", out.stderr_text},
-            }, out.exit_code);
+            }, effective_exit);
         }
         if (!out.stdout_text.empty()) WriteOut(io, out.stdout_text);
         if (!out.stderr_text.empty()) WriteErr(io, out.stderr_text);
-        co_return out.exit_code;
+        co_return effective_exit;
     });
 }
 
@@ -728,44 +726,67 @@ int HandleSendCommand(std::span<const std::string_view> args, const CliIo& io, C
         }
 
         std::shared_ptr<ht::TerminalBackend> backend(std::move(conn_res).Value().release());
+        auto timed_out = std::make_shared<std::atomic<bool>>(false);
+        std::optional<huxerui::TaskHandle> timer_handle;
+        if (wait_ms > 0) {
+            // 在写入前即启动定时器，同时保护阻塞写入与等待响应两阶段
+            timer_handle = tasks.Launch([backend, wait_ms, timed_out]() -> huxerui::Task<void> {
+                co_await huxerui::Delay(std::chrono::milliseconds(wait_ms));
+                timed_out->store(true, std::memory_order_release);
+                (void)co_await backend->CloseAsync();
+            });
+        }
+
         if (!tx_bytes.empty()) {
             auto wres = co_await backend->WriteAsync(tx_bytes);
             if (!wres.Succeeded()) {
+                if (timer_handle) timer_handle->Cancel();
                 (void)co_await backend->CloseAsync();
-                co_return EmitError(io, fmt, "write_failed", wres.Error().message);
+                co_return EmitError(
+                    io, fmt,
+                    timed_out->load(std::memory_order_acquire) ? "timeout" : "write_failed",
+                    timed_out->load(std::memory_order_acquire) ? "Send timed out while writing" : wres.Error().message);
             }
         }
 
         std::vector<std::byte> rx;
+        std::optional<ht::TerminalError> read_err;
         if (wait_ms > 0) {
-            auto timer_handle = tasks.Launch([backend, wait_ms]() -> huxerui::Task<void> {
-                co_await huxerui::Delay(std::chrono::milliseconds(wait_ms));
-                (void)co_await backend->CloseAsync();
-            });
             while (rx.size() < max_bytes) {
                 auto rres = co_await backend->ReadAsync(max_bytes - rx.size());
-                if (!rres.Succeeded() || !std::holds_alternative<huxerui::Bytes>(rres.Value())) {
+                if (!rres.Succeeded()) {
+                    if (!timed_out->load(std::memory_order_acquire) &&
+                        rres.Error().code != ht::TerminalErrorCode::Closed) {
+                        read_err = rres.Error();
+                    }
+                    break;
+                }
+                if (!std::holds_alternative<huxerui::Bytes>(rres.Value())) {
                     break;
                 }
                 const auto& chunk = std::get<huxerui::Bytes>(rres.Value());
                 if (chunk.empty()) break;
                 rx.insert(rx.end(), chunk.begin(), chunk.end());
             }
-            timer_handle.Cancel();
+            if (timer_handle) timer_handle->Cancel();
         }
         (void)co_await backend->CloseAsync();
+        if (read_err.has_value()) {
+            co_return EmitError(io, fmt, "read_failed", read_err->message);
+        }
+
+        std::string raw_text;
+        raw_text.reserve(rx.size());
+        for (std::byte b : rx) raw_text.push_back(static_cast<char>(b));
 
         if (fmt == CliFormat::Json) {
             co_return EmitJsonOk(io, {
                 {"sent_bytes", tx_bytes.size()},
                 {"received_bytes", rx.size()},
-                {"text", detail::SanitizeUtf8ForJson(rx)},
+                {"text", std::move(raw_text)},
                 {"hex", EncodeHexLower(rx)},
             });
         }
-        std::string raw_text;
-        raw_text.reserve(rx.size());
-        for (std::byte b : rx) raw_text.push_back(static_cast<char>(b));
         WriteOut(io, raw_text);
         co_return 0;
     });
@@ -779,7 +800,8 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
 
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto a = args[i];
-        if (a == "-L" && i + 1 < args.size()) {
+        if (a == "-L") {
+            if (i + 1 >= args.size()) return EmitError(io, flags.fmt, "invalid_flag", "Missing value for -L");
             const auto fp = ParseForwardSpec(args[++i], pssh::TunnelKind::LocalForward);
             if (!fp.ok) return EmitError(io, flags.fmt, "invalid_forward", fp.error);
             rules.push_back({
@@ -792,7 +814,8 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
             });
             continue;
         }
-        if (a == "-D" && i + 1 < args.size()) {
+        if (a == "-D") {
+            if (i + 1 >= args.size()) return EmitError(io, flags.fmt, "invalid_flag", "Missing value for -D");
             const auto fp = ParseForwardSpec(args[++i], pssh::TunnelKind::DynamicSocks5);
             if (!fp.ok) return EmitError(io, flags.fmt, "invalid_forward", fp.error);
             rules.push_back({
@@ -803,7 +826,8 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
             });
             continue;
         }
-        if (a == "--duration-ms" && i + 1 < args.size()) {
+        if (a == "--duration-ms") {
+            if (i + 1 >= args.size()) return EmitError(io, flags.fmt, "invalid_flag", "Missing value for --duration-ms");
             const auto ms = ParseIntArg(args[++i]);
             if (!ms || *ms < 0) return EmitError(io, flags.fmt, "invalid_flag", "Invalid --duration-ms");
             duration_ms = *ms;
@@ -859,7 +883,8 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
         }
 
         if (flags.fmt == CliFormat::Json) {
-            (void)EmitJsonOk(io, {{"event", "ready"}, {"tunnels", active_arr}});
+            // 隧道运行期间会输出多条流式事件，采用单行紧凑 NDJSON 保证可逐行解析
+            (void)EmitJsonOk(io, {{"event", "ready"}, {"tunnels", active_arr}}, 0, true);
         } else {
             for (const auto& item : active_arr) {
                 WriteOut(io, "Listening on " + item["listen_host"].get<std::string>() + ":" +
@@ -885,7 +910,9 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
         if (conn.tunnels) (void)co_await conn.tunnels->CloseAsync();
         if (conn.sftp) (void)co_await conn.sftp->CloseAsync();
         if (session_lost) {
-            co_return EmitError(io, flags.fmt, "ssh_disconnected", "SSH tunnel session disconnected");
+            co_return EmitError(
+                io, flags.fmt, "ssh_disconnected", "SSH tunnel session disconnected",
+                nlohmann::json::object(), 1, true);
         }
         co_return 0;
     });

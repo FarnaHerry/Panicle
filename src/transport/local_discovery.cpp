@@ -1,6 +1,5 @@
 module;
 
-#include <cstdio>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -62,20 +61,40 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
     si.hStdError = write_pipe;
     si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
 
+    HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+    if (job != nullptr) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        ::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
     PROCESS_INFORMATION pi{};
     std::string cmdline = std::string("cmd.exe /C ") + command;
     const BOOL ok = ::CreateProcessA(
-        nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
     ::CloseHandle(write_pipe);
     if (!ok) {
+        if (job != nullptr) ::CloseHandle(job);
         ::CloseHandle(read_pipe);
         return {};
     }
+    if (job != nullptr) {
+        (void)::AssignProcessToJobObject(job, pi.hProcess);
+    }
+    ::ResumeThread(pi.hThread);
 
     std::vector<std::byte> out;
     std::array<std::byte, 4096> buf{};
     bool timed_out = false;
     while (true) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            timed_out = true;
+            if (job != nullptr) ::TerminateJobObject(job, 1);
+            ::TerminateProcess(pi.hProcess, 1);
+            ::WaitForSingleObject(pi.hProcess, 500);
+            break;
+        }
         DWORD avail = 0;
         if (::PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
             DWORD got = 0;
@@ -98,12 +117,6 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
             }
             break;
         }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            timed_out = true;
-            ::TerminateProcess(pi.hProcess, 1);
-            ::WaitForSingleObject(pi.hProcess, 500);
-            break;
-        }
     }
 
     DWORD exit_code = 1;
@@ -111,11 +124,14 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
     ::CloseHandle(read_pipe);
     ::CloseHandle(pi.hThread);
     ::CloseHandle(pi.hProcess);
+    if (job != nullptr) ::CloseHandle(job);
     if (timed_out || exit_code != 0) return {};
     return out;
 #else
     int pipefd[2]{-1, -1};
     if (::pipe(pipefd) != 0) return {};
+    (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(pipefd[0]);
@@ -123,9 +139,11 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
         return {};
     }
     if (pid == 0) {
+        (void)::setpgid(0, 0);
         ::dup2(pipefd[1], STDOUT_FILENO);
-        const int devnull = ::open("/dev/null", O_WRONLY);
+        const int devnull = ::open("/dev/null", O_RDWR);
         if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
             ::dup2(devnull, STDERR_FILENO);
             ::close(devnull);
         }
@@ -166,6 +184,10 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
             break;
         }
         while (true) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                timed_out = true;
+                break;
+            }
             const ssize_t n = ::read(pipefd[0], buf.data(), buf.size());
             if (n > 0) {
                 const std::size_t room = out.size() < kMaxOutputBytes ? (kMaxOutputBytes - out.size()) : 0;
@@ -182,11 +204,13 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
             eof = true;
             break;
         }
+        if (timed_out) break;
     }
     ::close(pipefd[0]);
 
     int status = 0;
     if (timed_out) {
+        (void)::kill(-pid, SIGKILL);
         (void)::kill(pid, SIGKILL);
         while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
         return {};
@@ -199,6 +223,7 @@ std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_m
             return {};
         }
         if (std::chrono::steady_clock::now() >= deadline) {
+            (void)::kill(-pid, SIGKILL);
             (void)::kill(pid, SIGKILL);
             while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             return {};
@@ -371,10 +396,10 @@ std::vector<ContainerInfo> DiscoverContainers() {
 #else
     collect(
         ContainerRuntime::Docker,
-        "sh -c 'command -v docker >/dev/null 2>&1 && docker ps --format \"{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\"' 2>/dev/null");
+        "command -v docker >/dev/null 2>&1 && docker ps --format \"{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\"");
     collect(
         ContainerRuntime::Podman,
-        "sh -c 'command -v podman >/dev/null 2>&1 && podman ps --format \"{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\"' 2>/dev/null");
+        "command -v podman >/dev/null 2>&1 && podman ps --format \"{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\"");
 #endif
     return result;
 }

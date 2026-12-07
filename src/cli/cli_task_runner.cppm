@@ -34,7 +34,11 @@ public:
                         scope.Launch([&, scope]() -> huxerui::Task<void> {
                             try {
                                 result = co_await fn(scope);
+                            } catch (const std::exception& e) {
+                                std::cerr << "error [internal]: " << e.what() << "\n";
+                                result = 1;
                             } catch (...) {
+                                std::cerr << "error [internal]: unhandled CLI task exception\n";
                                 result = 1;
                             }
                             finished.store(true, std::memory_order_release);
