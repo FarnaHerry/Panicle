@@ -11,6 +11,7 @@ module;
 #endif
 
 #include <asio/buffer.hpp>
+#include <asio/error.hpp>
 #include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <asio/post.hpp>
@@ -84,20 +85,49 @@ public:
     SerialAdapter() : owner_(std::make_shared<SerialOwner>()) {}
 
     ~SerialAdapter() override {
-        CloseSync();
-        if (owner_) owner_->StopIo();
+        auto owner = owner_;
         if (worker_.joinable()) {
             if (worker_.get_id() == std::this_thread::get_id()) {
+                CloseSync();
+                if (owner) owner->StopIo();
                 worker_.detach();
             } else {
+                if (owner) {
+                    asio::post(owner->io, [owner] { owner->StopIo(); });
+                }
                 worker_.join();
             }
+        } else {
+            CloseSync();
+            if (owner) owner->StopIo();
         }
     }
 
     std::error_code Open(const SerialConfig& config) {
         std::error_code ec;
-        owner_->port.open(config.port_name, ec);
+        std::string device_path = config.port_name;
+#ifdef _WIN32
+        // Windows 下打开 COM10 及以上编号串口必须带 \\.\ 设备前缀
+        if (!device_path.starts_with("\\\\.\\") && device_path.size() >= 5) {
+            const bool is_com =
+                (device_path[0] == 'C' || device_path[0] == 'c') &&
+                (device_path[1] == 'O' || device_path[1] == 'o') &&
+                (device_path[2] == 'M' || device_path[2] == 'm');
+            if (is_com) {
+                bool all_digits = true;
+                for (std::size_t i = 3; i < device_path.size(); ++i) {
+                    if (device_path[i] < '0' || device_path[i] > '9') {
+                        all_digits = false;
+                        break;
+                    }
+                }
+                if (all_digits) {
+                    device_path = "\\\\.\\" + device_path;
+                }
+            }
+        }
+#endif
+        owner_->port.open(device_path, ec);
         if (ec) return ec;
 
         owner_->port.set_option(asio::serial_port_base::baud_rate(config.baud_rate), ec);
@@ -129,7 +159,11 @@ public:
         owner_->port.async_read_some(
             asio::buffer(buffer.data(), buffer.size()),
             [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
-                cb(ec, n);
+                if (ec == asio::error::eof) {
+                    cb(detail::StreamEofError(), n);
+                } else {
+                    cb(ec, n);
+                }
             });
     }
 

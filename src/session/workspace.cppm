@@ -29,6 +29,8 @@ export struct SessionTab {
     std::string title;
     bool connecting = false;
     bool sftp_open = false;
+    bool ssh_used_password = false;
+    bool ssh_used_passphrase = false;
     std::optional<paniterm::ssh::HostConfig> ssh_config;
     std::string default_remote_dir;
     std::optional<paniterm::transport::SerialConfig> serial_config;
@@ -39,10 +41,17 @@ export struct SessionTab {
     std::optional<huxerui::terminal::TerminalSession> terminal;
     std::shared_ptr<paniterm::ssh::SftpClient> sftp;
     std::shared_ptr<paniterm::ssh::SshTunnelManager> tunnels;
+    std::function<void()> cancel_connect;
     std::string error;
 };
 
+export struct RemovedTabEntry {
+    TabId id = 0;
+    std::function<void()> cancel_connect;
+};
+
 export struct RemovedSessions {
+    std::vector<RemovedTabEntry> removed_tabs;
     std::vector<huxerui::terminal::TerminalSession> terminals;
     std::vector<std::shared_ptr<paniterm::ssh::SftpClient>> sftps;
     std::vector<std::shared_ptr<paniterm::ssh::SshTunnelManager>> tunnels;
@@ -139,6 +148,10 @@ export struct WorkspaceTabs {
         RemovedSessions removed;
         const auto it = std::ranges::find(tabs, id, &SessionTab::id);
         if (it == tabs.end()) return removed;
+        removed.removed_tabs.push_back(RemovedTabEntry{
+            .id = it->id,
+            .cancel_connect = std::move(it->cancel_connect),
+        });
         if (it->terminal) removed.terminals.push_back(std::move(*it->terminal));
         if (it->sftp) removed.sftps.push_back(std::move(it->sftp));
         if (it->tunnels) removed.tunnels.push_back(std::move(it->tunnels));
@@ -161,6 +174,10 @@ export struct WorkspaceTabs {
             if (tab.id == keep_id) {
                 kept.push_back(std::move(tab));
             } else {
+                closed.removed_tabs.push_back(RemovedTabEntry{
+                    .id = tab.id,
+                    .cancel_connect = std::move(tab.cancel_connect),
+                });
                 if (tab.terminal) closed.terminals.push_back(std::move(*tab.terminal));
                 if (tab.sftp) closed.sftps.push_back(std::move(tab.sftp));
                 if (tab.tunnels) closed.tunnels.push_back(std::move(tab.tunnels));
@@ -178,6 +195,10 @@ export struct WorkspaceTabs {
         bool active_removed = false;
         for (std::size_t i = *idx + 1; i < tabs.size(); ++i) {
             if (active == tabs[i].id) active_removed = true;
+            closed.removed_tabs.push_back(RemovedTabEntry{
+                .id = tabs[i].id,
+                .cancel_connect = std::move(tabs[i].cancel_connect),
+            });
             if (tabs[i].terminal) closed.terminals.push_back(std::move(*tabs[i].terminal));
             if (tabs[i].sftp) closed.sftps.push_back(std::move(tabs[i].sftp));
             if (tabs[i].tunnels) closed.tunnels.push_back(std::move(tabs[i].tunnels));

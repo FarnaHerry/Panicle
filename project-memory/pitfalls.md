@@ -14,26 +14,26 @@
 - **现象**：若启用 `compat.libssh2` 默认 `zlib` 特性，静态 `compat.zlib@1.3.2` 会与 Linux GTK4 运行时加载的 `libz.so.1` 产生 10 个符号重叠告警。
 - **处理**：已在 [mcpp.toml](../mcpp.toml) 中对 `compat.libssh2` 设置 `default-features = false`（SSH 默认使用无压缩协商），消除链接符号重叠告警。
 
-## 3. HuxerUI `hcg` 对 `Use` 子串的扫描约束
-- **原因**：HuxerUI 代码生成器对源码中出现 `Use` 调用的单元会执行 Composable 转换检查。
-- **处理**：在非 Composable 模块（`build.mcpp`、`src/session/`、`src/ssh/`）中避免出现区分大小写的 `Use` 子串（含注释与标识符），并用 `AGENTS.md` 中的 `rg` 守卫持续检查。
+## 4. HuxerUI `hcg` 对 `Use` 子串的扫描约束
+- **原因**：HuxerUI 代码生成器对源码中出现 `Use` 子串的单元会执行 Composable 转换检查；若普通模块实现单元（`.cpp`）触发 `hcg`，`huxerui.rules` 不会将所属模块接口回写到该单元的 `imports`，导致编译失败。
+- **处理**：在非 Composable 单元（`build.mcpp`、`src/session/`、`src/ssh/`、`src/transport/`、`src/cli/*.cpp`、`src/cli/cli.cppm`）中禁止出现区分大小写的 `Use` 子串（含注释与标识符）；需调用 `UseApplicationTaskScope()` 的 CLI 协程调度器隔离在独立接口单元 `src/cli/cli_task_runner.cppm`，并用 `AGENTS.md` 中的 `rg` 守卫持续检查。
 
-## 4. `nlohmann.json` 在 C++23 模块下的结构化绑定限制
+## 5. `nlohmann.json` 在 C++23 模块下的结构化绑定限制
 - **原因**：`import nlohmann.json;` 下对 `obj.items()` 使用 `for (const auto& [k, v] : obj.items())` 会触发 `get` 重载查找失败。
 - **处理**：统一改用 `item.key()` 与 `item.value()`，并将 `nlohmann.json` 限制在实现单元内使用。
 
-## 5. `huxerui.terminal` 模块生成开关说明
+## 6. `huxerui.terminal` 模块生成开关说明
 - **事实**：上游 `Lib-Terminal 0.1.0` 因头文件中的数字分隔符 `10'000` 触发 `strip_noncode()` 解析问题，已在包内设置 `cpp_modules_gen = false` 并手写 `modules/terminal.cppm` 导出全部 25 个公开实体。本仓库直接 `import huxerui.terminal;` 即可使用。
 
-## 6. `compat.libssh2`（`compat.mbedtls` 后端）密钥算法支持边界
+## 7. `compat.libssh2`（`compat.mbedtls` 后端）密钥算法支持边界
 - **事实**：`compat.libssh2@1.11.1` 内置 `mbedtls` 加密后端编译期配置为 `LIBSSH2_RSA = 1`、`LIBSSH2_ECDSA = 1`、`LIBSSH2_ED25519 = 0`。
 - **处理**：应用内密钥生成器生成 PEM `ECDSA P-256`（`ecdsa-sha2-nistp256`）密钥对与 OpenSSH `.pub` 文件，并提示用户使用 PEM 格式 RSA/ECDSA 私钥进行客户端认证。
 
-## 7. Clang 23.1.6 模块下避免重复导入具象化 `TextEditingValue::operator==` 的兄弟 UI 模块
-- **现象**：当两个均使用 `State<TextEditingValue>` 的 UI `.cppm` 模块存在直接导入关系时，Clang 23.1.6 在 LLVM IR 阶段合并默认 `TextEditingValue::operator==` 可能触发 `ASTContext::mergeExtParameterInfo` 崩溃。
-- **处理**：UI 面板模块之间尽量保持平行解耦，通过根组件（`app.cppm`）回调打开弹窗（如 `on_open_keys`），不让侧边栏 `.cppm` 直接 `import paniterm.ui.keys;`。
+## 8. Clang 23.1.6 模块下避免重复具象化跨 BMI 公共模板成员
+- **现象**：当存在导入关系的两个模块同时具象化 `State<TextEditingValue>`（默认 `TextEditingValue::operator==`）或共享接口导出 `std::vector<std::uint64_t>` 等与测试框架重叠的模板特化时，Clang 23.1.6 在 LLVM IR 阶段可能触发 `ASTContext::mergeExtParameterInfo` 崩溃。
+- **处理**：UI 面板模块之间保持平行解耦，通过根组件（`app.cppm`）回调打开弹窗（如 `on_open_keys`）；若子模块已导入具象化 `State<TextEditingValue>` 的模块，将其输入状态收敛在表单结构体字段内，跨模块数据集合优先使用具名业务结构体（如 `RemovedTabEntry`）而非裸整数 `vector`。
 
-## 8. CI 打包 `libgtk-4.so.1`（4.16.13）在 KWin Wayland `zwp_linux_dmabuf_v1` v6 下段错误与 32 位 GIO 模块误加载
+## 9. CI 打包 `libgtk-4.so.1`（4.16.13）在 KWin Wayland `zwp_linux_dmabuf_v1` v6 下段错误与 32 位 GIO 模块误加载
 - **现象**：Linux `.rpm`/`.deb` 安装后在 KDE Wayland 下启动立即于 `gdk_wayland_display_query_registry+0x23c`（`dmabuf_feedback_tranche_done`）空指针解引用崩溃（`SIGSEGV at 0x8`），且加载 `/usr/lib/gio/modules/libdconfsettings.so` 报 `wrong ELF class: ELFCLASS32`。原因是 CI 工具链打包的 `libgtk-4.so.1` 绑定了 `zwp_linux_dmabuf_v1` v6，而 v6 协议废弃 `main_device` 后 KWin 未再下发该事件，导致 GTK 4.16.13 未初始化反馈状态。
 - **处理**：
   - 在 [platform/linux/main.cpp](../platform/linux/main.cpp) 的 GUI 启动路径中调用 `g_set_prgname("paniterm")`（对齐桌面 `app_id`/`WM_CLASS` 图标），并通过 `HasBundledGtk()` 检测到邻近 `../lib/libgtk-4.so.1` 存在（即 `self-contained` 便携模式）且 `GDK_BACKEND` 未显式指定、`DISPLAY` 存在时默认设置 `GDK_BACKEND=x11,wayland`（规避捆绑 `libgtk-4.so.1` 崩溃，而 `--mode system` 使用宿主机系统 GTK4 时保留原生 Wayland），同时将未设置的 `GIO_MODULE_DIR` 指向首个存在的 64 位目录（`/usr/lib/x86_64-linux-gnu/gio/modules` 或 `/usr/lib64/gio/modules`）。

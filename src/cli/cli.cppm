@@ -2,6 +2,7 @@ export module paniterm.cli;
 
 import std;
 import huxerui;
+export import paniterm.cli.runner;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.transport;
@@ -76,8 +77,6 @@ export std::optional<std::vector<std::byte>> DecodePayloadBytes(
     bool hex_mode);
 
 export std::string EncodeHexLower(std::span<const std::byte> data);
-
-export int RunCliTaskSync(std::function<huxerui::Task<int>(const huxerui::TaskScope&)> fn);
 
 export void AttachConsoleOnWindowsIfNeeded();
 

@@ -98,6 +98,7 @@ void InstallTray(ApplicationContext& context) {
     auto tray_ctl = std::make_shared<TrayController>();
     context.Provide(tray_ctl);
     context.Provide(std::make_shared<pui::ToolWindowRegistry>());
+    context.Provide(std::make_shared<pui::SftpStoreRegistry>());
     const ApplicationHandle application = UseApplication();
     const SystemTrayHandle tray = application.SystemTray();
     tray.OnActivate([tray_ctl] { tray_ctl->ShowAndActivate(); });
@@ -282,6 +283,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const State<ps::WorkspaceTabs> tabs = UseState(ps::WorkspaceTabs{});
     const State<std::vector<ps::SavedHost>> saved_hosts = UseState(std::vector<ps::SavedHost>{});
     const State<bool> compact_sidebar_open = UseState(false);
+    const State<std::uint64_t> tunnel_revision = UseState(std::uint64_t{0});
     const State<std::vector<Frame>> split_frames = UseState(std::vector<Frame>{
         {.width = 240.0F, .min_width = 180.0F, .max_width = 440.0F},
         {.min_width = 320.0F},
@@ -290,10 +292,26 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const TaskScope tasks = UseTaskScope();
     const TaskScope app_tasks = UseApplicationTaskScope();
     const DialogHandle dialogs = UseDialog();
+    const ToastHandle toast = UseToast();
     const ApplicationHandle application = UseApplication();
     const WindowHandle window = UseWindow();
     const std::shared_ptr<TrayController> tray_ctl = UseService<TrayController>();
     const std::shared_ptr<pui::ToolWindowRegistry> tool_windows = UseService<pui::ToolWindowRegistry>();
+    const std::shared_ptr<pui::SftpStoreRegistry> sftp_stores = UseService<pui::SftpStoreRegistry>();
+
+    (void)tunnel_revision.Get();
+
+    // WindowHandle::OnCloseRequest 内部通过 Lifecycle 注册，必须在组合期顶层调用
+    window.OnCloseRequest([application, window, tray_ctl, settings_state] {
+        if (tray_ctl->quitting.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (settings_state.Get().close_to_tray && application.SystemTray().IsAvailable()) {
+            window.Hide();
+            return true;
+        }
+        return false;
+    });
 
     Lifecycle([tray_ctl, window, app_tasks] {
         tray_ctl->main_window = window;
@@ -314,23 +332,24 @@ View Workspace(State<ps::AppSettings> settings_state) {
         return [] {};
     }, settings.language);
 
-    window.OnCloseRequest([application, window, tray_ctl, settings_state] {
-        if (tray_ctl->quitting.load(std::memory_order_acquire)) {
-            return false;
+    Lifecycle([tabs, saved_hosts, tasks, app_tasks, toast, tool_windows, sftp_stores] {
+        const auto loaded = ps::LoadSavedHostsDetailed();
+        saved_hosts = loaded.hosts;
+        if (loaded.parse_failed) {
+            toast.Show(app::strings::toast_hosts_corrupt);
         }
-        if (settings_state.Get().close_to_tray && application.SystemTray().IsAvailable()) {
-            window.Hide();
-            return true;
-        }
-        return false;
-    });
-
-    Lifecycle([tabs, saved_hosts, tasks, app_tasks] {
-        saved_hosts = ps::LoadSavedHosts();
         OpenLocalShellTab(tabs, tasks);
-        return [tabs, app_tasks] {
+        return [tabs, app_tasks, tool_windows, sftp_stores] {
+            if (tool_windows) tool_windows->CloseAll();
+            if (sftp_stores) sftp_stores->Clear();
             ps::RemovedSessions to_close;
             for (const auto& tab : tabs->tabs) {
+                if (tab.cancel_connect) {
+                    to_close.removed_tabs.push_back(ps::RemovedTabEntry{
+                        .id = tab.id,
+                        .cancel_connect = tab.cancel_connect,
+                    });
+                }
                 if (tab.terminal) to_close.terminals.push_back(*tab.terminal);
                 if (tab.sftp) to_close.sftps.push_back(tab.sftp);
                 if (tab.tunnels) to_close.tunnels.push_back(tab.tunnels);
@@ -339,8 +358,28 @@ View Workspace(State<ps::AppSettings> settings_state) {
         };
     });
 
-    auto on_connect = [tabs, tasks, app_tasks, dialogs, settings_state](pui::ConnectRequest req) {
-        OpenSshRequestTab(tabs, tasks, app_tasks, dialogs, settings_state.Get(), std::move(req));
+    auto bump_tunnel_revision = [tunnel_revision] {
+        tunnel_revision.Update([](std::uint64_t& n) { ++n; });
+    };
+    auto cleanup_removed_tab_id = [tool_windows, sftp_stores, bump_tunnel_revision](ps::TabId rid) {
+        if (tool_windows) tool_windows->Close("tunnels:" + std::to_string(rid));
+        if (sftp_stores) sftp_stores->Remove(rid);
+        bump_tunnel_revision();
+    };
+    auto cleanup_removed_entries = [tool_windows, sftp_stores, bump_tunnel_revision](
+                                       const std::vector<ps::RemovedTabEntry>& entries) {
+        for (const auto& entry : entries) {
+            if (tool_windows) tool_windows->Close("tunnels:" + std::to_string(entry.id));
+            if (sftp_stores) sftp_stores->Remove(entry.id);
+        }
+        if (!entries.empty()) bump_tunnel_revision();
+    };
+
+    auto on_connect = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state,
+                       compact_sidebar_open](pui::ConnectRequest req) {
+        compact_sidebar_open = false;
+        OpenSshRequestTab(
+            tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), std::move(req));
     };
     auto on_save_host = [saved_hosts](ps::SavedHost host) {
         saved_hosts.Update([host](std::vector<ps::SavedHost>& list) {
@@ -362,14 +401,16 @@ View Workspace(State<ps::AppSettings> settings_state) {
     auto open_settings_dialog = [dialogs, settings_state, open_keys_window] {
         (void)pui::ShowSettingsDialog(dialogs, settings_state, open_keys_window);
     };
-    auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key] {
+    auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key,
+                             compact_sidebar_open] {
+        compact_sidebar_open = false;
         const ps::AppSettings cur = settings_state.Get();
         pui::ShowSessionDialog(
             dialogs,
             pui::QuickConnectForm{
-                .port = TextEditingValue{.text = std::to_string(cur.default_port)},
-                .username = TextEditingValue{.text = cur.default_username},
-                .default_remote_dir = TextEditingValue{.text = cur.default_sftp_dir},
+                .port = TextEditingValue::FromText(std::to_string(cur.default_port)),
+                .username = TextEditingValue::FromText(cur.default_username),
+                .default_remote_dir = TextEditingValue::FromText(cur.default_sftp_dir),
             },
             false,
             saved_hosts,
@@ -377,7 +418,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
             on_save_host,
             on_pick_key);
     };
-    auto open_edit_session = [dialogs, saved_hosts, on_connect, on_save_host, on_pick_key](const ps::SavedHost& host) {
+    auto open_edit_session = [dialogs, saved_hosts, on_connect, on_save_host, on_pick_key,
+                              compact_sidebar_open](const ps::SavedHost& host) {
+        compact_sidebar_open = false;
         pui::ShowEditSessionDialog(
             dialogs,
             host,
@@ -398,22 +441,35 @@ View Workspace(State<ps::AppSettings> settings_state) {
             });
         },
         .on_open_keys = open_keys_window,
-        .on_duplicate = [tabs, tasks, app_tasks, dialogs, settings_state](ps::TabId id) {
-            DuplicateTab(tabs, tasks, app_tasks, dialogs, settings_state.Get(), id);
+        .on_duplicate = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state](ps::TabId id) {
+            DuplicateTab(
+                tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), id);
         },
-        .on_reconnect = [tabs, tasks, app_tasks, dialogs](ps::TabId id) {
-            ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
+        .on_reconnect = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, cleanup_removed_tab_id](
+                            ps::TabId id) {
+            cleanup_removed_tab_id(id);
+            ReconnectTab(tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, id);
         },
-        .on_close = [tabs, app_tasks](ps::TabId id) { CloseTab(tabs, app_tasks, id); },
-        .on_close_others = [tabs, app_tasks](ps::TabId keep_id) {
+        .on_close = [tabs, app_tasks, cleanup_removed_entries](ps::TabId id) {
+            cleanup_removed_entries(CloseTab(tabs, app_tasks, id));
+        },
+        .on_close_others = [tabs, app_tasks, cleanup_removed_entries](ps::TabId keep_id) {
             ps::RemovedSessions closed;
             tabs.Update([&closed, keep_id](ps::WorkspaceTabs& w) { closed = w.RemoveOtherTabs(keep_id); });
+            std::vector<ps::RemovedTabEntry> entries;
+            entries.reserve(closed.removed_tabs.size());
+            for (const auto& item : closed.removed_tabs) entries.push_back({.id = item.id});
             CloseRemovedSessionsAsync(app_tasks, std::move(closed));
+            cleanup_removed_entries(entries);
         },
-        .on_close_right = [tabs, app_tasks](ps::TabId pivot_id) {
+        .on_close_right = [tabs, app_tasks, cleanup_removed_entries](ps::TabId pivot_id) {
             ps::RemovedSessions closed;
             tabs.Update([&closed, pivot_id](ps::WorkspaceTabs& w) { closed = w.RemoveTabsToRight(pivot_id); });
+            std::vector<ps::RemovedTabEntry> entries;
+            entries.reserve(closed.removed_tabs.size());
+            for (const auto& item : closed.removed_tabs) entries.push_back({.id = item.id});
             CloseRemovedSessionsAsync(app_tasks, std::move(closed));
+            cleanup_removed_entries(entries);
         },
     };
 
@@ -427,7 +483,8 @@ View Workspace(State<ps::AppSettings> settings_state) {
         else fallback_text = app::strings::status_opening;
     }
 
-    auto open_tunnels_for = [application, dialogs, tool_windows, settings_state, tunnels_win_title](const ps::SessionTab& tab) {
+    auto open_tunnels_for = [application, dialogs, tool_windows, settings_state,
+                             tunnels_win_title, bump_tunnel_revision](const ps::SessionTab& tab) {
         if (!tab.tunnels) return;
         const std::vector<pssh::SshTunnelRule> saved =
             tab.ssh_config ? tab.ssh_config->tunnels : std::vector<pssh::SshTunnelRule>{};
@@ -440,7 +497,8 @@ View Workspace(State<ps::AppSettings> settings_state) {
             tunnels_win_title,
             tab.title,
             tab.tunnels,
-            saved);
+            saved,
+            bump_tunnel_revision);
     };
 
     View terminal_body = [&]() -> View {
@@ -454,8 +512,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 *active->terminal,
                 *active,
                 settings.terminal_font_size,
-                [tabs, tasks, app_tasks, dialogs, id = active->id] {
-                    ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
+                [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, cleanup_removed_tab_id, id = active->id] {
+                    cleanup_removed_tab_id(id);
+                    ReconnectTab(tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, id);
                 },
                 [tabs, id = active->id] {
                     tabs.Update([id](ps::WorkspaceTabs& w) {
@@ -471,8 +530,10 @@ View Workspace(State<ps::AppSettings> settings_state) {
               (active && !active->connecting && HasReconnectTarget(*active))
                   ? View(pui::ActionButton(
                              app::strings::tab_reconnect,
-                             [tabs, tasks, app_tasks, dialogs, id = active->id] {
-                                 ReconnectTab(tabs, tasks, app_tasks, dialogs, id);
+                             [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, cleanup_removed_tab_id,
+                              id = active->id] {
+                                 cleanup_removed_tab_id(id);
+                                 ReconnectTab(tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, id);
                              },
                              pui::ActionTone::Primary))
                   : View{},
@@ -556,6 +617,14 @@ View Workspace(State<ps::AppSettings> settings_state) {
         has_tunnels ? active->tunnels->ListActiveTunnels().size() : 0;
 
     View left_action_group = Row {
+        is_compact
+            ? pui::ToolbarActionButton(
+                  app::images::icon_hosts,
+                  app::strings::action_toggle_sidebar,
+                  [compact_sidebar_open] { compact_sidebar_open = !compact_sidebar_open.Get(); },
+                  compact_sidebar_open.Get())
+                  .Key("title_sidebar")
+            : View{},
         pui::ToolbarActionButton(
             app::images::icon_add,
             app::strings::action_add_session,
@@ -574,8 +643,10 @@ View Workspace(State<ps::AppSettings> settings_state) {
         pui::ToolbarActionButton(
             app::images::icon_network,
             app::strings::action_tunnels,
-            [open_tunnels_for, active] {
-                if (active) open_tunnels_for(*active);
+            [open_tunnels_for, tabs] {
+                if (const ps::SessionTab* cur_tab = tabs.Get().ActiveTab()) {
+                    open_tunnels_for(*cur_tab);
+                }
             },
             active_tunnel_count > 0,
             has_tunnels)
@@ -604,8 +675,10 @@ View Workspace(State<ps::AppSettings> settings_state) {
             .With(CrossAlign(CrossAxisAlignment::Stretch), Background(colors.background))
             .On<ViewEvents::KeyIntercept>([tabs, tab_callbacks, open_settings_dialog, settings_state](const KeyEvent& event) {
                 if (event.type != KeyEventType::Down) return false;
-                if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta &&
-                    !event.modifiers.shift) {
+                const bool primary = mcpplibs::os::is_macos
+                    ? (event.modifiers.meta && !event.modifiers.control)
+                    : (event.modifiers.control && !event.modifiers.meta);
+                if (primary && !event.modifiers.alt && !event.modifiers.shift) {
                     if (event.key == Key::Comma) {
                         open_settings_dialog();
                         return true;

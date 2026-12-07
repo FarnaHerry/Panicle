@@ -8,6 +8,23 @@ namespace paniterm::transport::detail {
 
 namespace ht = huxerui::terminal;
 
+namespace {
+
+class StreamEofCategory final : public std::error_category {
+public:
+    const char* name() const noexcept override { return "paniterm.stream"; }
+    std::string message(int ev) const override {
+        return ev == 1 ? "End of stream" : "Unknown stream error";
+    }
+};
+
+} // namespace
+
+std::error_code StreamEofError() noexcept {
+    static const StreamEofCategory kCat;
+    return {1, kCat};
+}
+
 std::vector<std::byte> ApplyCrlfOutbound(std::span<const std::byte> data, bool crlf) {
     if (!crlf) return {data.begin(), data.end()};
     std::vector<std::byte> out;
@@ -28,19 +45,56 @@ std::vector<std::byte> ApplyCrlfOutbound(std::span<const std::byte> data, bool c
     return out;
 }
 
+// 过滤 VT 转义序列与控制字符，避免方向键和功能键在本地回显时破坏终端显示
 std::vector<std::byte> BuildLocalEchoBytes(std::span<const std::byte> raw_tx) {
     std::vector<std::byte> out;
     out.reserve(raw_tx.size() + 8);
     for (std::size_t i = 0; i < raw_tx.size(); ++i) {
         const auto ch = static_cast<unsigned char>(raw_tx[i]);
+        if (ch == 0x1BU) {
+            if (i + 1 < raw_tx.size()) {
+                const auto next = static_cast<unsigned char>(raw_tx[i + 1]);
+                if (next == '[') {
+                    i += 2;
+                    while (i < raw_tx.size()) {
+                        const auto b = static_cast<unsigned char>(raw_tx[i]);
+                        if (b >= 0x40U && b <= 0x7EU) break;
+                        ++i;
+                    }
+                    continue;
+                }
+                if (next == 'O') {
+                    i += (i + 2 < raw_tx.size()) ? 2 : 1;
+                    continue;
+                }
+                if (next == ']') {
+                    i += 2;
+                    while (i < raw_tx.size()) {
+                        const auto b = static_cast<unsigned char>(raw_tx[i]);
+                        if (b == 0x07U) break;
+                        if (b == 0x1BU && i + 1 < raw_tx.size() &&
+                            static_cast<unsigned char>(raw_tx[i + 1]) == '\\') {
+                            ++i;
+                            break;
+                        }
+                        ++i;
+                    }
+                    continue;
+                }
+            }
+            continue;
+        }
         if (ch == '\r') {
             out.push_back(std::byte{'\r'});
             out.push_back(std::byte{'\n'});
+            if (i + 1 < raw_tx.size() && static_cast<unsigned char>(raw_tx[i + 1]) == '\n') {
+                ++i;
+            }
         } else if (ch == '\x7f' || ch == '\b') {
             out.push_back(std::byte{'\b'});
             out.push_back(std::byte{' '});
             out.push_back(std::byte{'\b'});
-        } else {
+        } else if (ch == '\n' || ch == '\t' || ch >= 0x20U) {
             out.push_back(raw_tx[i]);
         }
     }
@@ -50,6 +104,7 @@ std::vector<std::byte> BuildLocalEchoBytes(std::span<const std::byte> raw_tx) {
 namespace {
 
 struct PendingRead {
+    std::uint64_t id = 0;
     std::size_t max_bytes = 0;
     huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done;
 };
@@ -66,6 +121,7 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
     bool closed = false;
     bool reading = false;
     bool writing = false;
+    std::uint64_t next_read_id = 1;
     std::vector<std::byte> rx_buffer;
     std::array<std::byte, 8192> raw_read_buf{};
     std::optional<PendingRead> pending_read;
@@ -130,9 +186,7 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
                     }
                     if (ec) {
                         if (!self->closed) {
-                            if (ec == std::errc::operation_canceled) {
-                                self->peer_exit = ht::TerminalExit{.reason = ht::TerminalExitReason::Disconnected};
-                            } else if (ec.value() == 2 && std::string_view(ec.category().name()) == "asio.misc") {
+                            if (ec == StreamEofError() || ec == std::errc::operation_canceled) {
                                 self->peer_exit = ht::TerminalExit{.reason = ht::TerminalExitReason::Disconnected};
                             } else if (ec == std::errc::connection_reset || ec == std::errc::broken_pipe ||
                                        ec == std::errc::not_connected) {
@@ -147,6 +201,11 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
                         self->DeliverReadIfReady();
                         if (self->fatal_error) {
                             self->FailPendingWrites(*self->fatal_error);
+                        } else if (self->peer_exit) {
+                            self->FailPendingWrites({
+                                .code = ht::TerminalErrorCode::Closed,
+                                .message = "Peer closed connection",
+                            });
                         }
                         return;
                     }
@@ -159,10 +218,12 @@ struct StreamState : std::enable_shared_from_this<StreamState> {
             auto req = std::move(pending_writes.front());
             pending_writes.pop_front();
 
-            if (options.local_echo) {
+            if (adapter->ShouldLocalEcho(options.local_echo)) {
                 auto echo = BuildLocalEchoBytes(req.bytes);
-                rx_buffer.insert(rx_buffer.end(), echo.begin(), echo.end());
-                DeliverReadIfReady();
+                if (!echo.empty()) {
+                    rx_buffer.insert(rx_buffer.end(), echo.begin(), echo.end());
+                    DeliverReadIfReady();
+                }
             }
 
             const auto line_adjusted = ApplyCrlfOutbound(req.bytes, options.crlf);
@@ -225,7 +286,8 @@ public:
         auto state = state_;
         co_return co_await huxerui::AwaitCallback<ht::TerminalResult<ht::TerminalRead>>(
             [state, maximum_bytes](huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done) {
-                state->adapter->PostTask([state, maximum_bytes, done = std::move(done)]() mutable {
+                auto req_id = std::make_shared<std::atomic<std::uint64_t>>(0);
+                state->adapter->PostTask([state, maximum_bytes, req_id, done = std::move(done)]() mutable {
                     if (state->closed) {
                         done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
                             .code = ht::TerminalErrorCode::Closed,
@@ -233,14 +295,30 @@ public:
                         }));
                         return;
                     }
+                    if (state->pending_read) {
+                        auto prev = std::move(*state->pending_read);
+                        state->pending_read.reset();
+                        prev.done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                            .code = ht::TerminalErrorCode::IoFailed,
+                            .message = "Superseded by newer read request",
+                        }));
+                    }
+                    const std::uint64_t id = state->next_read_id++;
+                    req_id->store(id, std::memory_order_release);
                     state->pending_read.emplace(PendingRead{
+                        .id = id,
                         .max_bytes = maximum_bytes,
                         .done = std::move(done),
                     });
                     state->Pump();
                 });
-                return [state] {
-                    state->adapter->PostTask([state] { state->pending_read.reset(); });
+                return [state, req_id] {
+                    state->adapter->PostTask([state, req_id] {
+                        const std::uint64_t id = req_id->load(std::memory_order_acquire);
+                        if (id != 0 && state->pending_read && state->pending_read->id == id) {
+                            state->pending_read.reset();
+                        }
+                    });
                 };
             });
     }
@@ -254,6 +332,17 @@ public:
                         done.Complete(ht::TerminalResult<void>::Failure({
                             .code = ht::TerminalErrorCode::Closed,
                             .message = "Transport session is closed",
+                        }));
+                        return;
+                    }
+                    if (state->fatal_error) {
+                        done.Complete(ht::TerminalResult<void>::Failure(*state->fatal_error));
+                        return;
+                    }
+                    if (state->peer_exit) {
+                        done.Complete(ht::TerminalResult<void>::Failure({
+                            .code = ht::TerminalErrorCode::Closed,
+                            .message = "Peer closed connection",
                         }));
                         return;
                     }

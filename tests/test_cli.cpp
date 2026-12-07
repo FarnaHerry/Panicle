@@ -8,6 +8,7 @@
 import std;
 import asio;
 import nlohmann.json;
+import mcpplibs.os;
 import mcpplibs.mtest;
 import paniterm.cli;
 import paniterm.hosts;
@@ -117,7 +118,7 @@ UTest cli_host_and_discover{"CLI host list/show/remove and discover work against
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     const auto hosts_file = dir / "hosts.json";
-    const std::string hosts_utf8 = hosts_file.string();
+    const std::string hosts_utf8 = mcpplibs::os::fs::utf8(hosts_file);
 
     const std::vector<ps::SavedHost> sample{
         {
@@ -203,4 +204,94 @@ UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on
     const auto doc = nlohmann::json::parse(res.out, nullptr, false);
     expect(doc.is_object() && !doc.value("ok", true));
     expect(eq(doc.value("code", std::string{}), std::string("ssh_failed")));
+
+    // Short flags after remote command (e.g. `id -u`) must not be stolen as Paniterm flags
+    const auto res_short = RunCapturedCli({
+        "exec", "root@127.0.0.1:1", "id", "-u", "--timeout", "500", "--json",
+    });
+    expect(res_short.exit_code != 0);
+    const auto sdoc = nlohmann::json::parse(res_short.out, nullptr, false);
+    expect(sdoc.is_object());
+    expect(eq(sdoc.value("code", std::string{}), std::string("ssh_failed")));
+
+    // `--json` after `--` belongs to the remote command, not Paniterm's output formatter
+    const auto res_dd = RunCapturedCli({
+        "exec", "root@127.0.0.1:1", "--timeout", "500", "--", "echo", "--json",
+    });
+    expect(res_dd.exit_code != 0);
+    expect(res_dd.out.empty());
+    expect(res_dd.err.find("error [ssh_failed]") != std::string::npos);
+
+    // Unknown sftp subcommand must fail immediately before trying to connect
+    const auto bad_sftp = RunCapturedCli({"sftp", "bogus", "root@127.0.0.1:1", "--json"});
+    expect(bad_sftp.exit_code != 0);
+    const auto bdoc = nlohmann::json::parse(bad_sftp.out, nullptr, false);
+    expect(bdoc.is_object());
+    expect(eq(bdoc.value("code", std::string{}), std::string("invalid_args")));
+
+    // Missing value for SSH flag reports missing value instead of unknown flag
+    const auto missing_val = RunCapturedCli({"--json", "exec", "root@127.0.0.1:1", "-u"});
+    expect(missing_val.exit_code != 0);
+    const auto mdoc = nlohmann::json::parse(missing_val.out, nullptr, false);
+    expect(mdoc.is_object() && !mdoc.value("ok", true));
+    expect(eq(mdoc.value("code", std::string{}), std::string("invalid_flag")));
+    expect(mdoc.value("error", std::string{}).find("Missing value") != std::string::npos);
+
+    // Missing value for tunnel -L flag reports Missing value instead of Unknown flag
+    const auto missing_tun = RunCapturedCli({"--json", "tunnel", "root@127.0.0.1:1", "-L"});
+    expect(missing_tun.exit_code != 0);
+    const auto tdoc = nlohmann::json::parse(missing_tun.out, nullptr, false);
+    expect(tdoc.is_object() && !tdoc.value("ok", true));
+    expect(eq(tdoc.value("code", std::string{}), std::string("invalid_flag")));
+    expect(tdoc.value("error", std::string{}).find("Missing value") != std::string::npos);
+
+    // Corrupt hosts.json reports corrupt_hosts_file rather than silent empty list
+    const auto corrupt_dir = std::filesystem::temp_directory_path() / "paniterm_test_cli_corrupt_hosts";
+    std::error_code ec;
+    std::filesystem::remove_all(corrupt_dir, ec);
+    std::filesystem::create_directories(corrupt_dir, ec);
+    const auto corrupt_file = corrupt_dir / "hosts.json";
+    {
+        std::ofstream out(corrupt_file);
+        out << "{ broken json";
+    }
+    const auto corrupt_res = RunCapturedCli({
+        "--json", "host", "list", "--hosts-file", mcpplibs::os::fs::utf8(corrupt_file),
+    });
+    expect(corrupt_res.exit_code != 0);
+    const auto cdoc = nlohmann::json::parse(corrupt_res.out, nullptr, false);
+    expect(cdoc.is_object() && !cdoc.value("ok", true));
+    expect(eq(cdoc.value("code", std::string{}), std::string("corrupt_hosts_file")));
+    std::filesystem::remove_all(corrupt_dir, ec);
+}};
+
+UTest cli_send_multichunk_and_binary_json{"CLI paniterm send reads multiple chunks and sanitizes non-UTF8 in JSON", [] {
+    asio::io_context srv_io;
+    asio::ip::tcp::acceptor acceptor(srv_io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+    const std::uint16_t port = acceptor.local_endpoint().port();
+
+    std::thread srv_thread([&] {
+        asio::error_code ec;
+        asio::ip::tcp::socket s(srv_io);
+        acceptor.accept(s, ec);
+        if (!ec) {
+            const unsigned char chunk1[] = {0xFF, 0xFE};
+            const unsigned char chunk2[] = {'O', 'K'};
+            asio::write(s, asio::buffer(chunk1), ec);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            asio::write(s, asio::buffer(chunk2), ec);
+            s.close(ec);
+        }
+    });
+
+    const std::string uri = "tcp://127.0.0.1:" + std::to_string(port);
+    const auto res = RunCapturedCli({"send", uri, "--wait-ms", "1500", "--json"});
+    srv_thread.join();
+
+    expect(eq(res.exit_code, 0));
+    const auto doc = nlohmann::json::parse(res.out, nullptr, false);
+    expect(doc.is_object() && doc.value("ok", false));
+    expect(eq(doc.value("received_bytes", std::size_t{0}), std::size_t{4}));
+    expect(eq(doc.value("hex", std::string{}), std::string("fffe4f4b")));
+    expect(doc.value("text", std::string{}).find("OK") != std::string::npos);
 }};

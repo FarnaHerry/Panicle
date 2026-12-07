@@ -163,7 +163,29 @@ UTest hosts_handles_missing_and_corrupt{"LoadSavedHosts handles missing and corr
         std::ofstream out(bad);
         out << "{ not valid json";
     }
+    const auto missing_res = ps::LoadSavedHostsDetailed(dir / "missing.json");
+    expect(missing_res.file_missing && !missing_res.parse_failed && missing_res.hosts.empty());
+
+    const auto bad_res = ps::LoadSavedHostsDetailed(bad);
+    expect(!bad_res.file_missing && bad_res.parse_failed && bad_res.hosts.empty());
     expect(ps::LoadSavedHosts(bad).empty());
+
+    // Saving over corrupt hosts.json preserves a .corrupt backup and skips malformed protocol entries cleanly
+    const std::string uid1 = ps::MakeUniqueHostId();
+    const std::string uid2 = ps::MakeUniqueHostId();
+    expect(!uid1.empty() && uid1 != uid2);
+
+    const std::vector<ps::SavedHost> mixed{
+        {.id = uid1, .protocol = ps::SessionProtocol::Serial, .name = "Missing Serial Config"},
+        {.id = uid2, .protocol = ps::SessionProtocol::Ssh, .name = "Valid SSH", .host = "10.0.0.1", .username = "ops"},
+    };
+    expect(ps::SaveHostsToFile(mixed, bad));
+    auto backup = bad;
+    backup += ".corrupt";
+    expect(std::filesystem::is_regular_file(backup, ec));
+    const auto reloaded = ps::LoadSavedHosts(bad);
+    expect(eq(reloaded.size(), std::size_t{1}));
+    expect(eq(reloaded[0].id, uid2));
 
     std::filesystem::remove_all(dir, ec);
 }};

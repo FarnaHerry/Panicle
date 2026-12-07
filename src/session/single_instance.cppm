@@ -39,6 +39,7 @@ public:
     void Release() noexcept;
 
     [[nodiscard]] bool IsOwning() const noexcept;
+    [[nodiscard]] bool LastActivationForwarded() const noexcept;
     [[nodiscard]] std::uint16_t ActivationPort() const noexcept;
     [[nodiscard]] std::string LastError() const;
 

@@ -19,26 +19,27 @@ namespace plog = paniterm::log;
 
 namespace paniterm::ui {
 
+Task<void> RefreshSerialPortsAsync(State<std::vector<pt::SerialPortInfo>> target) {
+    target = co_await RunWorker(pt::DiscoverSerialPorts);
+}
+
 Task<void> RefreshContainersAsync(State<std::vector<pt::ContainerInfo>> target) {
-    auto found = co_await AwaitCallback<std::vector<pt::ContainerInfo>>(
-        [](CallbackCompletion<std::vector<pt::ContainerInfo>> done) mutable {
-            std::thread([done = std::move(done)]() mutable {
-                done.Complete(pt::DiscoverContainers());
-            }).detach();
-            return std::function<void()>{};
-        });
-    target = std::move(found);
+    target = co_await RunWorker(pt::DiscoverContainers);
 }
 
 Task<void> RefreshWslAsync(State<std::vector<std::string>> target) {
-    auto found = co_await AwaitCallback<std::vector<std::string>>(
-        [](CallbackCompletion<std::vector<std::string>> done) mutable {
-            std::thread([done = std::move(done)]() mutable {
-                done.Complete(pt::DiscoverWslDistros());
-            }).detach();
-            return std::function<void()>{};
-        });
-    target = std::move(found);
+    target = co_await RunWorker(pt::DiscoverWslDistros);
+}
+
+std::optional<std::uint32_t> ParsePositiveBaud(std::string_view text) noexcept {
+    if (text.empty()) return std::nullopt;
+    std::uint64_t val = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') return std::nullopt;
+        val = val * 10 + static_cast<std::uint64_t>(ch - '0');
+        if (val > 4'000'000ULL) return std::nullopt;
+    }
+    return val == 0 ? std::nullopt : std::optional<std::uint32_t>(static_cast<std::uint32_t>(val));
 }
 
 StringResource ValidationErrorFor(ps::SessionProtocol p) noexcept {
@@ -59,11 +60,13 @@ StringResource ValidationErrorFor(ps::SessionProtocol p) noexcept {
 bool ValidateDialogForm(const QuickConnectForm& f) {
     switch (f.protocol) {
         case ps::SessionProtocol::Serial:
-            return pt::ValidateSerialConfig(BuildSerialConfigFromForm(f)).ok;
+            return ParsePositiveBaud(f.serial_baud_input.text).has_value() &&
+                   pt::ValidateSerialConfig(BuildSerialConfigFromForm(f)).ok;
         case ps::SessionProtocol::Telnet:
         case ps::SessionProtocol::RawTcp:
         case ps::SessionProtocol::TlsTcp:
-            return pt::ValidateTcpConfig(BuildTcpConfigFromForm(f)).ok;
+            return !f.tcp_host.text.empty() && ParsePortOrDefault(f.tcp_port.text, 0) != 0 &&
+                   pt::ValidateTcpConfig(BuildTcpConfigFromForm(f)).ok;
         case ps::SessionProtocol::UnixSocket:
             return pt::ValidateUnixSocketConfig(BuildUnixConfigFromForm(f)).ok;
         case ps::SessionProtocol::Container:
@@ -72,7 +75,8 @@ bool ValidateDialogForm(const QuickConnectForm& f) {
             return pt::ValidateWslConfig(BuildWslConfigFromForm(f)).ok;
         case ps::SessionProtocol::Sftp:
         case ps::SessionProtocol::Ssh:
-            return !f.host.text.empty() && !f.username.text.empty();
+            return !f.host.text.empty() && !f.username.text.empty() &&
+                   ParsePortOrDefault(f.port.text, 0) != 0;
     }
     return false;
 }
@@ -84,8 +88,8 @@ struct ProtoChoice {
     std::string_view default_port;
 };
 
-const std::array<ProtoChoice, 9>& AllProtoChoices() {
-    static const std::array<ProtoChoice, 9> choices{{
+std::vector<ProtoChoice> VisibleProtoChoices(ps::SessionProtocol current_proto) {
+    std::vector<ProtoChoice> choices{
         {ps::SessionProtocol::Ssh, app::strings::proto_ssh, app::images::icon_connect, {}},
         {ps::SessionProtocol::Sftp, app::strings::proto_sftp, app::images::icon_sftp, {}},
         {ps::SessionProtocol::Serial, app::strings::proto_serial, app::images::icon_serial, {}},
@@ -94,8 +98,12 @@ const std::array<ProtoChoice, 9>& AllProtoChoices() {
         {ps::SessionProtocol::TlsTcp, app::strings::proto_tls, app::images::icon_lock, "443"},
         {ps::SessionProtocol::UnixSocket, app::strings::proto_unix, app::images::icon_socket, {}},
         {ps::SessionProtocol::Container, app::strings::proto_container, app::images::icon_container, {}},
-        {ps::SessionProtocol::Wsl, app::strings::proto_wsl, app::images::icon_terminal, {}},
-    }};
+    };
+    if constexpr (mcpplibs::os::is_windows) {
+        choices.push_back({ps::SessionProtocol::Wsl, app::strings::proto_wsl, app::images::icon_terminal, {}});
+    } else if (current_proto == ps::SessionProtocol::Wsl) {
+        choices.push_back({ps::SessionProtocol::Wsl, app::strings::proto_wsl, app::images::icon_terminal, {}});
+    }
     return choices;
 }
 
@@ -121,9 +129,9 @@ View SessionDialogContent(
     const State<std::vector<std::string>> wsl_distros = UseState(std::vector<std::string>{});
     struct DraftTunnelForm {
         pssh::TunnelKind kind = pssh::TunnelKind::LocalForward;
-        TextEditingValue listen_port{.text = "8080"};
-        TextEditingValue target_host{.text = "127.0.0.1"};
-        TextEditingValue target_port{.text = "80"};
+        TextEditingValue listen_port = TextEditingValue::FromText("8080");
+        TextEditingValue target_host = TextEditingValue::FromText("127.0.0.1");
+        TextEditingValue target_port = TextEditingValue::FromText("80");
     };
     const State<DraftTunnelForm> draft_tunnel = UseState(DraftTunnelForm{});
     const DraftTunnelForm& tun_draft = draft_tunnel;
@@ -133,7 +141,7 @@ View SessionDialogContent(
 
     Lifecycle([proto, tasks, serial_ports, containers, wsl_distros] {
         if (proto == ps::SessionProtocol::Serial) {
-            serial_ports = pt::DiscoverSerialPorts();
+            tasks.Launch([serial_ports]() -> Task<void> { co_await RefreshSerialPortsAsync(serial_ports); });
         } else if (proto == ps::SessionProtocol::Container) {
             tasks.Launch([containers]() -> Task<void> { co_await RefreshContainersAsync(containers); });
         } else if (proto == ps::SessionProtocol::Wsl) {
@@ -143,8 +151,9 @@ View SessionDialogContent(
     }, proto);
 
     const std::vector<ps::SavedHost>& hosts = saved_hosts;
-    const std::string form_target_id =
-        ps::MakeHostId(form.host.text, ParsePortOrDefault(form.port.text), form.username.text);
+    const std::string form_target_id = form.editing_host_id.empty()
+        ? ps::MakeHostId(form.host.text, ParsePortOrDefault(form.port.text), form.username.text)
+        : form.editing_host_id;
 
     struct JumpOption {
         std::string id;
@@ -221,7 +230,9 @@ View SessionDialogContent(
 
     const std::size_t auth_idx = form.auth == pssh::AuthMethod::PublicKey
         ? 1U
-        : (form.auth == pssh::AuthMethod::Password ? 2U : 0U);
+        : (form.auth == pssh::AuthMethod::Password
+               ? 2U
+               : (form.auth == pssh::AuthMethod::KeyboardInteractive ? 3U : 0U));
 
     View ssh_fields = Column {
         TextField(form.host)
@@ -240,12 +251,14 @@ View SessionDialogContent(
                 SegmentedButtonItem(app::strings::auth_auto),
                 SegmentedButtonItem(app::images::icon_key, app::strings::auth_key),
                 SegmentedButtonItem(app::images::icon_lock, app::strings::auth_password),
+                SegmentedButtonItem(app::strings::auth_kbdint),
             },
             auth_idx)
             .OnChanged([form_state](std::size_t idx) {
                 form_state.Update([idx](QuickConnectForm& f) {
                     if (idx == 1U) f.auth = pssh::AuthMethod::PublicKey;
                     else if (idx == 2U) f.auth = pssh::AuthMethod::Password;
+                    else if (idx == 3U) f.auth = pssh::AuthMethod::KeyboardInteractive;
                     else f.auth = pssh::AuthMethod::Auto;
                 });
             }),
@@ -274,7 +287,7 @@ View SessionDialogContent(
                             if (const auto local = picked->AsFile(); local.has_value()) {
                                 const std::string path = mcpplibs::os::fs::utf8(local->Path());
                                 form_state.Update([path](QuickConnectForm& f) {
-                                    f.private_key_path.text = path;
+                                    f.private_key_path = TextEditingValue::FromText(path);
                                 });
                             }
                         }
@@ -286,7 +299,7 @@ View SessionDialogContent(
                     if (!on_pick_key) return;
                     on_pick_key([form_state](std::string path) {
                         form_state.Update([path = std::move(path)](QuickConnectForm& f) {
-                            f.private_key_path.text = path;
+                            f.private_key_path = TextEditingValue::FromText(path);
                         });
                     });
                 }),
@@ -388,7 +401,9 @@ View SessionDialogContent(
                 .OnChanged([form_state, show_required_error, path = p.path](bool on) {
                     if (!on) return;
                     show_required_error = false;
-                    form_state.Update([path](QuickConnectForm& f) { f.serial_port.text = path; });
+                    form_state.Update([path](QuickConnectForm& f) {
+                        f.serial_port = TextEditingValue::FromText(path);
+                    });
                 }));
     }
     std::vector<View> baud_chips;
@@ -397,9 +412,20 @@ View SessionDialogContent(
             Chip(std::to_string(baud), form.serial_baud == baud)
                 .Key("baud:" + std::to_string(baud))
                 .OnChanged([form_state, baud](bool on) {
-                    if (on) form_state.Update([baud](QuickConnectForm& f) { f.serial_baud = baud; });
+                    if (!on) return;
+                    form_state.Update([baud](QuickConnectForm& f) {
+                        f.serial_baud = baud;
+                        f.serial_baud_input = TextEditingValue::FromText(std::to_string(baud));
+                    });
                 }));
     }
+    const std::size_t databits_idx =
+        (form.serial_data_bits >= 5 && form.serial_data_bits <= 8)
+            ? static_cast<std::size_t>(form.serial_data_bits - 5)
+            : 3U;
+    const std::size_t stopbits_idx = form.serial_stop_bits == pt::SerialStopBits::OnePointFive
+        ? 1U
+        : (form.serial_stop_bits == pt::SerialStopBits::Two ? 2U : 0U);
     const std::size_t parity_idx = form.serial_parity == pt::SerialParity::Odd
         ? 1U
         : (form.serial_parity == pt::SerialParity::Even ? 2U : 0U);
@@ -419,7 +445,9 @@ View SessionDialogContent(
                 .With(Grow(1.0F)),
             IconButton(app::images::icon_refresh, app::strings::serial_refresh_ports)
                 .With(Tooltip(app::strings::serial_refresh_ports))
-                .OnClick([serial_ports] { serial_ports = pt::DiscoverSerialPorts(); }),
+                .OnClick([tasks, serial_ports] {
+                    tasks.Launch([serial_ports]() -> Task<void> { co_await RefreshSerialPortsAsync(serial_ports); });
+                }),
         }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
         port_chips.empty()
             ? View(Text(app::strings::serial_no_ports)
@@ -427,6 +455,35 @@ View SessionDialogContent(
             : Flow(std::move(port_chips)).With(Spacing(4.0F)),
         Text(app::strings::field_serial_baud, TextRole::Label),
         Flow(std::move(baud_chips)).With(Spacing(4.0F)),
+        TextField(form.serial_baud_input)
+            .Placeholder(app::strings::field_serial_custom_baud)
+            .Variant(TextFieldVariant::Outlined)
+            .OnChanged([form_state](const TextEditingValue& v) {
+                form_state.Update([v](QuickConnectForm& f) {
+                    f.serial_baud_input = v;
+                    f.serial_baud = ParsePositiveBaud(v.text).value_or(0);
+                });
+            }),
+        Text(app::strings::field_serial_databits, TextRole::Label),
+        SegmentedButton(
+            std::vector<StringVariant>{"5", "6", "7", "8"},
+            databits_idx)
+            .OnChanged([form_state](std::size_t idx) {
+                form_state.Update([idx](QuickConnectForm& f) {
+                    f.serial_data_bits = static_cast<std::uint8_t>(std::min<std::size_t>(idx, 3U) + 5U);
+                });
+            }),
+        Text(app::strings::field_serial_stopbits, TextRole::Label),
+        SegmentedButton(
+            std::vector<StringVariant>{"1", "1.5", "2"},
+            stopbits_idx)
+            .OnChanged([form_state](std::size_t idx) {
+                form_state.Update([idx](QuickConnectForm& f) {
+                    if (idx == 1U) f.serial_stop_bits = pt::SerialStopBits::OnePointFive;
+                    else if (idx == 2U) f.serial_stop_bits = pt::SerialStopBits::Two;
+                    else f.serial_stop_bits = pt::SerialStopBits::One;
+                });
+            }),
         Text(app::strings::field_serial_parity, TextRole::Label),
         SegmentedButton(
             std::vector<StringVariant>{
@@ -486,6 +543,12 @@ View SessionDialogContent(
                 })
                 .With(Frame{.width = 88.0F}),
         }.With(Spacing(theme.spacing.small)),
+        proto == ps::SessionProtocol::TlsTcp
+            ? View(Switch(app::strings::tls_strict_verify, form.tcp_strict_tls)
+                       .OnChanged([form_state](bool on) {
+                           form_state.Update([on](QuickConnectForm& f) { f.tcp_strict_tls = on; });
+                       }))
+            : View{},
         Switch(app::strings::serial_local_echo, form.tcp_local_echo)
             .OnChanged([form_state](bool on) {
                 form_state.Update([on](QuickConnectForm& f) { f.tcp_local_echo = on; });
@@ -527,8 +590,8 @@ View SessionDialogContent(
                     show_required_error = false;
                     form_state.Update([c](QuickConnectForm& f) {
                         f.container_runtime = c.runtime;
-                        f.container_name.text = c.name;
-                        if (f.name.text.empty()) f.name.text = c.name;
+                        f.container_name = TextEditingValue::FromText(c.name);
+                        if (f.name.text.empty()) f.name = TextEditingValue::FromText(c.name);
                     });
                 }));
     }
@@ -577,8 +640,8 @@ View SessionDialogContent(
                     if (!on) return;
                     show_required_error = false;
                     form_state.Update([distro](QuickConnectForm& f) {
-                        f.wsl_distro.text = distro;
-                        if (f.name.text.empty()) f.name.text = distro;
+                        f.wsl_distro = TextEditingValue::FromText(distro);
+                        if (f.name.text.empty()) f.name = TextEditingValue::FromText(distro);
                     });
                 }));
     }
@@ -625,7 +688,7 @@ View SessionDialogContent(
         return std::move(ssh_fields).Key("ssh_fields");
     }();
 
-    const auto& proto_choices = AllProtoChoices();
+    const std::vector<ProtoChoice> proto_choices = VisibleProtoChoices(proto);
     std::size_t proto_idx = 0;
     for (std::size_t i = 0; i < proto_choices.size(); ++i) {
         if (proto_choices[i].proto == proto) {
@@ -636,7 +699,7 @@ View SessionDialogContent(
 
     View body_content = Column {
         Select(
-            std::vector<ProtoChoice>(proto_choices.begin(), proto_choices.end()),
+            proto_choices,
             proto_idx,
             [](const ProtoChoice& choice) {
                 const std::string label = UseString(choice.label);
@@ -649,14 +712,14 @@ View SessionDialogContent(
                     Semantics{.label = label})
                  .Key(static_cast<int>(choice.proto));
             })
-            .OnChanged([form_state, show_required_error, &proto_choices](std::size_t idx) {
+            .OnChanged([form_state, show_required_error, proto_choices](std::size_t idx) {
                 if (idx >= proto_choices.size()) return;
                 const auto& chosen = proto_choices[idx];
                 show_required_error = false;
                 form_state.Update([chosen](QuickConnectForm& f) {
                     f.protocol = chosen.proto;
                     if (!chosen.default_port.empty()) {
-                        f.tcp_port.text = std::string(chosen.default_port);
+                        f.tcp_port = TextEditingValue::FromText(std::string(chosen.default_port));
                         f.tcp_local_echo = (chosen.proto == ps::SessionProtocol::RawTcp);
                         f.tcp_crlf = true;
                     }

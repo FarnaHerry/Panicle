@@ -156,3 +156,37 @@ UTest workspace_local_extensions{"WorkspaceTabs tracks UnixSocket, Container, an
     expect(!ws.Find(sftp_id)->ssh_config->open_terminal_channel);
     expect(eq(ws.ActiveTab()->id, sftp_id));
 }};
+
+UTest workspace_cancel_hooks_on_removal{"WorkspaceTabs carries cancel callbacks and tab IDs in RemovedSessions", [] {
+    ps::WorkspaceTabs ws;
+    int cancelled = 0;
+    const auto t1 = ws.AppendTab(ps::SessionKind::Ssh, "t1", true);
+    const auto t2 = ws.AppendTab(ps::SessionKind::Ssh, "t2", true);
+    const auto t3 = ws.AppendTab(ps::SessionKind::Ssh, "t3", true);
+    ws.Find(t1)->cancel_connect = [&] { ++cancelled; };
+    ws.Find(t2)->cancel_connect = [&] { ++cancelled; };
+    ws.Find(t3)->cancel_connect = [&] { ++cancelled; };
+
+    const auto r1 = ws.RemoveTab(t2);
+    expect(eq(r1.removed_tabs.size(), std::size_t{1}));
+    expect(eq(r1.removed_tabs[0].id, t2));
+    if (r1.removed_tabs[0].cancel_connect) r1.removed_tabs[0].cancel_connect();
+    expect(eq(cancelled, 1));
+
+    const auto r2 = ws.RemoveOtherTabs(t1);
+    expect(eq(r2.removed_tabs.size(), std::size_t{1}));
+    expect(eq(r2.removed_tabs[0].id, t3));
+    if (r2.removed_tabs[0].cancel_connect) r2.removed_tabs[0].cancel_connect();
+    expect(eq(cancelled, 2));
+
+    const auto t4 = ws.AppendTab(ps::SessionKind::Ssh, "t4", true);
+    const auto t5 = ws.AppendTab(ps::SessionKind::Ssh, "t5", true);
+    ws.Find(t4)->cancel_connect = [&] { ++cancelled; };
+    ws.Find(t5)->cancel_connect = [&] { ++cancelled; };
+    const auto r3 = ws.RemoveTabsToRight(t1);
+    expect(eq(r3.removed_tabs.size(), std::size_t{2}));
+    for (const auto& entry : r3.removed_tabs) {
+        if (entry.cancel_connect) entry.cancel_connect();
+    }
+    expect(eq(cancelled, 4));
+}};

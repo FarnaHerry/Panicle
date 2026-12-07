@@ -19,15 +19,26 @@ export struct JumpTunnel {
 
 export struct ActiveTunnelChannel {
     virtual ~ActiveTunnelChannel() = default;
-    virtual void Pump() = 0;
+    virtual int Pump() = 0;
     virtual void CloseSync() = 0;
     virtual bool WantsSessionRead() const noexcept = 0;
     virtual bool IsClosed() const noexcept = 0;
 };
 
+export struct QueuedSftpTask {
+    std::function<bool()> run;
+    std::function<void(huxerui::terminal::TerminalError)> fail;
+};
+
+export struct QueuedTunnelOpenTask {
+    std::function<bool()> run;
+    std::function<void()> cancel;
+};
+
 export using WorkGuard = decltype(asio::make_work_guard(std::declval<asio::io_context&>()));
 
 export struct PendingRead {
+    std::uint64_t id = 0;
     std::size_t max_bytes = 0;
     huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<huxerui::terminal::TerminalRead>> done;
 };
@@ -53,39 +64,69 @@ export struct SshConnectionState : public std::enable_shared_from_this<SshConnec
     OpaqueSftp* sftp = nullptr;
     std::thread worker;
 
+    std::mutex worker_mutex;
+    std::condition_variable worker_cv;
+    bool worker_exited = false;
+    bool accepting_posts = true;
+
     std::atomic<bool> cancelled{false};
+    std::atomic<bool> session_closed{false};
     bool terminal_closed = false;
     bool sftp_closed = false;
-    bool session_closed = false;
     bool wait_read_armed = false;
     bool wait_write_armed = false;
+    std::uint64_t next_read_id = 1;
 
     std::optional<PendingRead> pending_read;
     std::deque<PendingWrite> pending_writes;
     std::optional<PendingResize> pending_resize;
-    std::optional<huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<void>>> pending_terminal_close;
-    std::optional<huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<void>>> pending_sftp_close;
-    std::deque<std::function<bool()>> sftp_tasks;
-    std::deque<std::function<bool()>> tunnel_open_tasks;
+    std::deque<QueuedSftpTask> sftp_tasks;
+    std::deque<QueuedTunnelOpenTask> tunnel_open_tasks;
     std::vector<std::shared_ptr<ActiveTunnelChannel>> forward_channels;
     std::size_t active_tunnel_listeners = 0;
-    std::function<void()> on_tunnels_shutdown;
+    std::function<void(bool)> on_tunnels_shutdown;
     std::vector<std::shared_ptr<JumpTunnel>> jump_tunnels;
 
     SshConnectionState();
     ~SshConnectionState();
 
     void StartWorker();
+
+    template <class Fn>
+    bool PostToWorker(Fn&& fn) {
+        std::lock_guard lock(worker_mutex);
+        if (!accepting_posts || worker_exited || io.stopped()) {
+            return false;
+        }
+        asio::post(io, std::forward<Fn>(fn));
+        return true;
+    }
+
+    template <class Fn>
+    void PostToWorkerOrRunStopped(Fn&& fn) {
+        {
+            std::lock_guard lock(worker_mutex);
+            if (accepting_posts && !worker_exited && !io.stopped()) {
+                asio::post(io, [task = std::forward<Fn>(fn)]() mutable { task(true); });
+                return;
+            }
+        }
+        fn(false);
+    }
+
     void ShutdownSync();
+    void CloseAllResourcesOnWorker(const huxerui::terminal::TerminalError& err);
     void FreeChannel();
     void FreeSftp();
     void FreeSessionAndSocket();
-    void SettlePendingTerminalAsClosed(std::string_view reason);
+    void SettlePendingTerminal(const huxerui::terminal::TerminalError& err);
+    void FailQueuedSftpTasks(const huxerui::terminal::TerminalError& err);
+    void CancelQueuedTunnelTasks();
     void BeginTerminalCloseOnWorker();
     void BeginSftpCloseOnWorker();
     void MaybeCloseSessionIfIdle();
     void FailAll(huxerui::terminal::TerminalErrorCode code, std::string message);
-    void ArmSocketWaits();
+    void ArmSocketWaits(int extra_block_dirs = 0);
     void Pump();
 };
 

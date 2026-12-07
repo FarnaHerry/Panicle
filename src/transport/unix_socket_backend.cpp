@@ -24,8 +24,16 @@ ValidationResult ValidateUnixSocketConfig(const UnixSocketConfig& config) {
     if (config.socket_path.empty()) {
         return {.ok = false, .error = "Socket path cannot be empty"};
     }
-    if (config.socket_path.size() >= 107) {
-        return {.ok = false, .error = "Socket path exceeds 107-byte AF_UNIX limit"};
+#if defined(__APPLE__)
+    constexpr std::size_t kMaxUnixPath = 104;
+#else
+    constexpr std::size_t kMaxUnixPath = 107;
+#endif
+    if (config.socket_path.size() >= kMaxUnixPath) {
+        return {
+            .ok = false,
+            .error = "Socket path exceeds " + std::to_string(kMaxUnixPath) + "-byte AF_UNIX limit",
+        };
     }
     return {.ok = true};
 }
@@ -61,24 +69,87 @@ struct QueuedUnixWrite {
     std::function<void(std::error_code, std::size_t)> on_done;
 };
 
+struct UnixWriteState : std::enable_shared_from_this<UnixWriteState> {
+    std::shared_ptr<UnixSocketOwner> owner;
+    std::deque<QueuedUnixWrite> write_queue;
+    bool writing = false;
+    bool closed = false;
+
+    explicit UnixWriteState(std::shared_ptr<UnixSocketOwner> in_owner) : owner(std::move(in_owner)) {}
+
+    void FailRemaining(std::error_code ec) {
+        while (!write_queue.empty()) {
+            auto q = std::move(write_queue.front());
+            write_queue.pop_front();
+            if (q.on_done) q.on_done(ec, 0);
+        }
+    }
+
+    void Flush() {
+        if (closed || writing || write_queue.empty()) return;
+        writing = true;
+        auto item = std::make_shared<QueuedUnixWrite>(std::move(write_queue.front()));
+        write_queue.pop_front();
+        std::weak_ptr<UnixWriteState> weak = shared_from_this();
+        asio::async_write(
+            owner->sock,
+            asio::buffer(item->data.data(), item->data.size()),
+            [weak, item](const asio::error_code& ec, std::size_t n) {
+                const auto self = weak.lock();
+                if (!self) {
+                    if (item->on_done) {
+                        item->on_done(std::make_error_code(std::errc::operation_canceled), 0);
+                    }
+                    return;
+                }
+                self->writing = false;
+                if (ec) {
+                    self->FailRemaining(ec);
+                    if (item->on_done) item->on_done(ec, n);
+                    return;
+                }
+                if (item->on_done) item->on_done(ec, n);
+                if (!self->closed) self->Flush();
+            });
+    }
+};
+
 class UnixSocketAdapter final : public detail::ByteStreamAdapter {
 public:
     explicit UnixSocketAdapter(std::shared_ptr<UnixSocketOwner> owner)
-        : owner_(std::move(owner)) {
+        : owner_(std::move(owner)),
+          write_state_(std::make_shared<UnixWriteState>(owner_)) {
         owner_->io.restart();
         owner_->work.emplace(asio::make_work_guard(owner_->io));
         worker_ = std::thread([o = owner_] { o->io.run(); });
     }
 
     ~UnixSocketAdapter() override {
-        CloseSync();
-        if (owner_) owner_->StopIo();
+        auto owner = owner_;
+        auto ws = write_state_;
         if (worker_.joinable()) {
             if (worker_.get_id() == std::this_thread::get_id()) {
+                CloseSync();
+                if (owner) owner->StopIo();
                 worker_.detach();
             } else {
+                if (owner) {
+                    asio::post(owner->io, [owner, ws] {
+                        ws->closed = true;
+                        asio::error_code ec;
+                        if (owner->sock.is_open()) {
+                            owner->sock.shutdown(asio::local::stream_protocol::socket::shutdown_both, ec);
+                            owner->sock.close(ec);
+                        }
+                        ws->FailRemaining(std::make_error_code(std::errc::operation_canceled));
+                        owner->StopIo();
+                    });
+                }
                 worker_.join();
             }
+        } else {
+            CloseSync();
+            if (owner) owner->StopIo();
         }
     }
 
@@ -92,55 +163,42 @@ public:
         owner_->sock.async_read_some(
             asio::buffer(buffer.data(), buffer.size()),
             [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
-                cb(ec, n);
+                if (ec == asio::error::eof) {
+                    cb(detail::StreamEofError(), n);
+                } else {
+                    cb(ec, n);
+                }
             });
     }
 
     void AsyncWrite(
         std::span<const std::byte> data,
         std::function<void(std::error_code, std::size_t)> on_done) override {
-        write_queue_.push_back(QueuedUnixWrite{
+        if (write_state_->closed) {
+            if (on_done) on_done(std::make_error_code(std::errc::operation_canceled), 0);
+            return;
+        }
+        write_state_->write_queue.push_back(QueuedUnixWrite{
             .data = {data.begin(), data.end()},
             .on_done = std::move(on_done),
         });
-        FlushWriteQueue();
+        write_state_->Flush();
     }
 
     void CloseSync() override {
-        closed_ = true;
+        write_state_->closed = true;
         asio::error_code ec;
         if (owner_->sock.is_open()) {
             owner_->sock.shutdown(asio::local::stream_protocol::socket::shutdown_both, ec);
             owner_->sock.close(ec);
         }
-        while (!write_queue_.empty()) {
-            auto q = std::move(write_queue_.front());
-            write_queue_.pop_front();
-            if (q.on_done) q.on_done(std::make_error_code(std::errc::operation_canceled), 0);
-        }
+        write_state_->FailRemaining(std::make_error_code(std::errc::operation_canceled));
     }
 
 private:
-    void FlushWriteQueue() {
-        if (closed_ || writing_ || write_queue_.empty()) return;
-        writing_ = true;
-        auto item = std::make_shared<QueuedUnixWrite>(std::move(write_queue_.front()));
-        write_queue_.pop_front();
-        asio::async_write(
-            owner_->sock,
-            asio::buffer(item->data.data(), item->data.size()),
-            [this, item](const asio::error_code& ec, std::size_t n) {
-                writing_ = false;
-                if (item->on_done) item->on_done(ec, n);
-                if (!ec && !closed_) FlushWriteQueue();
-            });
-    }
-
     std::shared_ptr<UnixSocketOwner> owner_;
+    std::shared_ptr<UnixWriteState> write_state_;
     std::thread worker_;
-    std::deque<QueuedUnixWrite> write_queue_;
-    bool writing_ = false;
-    bool closed_ = false;
 };
 
 #endif // defined(ASIO_HAS_LOCAL_SOCKETS)

@@ -76,6 +76,9 @@ Socks5RequestResult ParseSocks5ConnectRequest(std::span<const std::byte> data) {
     if (U8(data[1]) != kSocksCmdConnect) {
         return {.complete = true, .ok = false, .reply_code = 0x07, .consumed = 4, .error = "Unsupported SOCKS5 command"};
     }
+    if (U8(data[2]) != 0x00) {
+        return {.complete = true, .ok = false, .reply_code = 0x01, .consumed = 4, .error = "Invalid SOCKS5 reserved byte"};
+    }
     const std::uint8_t atyp = U8(data[3]);
     std::string host;
     std::size_t offset = 4;
@@ -94,6 +97,9 @@ Socks5RequestResult ParseSocks5ConnectRequest(std::span<const std::byte> data) {
         }
         if (data.size() < offset + len + 2) return {};
         host.assign(reinterpret_cast<const char*>(data.data() + offset), len);
+        if (host.find('\0') != std::string::npos) {
+            return {.complete = true, .ok = false, .reply_code = 0x01, .consumed = offset + len + 2, .error = "SOCKS5 domain contains NUL byte"};
+        }
         offset += len;
     } else if (atyp == kSocksAtypIpv6) {
         if (data.size() < offset + 16 + 2) return {};
@@ -109,6 +115,9 @@ Socks5RequestResult ParseSocks5ConnectRequest(std::span<const std::byte> data) {
         (static_cast<std::uint16_t>(U8(data[offset])) << 8U) |
         static_cast<std::uint16_t>(U8(data[offset + 1])));
     offset += 2;
+    if (port == 0) {
+        return {.complete = true, .ok = false, .reply_code = 0x01, .consumed = offset, .error = "SOCKS5 destination port must be non-zero"};
+    }
     return {
         .complete = true,
         .ok = true,

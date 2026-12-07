@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 import std;
 import mcpplibs.mtest;
 import paniterm.log;
@@ -115,5 +119,39 @@ UTest log_thread_safety{"Logger handles concurrent writes without interleaving l
     }
     expect(eq(lines, std::size_t{100}));
 
+    std::filesystem::remove_all(logs_dir, ec);
+}};
+
+UTest log_retention_and_permissions{"Logger prunes old rotated files and creates 0600 files on POSIX", [] {
+    const auto suffix = std::to_string(
+        static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto logs_dir = std::filesystem::temp_directory_path() / ("paniterm_test_logs_retain_" + suffix);
+    std::error_code ec;
+    std::filesystem::remove_all(logs_dir, ec);
+
+    {
+        plog::Logger logger(
+            plog::LogConfig{
+                .directory = logs_dir,
+                .max_file_bytes = 80,
+                .min_level = plog::LogLevel::Info,
+                .max_retained_files = 2,
+            },
+            [] { return MakeUtcTime(2026, 12, 7, 16); });
+        for (int i = 0; i < 6; ++i) {
+            logger.Info("retain", "0123456789abcdefghijklmnopqrstuvwxyz0123456789-" + std::to_string(i));
+        }
+#ifndef _WIN32
+        struct stat st{};
+        expect(eq(::stat(logger.CurrentFilePath().c_str(), &st), 0));
+        expect(eq(static_cast<unsigned int>(st.st_mode & 0777U), 0600U));
+#endif
+    }
+
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(logs_dir, ec)) {
+        if (entry.is_regular_file(ec)) ++count;
+    }
+    expect(eq(count, std::size_t{2}));
     std::filesystem::remove_all(logs_dir, ec);
 }};

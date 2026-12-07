@@ -19,12 +19,13 @@ namespace plog = paniterm::log;
 namespace paniterm::ui {
 
 export struct QuickConnectForm {
+    std::string editing_host_id;
     ps::SessionProtocol protocol = ps::SessionProtocol::Ssh;
     TextEditingValue name;
     TextEditingValue group;
-    TextEditingValue host{.text = "127.0.0.1"};
-    TextEditingValue port{.text = "22"};
-    TextEditingValue username{.text = "root"};
+    TextEditingValue host = TextEditingValue::FromText("127.0.0.1");
+    TextEditingValue port = TextEditingValue::FromText("22");
+    TextEditingValue username = TextEditingValue::FromText("root");
     pssh::AuthMethod auth = pssh::AuthMethod::Auto;
     TextEditingValue private_key_path;
     TextEditingValue passphrase;
@@ -34,23 +35,24 @@ export struct QuickConnectForm {
     std::vector<pssh::SshTunnelRule> tunnels;
     TextEditingValue serial_port;
     std::uint32_t serial_baud = 115200;
+    TextEditingValue serial_baud_input = TextEditingValue::FromText("115200");
     std::uint8_t serial_data_bits = 8;
     pt::SerialParity serial_parity = pt::SerialParity::None;
     pt::SerialStopBits serial_stop_bits = pt::SerialStopBits::One;
     pt::SerialFlowControl serial_flow = pt::SerialFlowControl::None;
     bool serial_local_echo = false;
     bool serial_crlf = false;
-    TextEditingValue tcp_host{.text = "127.0.0.1"};
-    TextEditingValue tcp_port{.text = "23"};
+    TextEditingValue tcp_host = TextEditingValue::FromText("127.0.0.1");
+    TextEditingValue tcp_port = TextEditingValue::FromText("23");
     bool tcp_local_echo = false;
     bool tcp_crlf = true;
     bool tcp_strict_tls = true;
-    TextEditingValue unix_socket_path{.text = "/run/docker.sock"};
+    TextEditingValue unix_socket_path = TextEditingValue::FromText("/run/docker.sock");
     bool unix_local_echo = false;
     bool unix_crlf = true;
     pt::ContainerRuntime container_runtime = pt::ContainerRuntime::Docker;
     TextEditingValue container_name;
-    TextEditingValue container_shell{.text = "/bin/sh"};
+    TextEditingValue container_shell = TextEditingValue::FromText("/bin/sh");
     TextEditingValue wsl_distro;
     TextEditingValue wsl_user;
 };
@@ -148,10 +150,11 @@ export pt::WslConfig BuildWslConfigFromForm(const QuickConnectForm& f) {
 }
 
 export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
+    const std::string resolved_id = f.editing_host_id.empty() ? ps::MakeUniqueHostId() : f.editing_host_id;
     if (f.protocol == ps::SessionProtocol::Serial) {
         pt::SerialConfig sc = BuildSerialConfigFromForm(f);
         return ps::SavedHost{
-            .id = ps::MakeSerialHostId(sc.port_name),
+            .id = resolved_id,
             .protocol = ps::SessionProtocol::Serial,
             .name = f.name.text.empty() ? sc.port_name : f.name.text,
             .group = f.group.text,
@@ -161,7 +164,7 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     if (IsTcpProto(f.protocol)) {
         pt::TcpConfig tc = BuildTcpConfigFromForm(f);
         return ps::SavedHost{
-            .id = ps::MakeTcpHostId(f.protocol, tc.host, tc.port),
+            .id = resolved_id,
             .protocol = f.protocol,
             .name = f.name.text.empty() ? (tc.host + ":" + std::to_string(tc.port)) : f.name.text,
             .group = f.group.text,
@@ -173,7 +176,7 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     if (f.protocol == ps::SessionProtocol::UnixSocket) {
         pt::UnixSocketConfig uc = BuildUnixConfigFromForm(f);
         return ps::SavedHost{
-            .id = ps::MakeUnixSocketHostId(uc.socket_path),
+            .id = resolved_id,
             .protocol = ps::SessionProtocol::UnixSocket,
             .name = f.name.text.empty() ? uc.socket_path : f.name.text,
             .group = f.group.text,
@@ -183,7 +186,7 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     if (f.protocol == ps::SessionProtocol::Container) {
         pt::ContainerConfig cc = BuildContainerConfigFromForm(f);
         return ps::SavedHost{
-            .id = ps::MakeContainerHostId(cc.runtime, cc.container_name),
+            .id = resolved_id,
             .protocol = ps::SessionProtocol::Container,
             .name = f.name.text.empty() ? cc.container_name : f.name.text,
             .group = f.group.text,
@@ -193,7 +196,7 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     if (f.protocol == ps::SessionProtocol::Wsl) {
         pt::WslConfig wc = BuildWslConfigFromForm(f);
         return ps::SavedHost{
-            .id = ps::MakeWslHostId(wc.distro),
+            .id = resolved_id,
             .protocol = ps::SessionProtocol::Wsl,
             .name = f.name.text.empty() ? wc.distro : f.name.text,
             .group = f.group.text,
@@ -203,9 +206,7 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     const std::uint16_t port = ParsePortOrDefault(f.port.text);
     const bool is_sftp = f.protocol == ps::SessionProtocol::Sftp;
     return ps::SavedHost{
-        .id = is_sftp
-            ? ps::MakeSftpHostId(f.host.text, port, f.username.text)
-            : ps::MakeHostId(f.host.text, port, f.username.text),
+        .id = resolved_id,
         .protocol = is_sftp ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
         .name = f.name.text.empty() ? (f.username.text + "@" + f.host.text) : f.name.text,
         .group = f.group.text,
@@ -224,11 +225,13 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
     if (h.protocol == ps::SessionProtocol::Serial && h.serial_config.has_value()) {
         const auto& sc = *h.serial_config;
         return QuickConnectForm{
+            .editing_host_id = h.id,
             .protocol = ps::SessionProtocol::Serial,
-            .name = TextEditingValue{.text = h.name},
-            .group = TextEditingValue{.text = h.group},
-            .serial_port = TextEditingValue{.text = sc.port_name},
+            .name = TextEditingValue::FromText(h.name),
+            .group = TextEditingValue::FromText(h.group),
+            .serial_port = TextEditingValue::FromText(sc.port_name),
             .serial_baud = sc.baud_rate,
+            .serial_baud_input = TextEditingValue::FromText(std::to_string(sc.baud_rate)),
             .serial_data_bits = sc.data_bits,
             .serial_parity = sc.parity,
             .serial_stop_bits = sc.stop_bits,
@@ -240,11 +243,12 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
     if (IsTcpProto(h.protocol) && h.tcp_config.has_value()) {
         const auto& tc = *h.tcp_config;
         return QuickConnectForm{
+            .editing_host_id = h.id,
             .protocol = h.protocol,
-            .name = TextEditingValue{.text = h.name},
-            .group = TextEditingValue{.text = h.group},
-            .tcp_host = TextEditingValue{.text = tc.host},
-            .tcp_port = TextEditingValue{.text = std::to_string(tc.port)},
+            .name = TextEditingValue::FromText(h.name),
+            .group = TextEditingValue::FromText(h.group),
+            .tcp_host = TextEditingValue::FromText(tc.host),
+            .tcp_port = TextEditingValue::FromText(std::to_string(tc.port)),
             .tcp_local_echo = tc.local_echo,
             .tcp_crlf = tc.crlf,
             .tcp_strict_tls = tc.strict_tls,
@@ -253,10 +257,11 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
     if (h.protocol == ps::SessionProtocol::UnixSocket && h.unix_socket_config.has_value()) {
         const auto& uc = *h.unix_socket_config;
         return QuickConnectForm{
+            .editing_host_id = h.id,
             .protocol = ps::SessionProtocol::UnixSocket,
-            .name = TextEditingValue{.text = h.name},
-            .group = TextEditingValue{.text = h.group},
-            .unix_socket_path = TextEditingValue{.text = uc.socket_path},
+            .name = TextEditingValue::FromText(h.name),
+            .group = TextEditingValue::FromText(h.group),
+            .unix_socket_path = TextEditingValue::FromText(uc.socket_path),
             .unix_local_echo = uc.local_echo,
             .unix_crlf = uc.crlf,
         };
@@ -264,36 +269,39 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
     if (h.protocol == ps::SessionProtocol::Container && h.container_config.has_value()) {
         const auto& cc = *h.container_config;
         return QuickConnectForm{
+            .editing_host_id = h.id,
             .protocol = ps::SessionProtocol::Container,
-            .name = TextEditingValue{.text = h.name},
-            .group = TextEditingValue{.text = h.group},
+            .name = TextEditingValue::FromText(h.name),
+            .group = TextEditingValue::FromText(h.group),
             .container_runtime = cc.runtime,
-            .container_name = TextEditingValue{.text = cc.container_name},
-            .container_shell = TextEditingValue{.text = cc.shell},
+            .container_name = TextEditingValue::FromText(cc.container_name),
+            .container_shell = TextEditingValue::FromText(cc.shell),
         };
     }
     if (h.protocol == ps::SessionProtocol::Wsl && h.wsl_config.has_value()) {
         const auto& wc = *h.wsl_config;
         return QuickConnectForm{
+            .editing_host_id = h.id,
             .protocol = ps::SessionProtocol::Wsl,
-            .name = TextEditingValue{.text = h.name},
-            .group = TextEditingValue{.text = h.group},
-            .wsl_distro = TextEditingValue{.text = wc.distro},
-            .wsl_user = TextEditingValue{.text = wc.login_account},
+            .name = TextEditingValue::FromText(h.name),
+            .group = TextEditingValue::FromText(h.group),
+            .wsl_distro = TextEditingValue::FromText(wc.distro),
+            .wsl_user = TextEditingValue::FromText(wc.login_account),
         };
     }
     return QuickConnectForm{
+        .editing_host_id = h.id,
         .protocol = (h.protocol == ps::SessionProtocol::Sftp)
             ? ps::SessionProtocol::Sftp
             : ps::SessionProtocol::Ssh,
-        .name = TextEditingValue{.text = h.name},
-        .group = TextEditingValue{.text = h.group},
-        .host = TextEditingValue{.text = h.host},
-        .port = TextEditingValue{.text = std::to_string(h.port)},
-        .username = TextEditingValue{.text = h.username},
+        .name = TextEditingValue::FromText(h.name),
+        .group = TextEditingValue::FromText(h.group),
+        .host = TextEditingValue::FromText(h.host),
+        .port = TextEditingValue::FromText(std::to_string(h.port)),
+        .username = TextEditingValue::FromText(h.username),
         .auth = h.auth,
-        .private_key_path = TextEditingValue{.text = h.private_key_path},
-        .default_remote_dir = TextEditingValue{.text = h.default_remote_dir},
+        .private_key_path = TextEditingValue::FromText(h.private_key_path),
+        .default_remote_dir = TextEditingValue::FromText(h.default_remote_dir),
         .jump_host_id = h.jump_host_id,
         .tunnels = h.tunnels,
     };
@@ -319,7 +327,9 @@ export ConnectRequest BuildConnectRequest(
     }
     const bool is_sftp = form.protocol == ps::SessionProtocol::Sftp;
     const std::uint16_t port = ParsePortOrDefault(form.port.text);
-    const std::string target_id = ps::MakeHostId(form.host.text, port, form.username.text);
+    const std::string target_id = form.editing_host_id.empty()
+        ? ps::MakeHostId(form.host.text, port, form.username.text)
+        : form.editing_host_id;
     pssh::HostConfig cfg{
         .host = form.host.text,
         .port = port,
@@ -471,7 +481,8 @@ export Task<bool> ConfirmTlsCertAsync(DialogHandle dialogs, pt::TlsCertChallenge
         challenge.host,
         challenge.port,
         challenge.subject.empty() ? std::string("-") : challenge.subject,
-        challenge.sha256_fingerprint.empty() ? std::string("-") : challenge.sha256_fingerprint);
+        challenge.sha256_fingerprint.empty() ? std::string("-") : challenge.sha256_fingerprint,
+        challenge.verify_error.empty() ? std::string("Untrusted certificate") : challenge.verify_error);
     const bool accepted = co_await ConfirmTrustDialogAsync(
         std::move(dialogs),
         StringVariant(app::strings::tlscert_title),
@@ -485,6 +496,69 @@ export Task<bool> ConfirmTlsCertAsync(DialogHandle dialogs, pt::TlsCertChallenge
         plog::LogWarn("tls", "Rejected TLS certificate for " + challenge.host + ":" + std::to_string(challenge.port));
     }
     co_return accepted;
+}
+
+[[huxerui::composable]]
+View PasswordPromptContent(
+    DialogContext ctx,
+    std::string target_label,
+    std::function<void(std::optional<std::string>)> finish) {
+    const State<TextEditingValue> pw_input = UseState(TextEditingValue{});
+    auto submit = [ctx, pw_input, finish] {
+        std::string secret = pw_input.Get().text;
+        (void)ctx.Dismiss();
+        finish(std::move(secret));
+    };
+    auto cancel = [ctx, finish] {
+        (void)ctx.Dismiss();
+        finish(std::nullopt);
+    };
+    return DialogScaffold(
+        DialogHeader(app::strings::prompt_auth_title, cancel),
+        Column {
+            Text(StringVariant::Format(app::strings::prompt_auth_body, target_label))
+                .Style({Font::System(13.0F), UseTheme().colors.on_surface_variant}),
+            TextField(pw_input.Get())
+                .Placeholder(app::strings::field_password)
+                .Variant(TextFieldVariant::Outlined)
+                .Secure(true)
+                .OnChanged([pw_input](const TextEditingValue& v) { pw_input = v; })
+                .OnSubmitted(submit),
+        }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+        DialogActionsBar({
+            ActionButton(app::strings::action_cancel, cancel, ActionTone::Secondary),
+            ActionButton(app::strings::action_confirm, submit, ActionTone::Primary),
+        }),
+        DialogSize::Compact);
+}
+
+export Task<std::optional<std::string>> PromptPasswordAsync(
+    DialogHandle dialogs,
+    std::string target_label) {
+    co_return co_await AwaitCallback<std::optional<std::string>>(
+        [dialogs, target_label = std::move(target_label)](
+            CallbackCompletion<std::optional<std::string>> done) mutable {
+            auto settled = std::make_shared<std::atomic<bool>>(false);
+            auto finish = [settled, done = std::move(done)](std::optional<std::string> secret) mutable {
+                if (!settled->exchange(true)) done.Complete(std::move(secret));
+            };
+            auto layer_id = std::make_shared<LayerId>();
+            *layer_id = dialogs.Show(
+                [target_label = std::move(target_label), finish](DialogContext ctx) -> View {
+                    return PasswordPromptContent(ctx, target_label, finish);
+                },
+                DialogOptions{
+                    .dismiss_on_outside_press = false,
+                    .dismiss_on_cancel = true,
+                    .on_dismiss_request = [dialogs, layer_id, finish]() mutable {
+                        (void)dialogs.Dismiss(*layer_id);
+                        finish(std::nullopt);
+                    },
+                });
+            return [dialogs, layer_id, settled] {
+                if (!settled->exchange(true)) (void)dialogs.Dismiss(*layer_id);
+            };
+        });
 }
 
 struct HostDisplaySummary {
@@ -593,7 +667,7 @@ export View ConnectSidebar(
         const HostDisplaySummary summary = DescribeSavedHost(h);
         auto launch_host = [saved_hosts, h, on_connect, on_edit_host] {
             if ((h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
-                h.auth == pssh::AuthMethod::Password) {
+                (h.auth == pssh::AuthMethod::Password || h.auth == pssh::AuthMethod::KeyboardInteractive)) {
                 if (on_edit_host) on_edit_host(h);
                 return;
             }

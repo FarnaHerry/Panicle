@@ -3,7 +3,11 @@ module;
 #include <cstdio>
 #include <ctime>
 #ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 module paniterm.log;
@@ -98,6 +102,30 @@ std::optional<std::uint32_t> ParsePartNumber(std::string_view filename, std::str
     return part == 0U ? std::nullopt : std::optional<std::uint32_t>(part);
 }
 
+struct ParsedLogFile {
+    std::string day;
+    std::uint32_t part = 0;
+    std::filesystem::path path;
+};
+
+std::optional<ParsedLogFile> ParseAnyLogFile(const std::filesystem::path& path) {
+    const std::string name = mcpplibs::os::fs::utf8(path.filename());
+    if (!name.starts_with("paniterm-") || !name.ends_with(".log") || name.size() < 23) {
+        return std::nullopt;
+    }
+    const std::string_view day(name.data() + 9, 10);
+    for (std::size_t i = 0; i < 10; ++i) {
+        if (i == 4 || i == 7) {
+            if (day[i] != '-') return std::nullopt;
+        } else if (day[i] < '0' || day[i] > '9') {
+            return std::nullopt;
+        }
+    }
+    const auto part = ParsePartNumber(name, day);
+    if (!part.has_value()) return std::nullopt;
+    return ParsedLogFile{.day = std::string(day), .part = *part, .path = path};
+}
+
 } // namespace
 
 std::filesystem::path DefaultLogsDirectory() {
@@ -139,37 +167,109 @@ struct Logger::Impl {
     std::atomic<LogLevel> min_level{LogLevel::Info};
     std::atomic<std::uintmax_t> max_file_bytes{5ULL * 1024ULL * 1024ULL};
 
+#ifdef _WIN32
     std::ofstream stream;
+#else
+    int fd = -1;
+#endif
     std::string current_day;
     std::uint32_t current_part = 0;
     std::filesystem::path current_path;
     std::uintmax_t current_bytes = 0;
 
+    ~Impl() {
+        CloseFileLocked();
+    }
+
+    void CloseFileLocked() noexcept {
+#ifdef _WIN32
+        stream.close();
+        stream.clear();
+#else
+        if (fd >= 0) {
+            (void)::close(fd);
+            fd = -1;
+        }
+#endif
+    }
+
+    bool IsOpenLocked() const noexcept {
+#ifdef _WIN32
+        return stream.is_open();
+#else
+        return fd >= 0;
+#endif
+    }
+
     std::chrono::system_clock::time_point Now() const {
         return clock ? clock() : std::chrono::system_clock::now();
+    }
+
+    void PruneOldLogsLocked() const {
+        if (config.max_retained_files == 0 || config.directory.empty()) return;
+        std::vector<ParsedLogFile> files;
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(config.directory, ec)) {
+            if (ec) break;
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
+            if (auto parsed = ParseAnyLogFile(entry.path()); parsed.has_value()) {
+                files.push_back(std::move(*parsed));
+            }
+        }
+        if (files.size() <= config.max_retained_files) return;
+        std::ranges::sort(files, [](const ParsedLogFile& a, const ParsedLogFile& b) {
+            if (a.day != b.day) return a.day > b.day;
+            return a.part > b.part;
+        });
+        for (std::size_t i = config.max_retained_files; i < files.size(); ++i) {
+            if (files[i].path == current_path) continue;
+            std::error_code rm_ec;
+            std::filesystem::remove(files[i].path, rm_ec);
+        }
     }
 
     bool OpenPartLocked(const std::filesystem::path& path, const std::string& day, std::uint32_t part) {
         std::error_code ec;
         if (!config.directory.empty()) {
-            std::filesystem::create_directories(config.directory, ec);
+            const bool created = std::filesystem::create_directories(config.directory, ec);
+#ifndef _WIN32
+            if (created) {
+                (void)::chmod(config.directory.c_str(), 0700);
+            }
+#else
+            (void)created;
+#endif
         }
-        stream.close();
-        stream.clear();
+        CloseFileLocked();
+#ifdef _WIN32
         stream.open(path, std::ios::binary | std::ios::app);
         if (!stream.is_open()) {
             current_path.clear();
             current_bytes = 0;
             return false;
         }
-#ifndef _WIN32
-        ::chmod(path.c_str(), 0600);
-#endif
         const std::uintmax_t existing = std::filesystem::file_size(path, ec);
         current_bytes = ec ? 0 : existing;
+#else
+        // 原子以 0600 权限创建日志文件，消除默认 umask 竞态窗口
+        const int new_fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0600);
+        if (new_fd < 0) {
+            current_path.clear();
+            current_bytes = 0;
+            return false;
+        }
+        (void)::fchmod(new_fd, 0600);
+        fd = new_fd;
+        struct stat st{};
+        current_bytes = (::fstat(fd, &st) == 0 && st.st_size > 0)
+            ? static_cast<std::uintmax_t>(st.st_size)
+            : 0;
+#endif
         current_day = day;
         current_part = part;
         current_path = path;
+        PruneOldLogsLocked();
         return true;
     }
 
@@ -179,7 +279,8 @@ struct Logger::Impl {
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(config.directory, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
             const std::string name = mcpplibs::os::fs::utf8(entry.path().filename());
             const auto part = ParsePartNumber(name, day);
             if (!part.has_value()) continue;
@@ -203,17 +304,61 @@ struct Logger::Impl {
             config.directory = DefaultLogsDirectory();
         }
         const std::uintmax_t limit = max_file_bytes.load(std::memory_order_acquire);
-        if (!stream.is_open() || current_day != day) {
+        if (!IsOpenLocked() || current_day != day) {
             std::error_code ec;
-            std::filesystem::create_directories(config.directory, ec);
+            const bool created = std::filesystem::create_directories(config.directory, ec);
+#ifndef _WIN32
+            if (created) (void)::chmod(config.directory.c_str(), 0700);
+#else
+            (void)created;
+#endif
             const std::uint32_t part = FindResumePartLocked(day, line_bytes, limit);
             return OpenPartLocked(MakePartPath(config.directory, day, part), day, part);
         }
+#ifndef _WIN32
+        struct stat st{};
+        if (::fstat(fd, &st) == 0 && st.st_size >= 0) {
+            current_bytes = static_cast<std::uintmax_t>(st.st_size);
+        }
+#else
+        std::error_code sz_ec;
+        const std::uintmax_t actual_sz = std::filesystem::file_size(current_path, sz_ec);
+        if (!sz_ec) current_bytes = std::max(current_bytes, actual_sz);
+#endif
         if (limit > 0 && current_bytes > 0 && current_bytes + line_bytes > limit) {
             const std::uint32_t next_part = current_part + 1;
             return OpenPartLocked(MakePartPath(config.directory, day, next_part), day, next_part);
         }
         return true;
+    }
+
+    void AppendLineLocked(const std::string& line) {
+#ifdef _WIN32
+        stream.write(line.data(), static_cast<std::streamsize>(line.size()));
+        if (stream.good()) {
+            current_bytes += line.size();
+            stream.flush();
+        }
+#else
+        if (fd < 0) return;
+        int lrc = 0;
+        do {
+            lrc = ::flock(fd, LOCK_EX);
+        } while (lrc < 0 && errno == EINTR);
+        std::size_t written = 0;
+        while (written < line.size()) {
+            const ssize_t n = ::write(fd, line.data() + written, line.size() - written);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            written += static_cast<std::size_t>(n);
+        }
+        if (written > 0) current_bytes += written;
+        if (lrc == 0) {
+            (void)::flock(fd, LOCK_UN);
+        }
+#endif
     }
 };
 
@@ -237,7 +382,7 @@ void Logger::Configure(LogConfig config) {
     impl_->min_level.store(impl_->config.min_level, std::memory_order_release);
     impl_->max_file_bytes.store(impl_->config.max_file_bytes, std::memory_order_release);
     if (dir_changed) {
-        impl_->stream.close();
+        impl_->CloseFileLocked();
         impl_->current_day.clear();
         impl_->current_part = 0;
         impl_->current_path.clear();
@@ -305,11 +450,7 @@ void Logger::Write(LogLevel level, std::string_view category, std::string_view m
         if (!impl_->EnsureTargetLocked(day, line.size())) {
             return;
         }
-        impl_->stream.write(line.data(), static_cast<std::streamsize>(line.size()));
-        if (impl_->stream.good()) {
-            impl_->current_bytes += line.size();
-            impl_->stream.flush();
-        }
+        impl_->AppendLineLocked(line);
     } catch (...) {
         // Logging failures must never propagate exceptions into callers.
     }

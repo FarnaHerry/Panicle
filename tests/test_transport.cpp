@@ -14,6 +14,12 @@
 #include <unistd.h>
 #include <util.h>
 #endif
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/ecp.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
 
 import std;
 import asio;
@@ -21,6 +27,7 @@ import huxerui;
 import huxerui.terminal;
 import mcpplibs.mtest;
 import paniterm.transport;
+import paniterm.transport.detail;
 
 using namespace mcpplibs::mtest;
 namespace pt = paniterm::transport;
@@ -280,6 +287,24 @@ UTest tcp_config_and_telnet_codec{"ValidateTcpConfig and TelnetCodec handle IAC,
     const auto naws_pkt = codec.EncodeResize({.columns = 120, .rows = 30});
     expect(eq(naws_pkt.size(), std::size_t{9}));
     expect(naws_pkt[2] == std::byte{31} && naws_pkt[4] == std::byte{120} && naws_pkt[6] == std::byte{30});
+
+    // RFC 1143 anti-loop: repeated DO/WILL for known or unknown options must not keep re-sending replies
+    std::vector<std::byte> loop_reply;
+    const std::vector<std::byte> dup_do{std::byte{255}, std::byte{253}, std::byte{31},
+                                        std::byte{255}, std::byte{253}, std::byte{99},
+                                        std::byte{255}, std::byte{251}, std::byte{99}};
+    (void)codec.ProcessInbound(dup_do, loop_reply);
+    expect(eq(loop_reply.size(), std::size_t{6})); // WONT 99 + DONT 99 once
+    loop_reply.clear();
+    (void)codec.ProcessInbound(dup_do, loop_reply);
+    expect(loop_reply.empty());
+
+    // WILL ECHO / WONT ECHO toggles server_echo_
+    std::vector<std::byte> echo_reply;
+    (void)codec.ProcessInbound(std::array<std::byte, 3>{std::byte{255}, std::byte{251}, std::byte{1}}, echo_reply);
+    expect(codec.ServerEchoEnabled());
+    (void)codec.ProcessInbound(std::array<std::byte, 3>{std::byte{255}, std::byte{252}, std::byte{1}}, echo_reply);
+    expect(!codec.ServerEchoEnabled());
 }};
 
 UTest tcp_and_telnet_loopback{"ConnectTcpAsync exchanges bytes over Raw TCP and Telnet loopback sockets", [] {
@@ -363,6 +388,8 @@ UTest tcp_and_telnet_loopback{"ConnectTcpAsync exchanges bytes over Raw TCP and 
         co_return "";
     });
 
+    asio::error_code close_ec;
+    acceptor.close(close_ec);
     server_thread.join();
     expect(eq(err, std::string{}));
     expect(eq(server_seen, std::string("PING\r\n")));
@@ -416,15 +443,26 @@ UTest container_and_wsl_discovery_parsers{
         expect(eq(ctr_spec.executable, std::string("podman")));
         expect(ctr_spec.arguments == std::vector<std::string>{"exec", "-it", "web_api", "/bin/bash"});
 
+        const auto ctr_args_spec = pt::BuildContainerExecSpec({
+            .runtime = pt::ContainerRuntime::Docker,
+            .container_name = "app",
+            .shell = "/bin/sh -l -c 'echo hi'",
+        });
+        expect(ctr_args_spec.arguments == std::vector<std::string>{"exec", "-it", "app", "/bin/sh", "-l", "-c", "echo hi"});
+
+        const auto ctr_blank_spec = pt::BuildContainerExecSpec({
+            .runtime = pt::ContainerRuntime::Docker,
+            .container_name = "app",
+            .shell = "   ",
+        });
+        expect(ctr_blank_spec.arguments == std::vector<std::string>{"exec", "-it", "app", "/bin/sh"});
+
         const auto wsl_spec = pt::BuildWslLaunchSpec({
             .distro = "Ubuntu-24.04",
             .login_account = "farna",
         });
         expect(eq(wsl_spec.executable, std::string("wsl.exe")));
         expect(wsl_spec.arguments == std::vector<std::string>{"-d", "Ubuntu-24.04", "-u", "farna"});
-
-        (void)pt::DiscoverContainers();
-        (void)pt::DiscoverWslDistros();
     }};
 
 UTest unix_socket_config_and_loopback{
@@ -434,7 +472,7 @@ UTest unix_socket_config_and_loopback{
         expect(pt::ValidateUnixSocketConfig({.socket_path = "/tmp/paniterm.sock"}).ok);
 
 #if !defined(_WIN32)
-        const std::string sock_path = "/tmp/paniterm_test_unix.sock";
+        const std::string sock_path = "/tmp/paniterm_test_unix_" + std::to_string(::getpid()) + ".sock";
         ::unlink(sock_path.c_str());
 
         const int listen_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -496,4 +534,204 @@ UTest unix_socket_config_and_loopback{
         expect(eq(err, std::string{}));
         expect(eq(server_seen, std::string("HELLO\r\n")));
 #endif
+    }};
+
+UTest tls_loopback_cert_and_io{"ConnectTcpAsync TLS enforces cert callback and exchanges encrypted bytes", [] {
+    mbedtls_entropy_context entropy{};
+    mbedtls_ctr_drbg_context ctr_drbg{};
+    mbedtls_pk_context key{};
+    mbedtls_x509write_cert crt_write{};
+    mbedtls_x509_crt srv_cert{};
+    mbedtls_ssl_config srv_conf{};
+
+    mbedtls_entropy_init(&entropy);
+    mbedtls_ctr_drbg_init(&ctr_drbg);
+    mbedtls_pk_init(&key);
+    mbedtls_x509write_crt_init(&crt_write);
+    mbedtls_x509_crt_init(&srv_cert);
+    mbedtls_ssl_config_init(&srv_conf);
+
+    const char* pers = "paniterm_tls_test_srv";
+    expect(eq(mbedtls_ctr_drbg_seed(
+        &ctr_drbg, mbedtls_entropy_func, &entropy,
+        reinterpret_cast<const unsigned char*>(pers), std::strlen(pers)), 0));
+    expect(eq(mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)), 0));
+    expect(eq(mbedtls_ecp_gen_key(
+        MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(key), mbedtls_ctr_drbg_random, &ctr_drbg), 0));
+
+    mbedtls_x509write_crt_set_version(&crt_write, MBEDTLS_X509_CRT_VERSION_3);
+    mbedtls_x509write_crt_set_md_alg(&crt_write, MBEDTLS_MD_SHA256);
+    mbedtls_x509write_crt_set_subject_key(&crt_write, &key);
+    mbedtls_x509write_crt_set_issuer_key(&crt_write, &key);
+    expect(eq(mbedtls_x509write_crt_set_subject_name(&crt_write, "CN=127.0.0.1"), 0));
+    expect(eq(mbedtls_x509write_crt_set_issuer_name(&crt_write, "CN=127.0.0.1"), 0));
+    unsigned char serial[] = {0x01};
+    expect(eq(mbedtls_x509write_crt_set_serial_raw(&crt_write, serial, sizeof(serial)), 0));
+    expect(eq(mbedtls_x509write_crt_set_validity(&crt_write, "20200101000000", "20351231235959"), 0));
+
+    std::vector<unsigned char> der(4096, 0);
+    const int der_len = mbedtls_x509write_crt_der(
+        &crt_write, der.data(), der.size(), mbedtls_ctr_drbg_random, &ctr_drbg);
+    expect(der_len > 0);
+    expect(eq(mbedtls_x509_crt_parse_der(
+        &srv_cert, der.data() + der.size() - static_cast<std::size_t>(der_len),
+        static_cast<std::size_t>(der_len)), 0));
+
+    expect(eq(mbedtls_ssl_config_defaults(
+        &srv_conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT), 0));
+    mbedtls_ssl_conf_rng(&srv_conf, mbedtls_ctr_drbg_random, &ctr_drbg);
+    expect(eq(mbedtls_ssl_conf_own_cert(&srv_conf, &srv_cert, &key), 0));
+
+    asio::io_context srv_io;
+    asio::ip::tcp::acceptor acceptor(srv_io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+    const std::uint16_t port = acceptor.local_endpoint().port();
+
+    auto bio_send = [](void* ctx, const unsigned char* buf, std::size_t len) -> int {
+        auto* s = static_cast<asio::ip::tcp::socket*>(ctx);
+        asio::error_code ec;
+        const std::size_t n = s->write_some(asio::buffer(buf, len), ec);
+        return ec ? -1 : static_cast<int>(n);
+    };
+    auto bio_recv = [](void* ctx, unsigned char* buf, std::size_t len) -> int {
+        auto* s = static_cast<asio::ip::tcp::socket*>(ctx);
+        asio::error_code ec;
+        const std::size_t n = s->read_some(asio::buffer(buf, len), ec);
+        if (ec == asio::error::eof) return 0;
+        return ec ? -1 : static_cast<int>(n);
+    };
+
+    std::string server_seen;
+    std::thread server_thread([&] {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            asio::error_code ec;
+            asio::ip::tcp::socket sock(srv_io);
+            acceptor.accept(sock, ec);
+            if (ec) break;
+            mbedtls_ssl_context ssl{};
+            mbedtls_ssl_init(&ssl);
+            if (mbedtls_ssl_setup(&ssl, &srv_conf) == 0) {
+                mbedtls_ssl_set_bio(&ssl, &sock, bio_send, bio_recv, nullptr);
+                int rc = 0;
+                while ((rc = mbedtls_ssl_handshake(&ssl)) == MBEDTLS_ERR_SSL_WANT_READ ||
+                       rc == MBEDTLS_ERR_SSL_WANT_WRITE) {}
+                if (rc == 0 && attempt == 1) {
+                    unsigned char buf[64]{};
+                    const int n = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
+                    if (n > 0) {
+                        server_seen.assign(reinterpret_cast<const char*>(buf), static_cast<std::size_t>(n));
+                        const unsigned char pong[] = "TLS_PONG\r\n";
+                        (void)mbedtls_ssl_write(&ssl, pong, sizeof(pong) - 1);
+                    }
+                    (void)mbedtls_ssl_close_notify(&ssl);
+                }
+            }
+            mbedtls_ssl_free(&ssl);
+            sock.close(ec);
+        }
+    });
+
+    std::string seen_fp;
+    std::string seen_reason;
+    const std::string err = RunAsyncInHeadlessApp([port, &seen_fp, &seen_reason]() -> huxerui::Task<std::string> {
+        // 1) Self-signed cert rejected by callback under strict_tls=true
+        auto rej = co_await pt::ConnectTcpAsync({
+            .config = {.host = "127.0.0.1", .port = port, .mode = pt::TcpMode::Tls, .strict_tls = true},
+            .on_tls_cert = [&seen_fp, &seen_reason](pt::TlsCertChallenge ch) -> huxerui::Task<bool> {
+                seen_fp = ch.sha256_fingerprint;
+                seen_reason = ch.verify_error;
+                co_return false;
+            },
+        });
+        if (rej.Succeeded()) co_return "expected strict TLS rejection to fail";
+
+        // 2) Accepted by callback -> encrypted round-trip
+        auto ok = co_await pt::ConnectTcpAsync({
+            .config = {.host = "127.0.0.1", .port = port, .mode = pt::TcpMode::Tls, .crlf = true, .strict_tls = true},
+            .on_tls_cert = [](pt::TlsCertChallenge) -> huxerui::Task<bool> { co_return true; },
+        });
+        if (!ok.Succeeded()) co_return "TLS connect failed: " + ok.Error().message;
+        auto backend = std::move(ok).Value();
+
+        huxerui::Bytes tx;
+        for (char c : std::string_view("TLS_PING\r")) tx.push_back(static_cast<std::byte>(c));
+        auto wres = co_await backend->WriteAsync(std::move(tx));
+        if (!wres.Succeeded()) co_return "TLS write failed: " + wres.Error().message;
+
+        auto rres = co_await backend->ReadAsync(256);
+        if (!rres.Succeeded() || !std::holds_alternative<huxerui::Bytes>(rres.Value())) {
+            co_return "TLS read failed";
+        }
+        std::string got;
+        for (std::byte b : std::get<huxerui::Bytes>(rres.Value())) got.push_back(static_cast<char>(b));
+        (void)co_await backend->CloseAsync();
+        if (got.find("TLS_PONG") == std::string::npos) co_return "Unexpected TLS reply: " + got;
+        co_return "";
+    });
+
+    asio::error_code close_ec;
+    acceptor.close(close_ec);
+    server_thread.join();
+    mbedtls_ssl_config_free(&srv_conf);
+    mbedtls_x509_crt_free(&srv_cert);
+    mbedtls_x509write_crt_free(&crt_write);
+    mbedtls_pk_free(&key);
+    mbedtls_ctr_drbg_free(&ctr_drbg);
+    mbedtls_entropy_free(&entropy);
+
+    expect(eq(err, std::string{}));
+    expect(seen_fp.starts_with("SHA256:"));
+    expect(!seen_reason.empty());
+    expect(eq(server_seen, std::string("TLS_PING\r\n")));
+}};
+
+UTest stream_local_echo_and_peer_disconnect_write{
+    "BuildLocalEchoBytes filters VT/CRLF cleanly and StreamBackend WriteAsync fails after peer EOF", [] {
+        auto to_bytes = [](std::string_view s) {
+            std::vector<std::byte> b;
+            for (char ch : s) b.push_back(static_cast<std::byte>(ch));
+            return b;
+        };
+        auto to_str = [](std::span<const std::byte> b) {
+            std::string s;
+            for (std::byte v : b) s.push_back(static_cast<char>(v));
+            return s;
+        };
+
+        // CRLF 仅回显单个 \r\n，CSI 与 OSC 序列被过滤
+        const auto echo1 = pt::detail::BuildLocalEchoBytes(to_bytes("ab\r\n\x1b[31mhi\x1b]0;title\x07\x7f"));
+        expect(eq(to_str(echo1), std::string("ab\r\nhi\b \b")));
+
+        // 对端连接建立后立即关闭，客户端确认 EOF 后 WriteAsync 必须立即失败而不是永久挂起
+        asio::io_context srv_io;
+        asio::ip::tcp::acceptor acceptor(srv_io, asio::ip::tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+        const std::uint16_t port = acceptor.local_endpoint().port();
+        std::thread srv_thread([&] {
+            asio::error_code ec;
+            asio::ip::tcp::socket s(srv_io);
+            acceptor.accept(s, ec);
+            if (!ec) s.close(ec);
+        });
+
+        const std::string err = RunAsyncInHeadlessApp([port]() -> huxerui::Task<std::string> {
+            auto res = co_await pt::ConnectTcpAsync({
+                .config = {.host = "127.0.0.1", .port = port, .mode = pt::TcpMode::Raw},
+            });
+            if (!res.Succeeded()) co_return "connect failed: " + res.Error().message;
+            auto backend = std::move(res).Value();
+            auto rres = co_await backend->ReadAsync(64);
+            if (!rres.Succeeded() || !std::holds_alternative<ht::TerminalExit>(rres.Value())) {
+                (void)co_await backend->CloseAsync();
+                co_return "expected peer TerminalExit";
+            }
+            huxerui::Bytes payload{std::byte{'x'}};
+            auto wres = co_await backend->WriteAsync(std::move(payload));
+            (void)co_await backend->CloseAsync();
+            if (wres.Succeeded()) co_return "expected WriteAsync to fail after peer disconnect";
+            co_return "";
+        });
+
+        asio::error_code close_ec;
+        acceptor.close(close_ec);
+        srv_thread.join();
+        expect(eq(err, std::string{}));
     }};

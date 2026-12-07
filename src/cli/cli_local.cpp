@@ -42,7 +42,7 @@ void WriteErr(const CliIo& io, std::string_view s) {
 
 int EmitJsonOk(const CliIo& io, nlohmann::json body, int exit_code = 0) {
     body["ok"] = true;
-    WriteOut(io, body.dump(2) + "\n");
+    WriteOut(io, body.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     return exit_code;
 }
 
@@ -57,7 +57,7 @@ int EmitError(
             {"code", std::string(code)},
             {"error", std::string(message)},
         };
-        WriteOut(io, body.dump(2) + "\n");
+        WriteOut(io, body.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
     } else {
         WriteErr(io, std::string("error [") + std::string(code) + "]: " + std::string(message) + "\n");
     }
@@ -215,14 +215,26 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
     for (std::size_t i = 1; i < args.size(); ++i) {
         const auto a = args[i];
         if (a == "--json" || a == "-j") fmt = CliFormat::Json;
-        else if (a == "--hosts-file" && i + 1 < args.size()) hosts_file = std::filesystem::path(args[++i]);
-        else if (a == "--group" && i + 1 < args.size()) group = std::string(args[++i]);
-        else if (a == "--query" && i + 1 < args.size()) query = std::string(args[++i]);
-        else if (a.starts_with("-")) return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
+        else if (a == "--hosts-file") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --hosts-file");
+            hosts_file = mcpplibs::os::fs::from_utf8(args[++i]);
+        } else if (a == "--group") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --group");
+            group = std::string(args[++i]);
+        } else if (a == "--query") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --query");
+            query = std::string(args[++i]);
+        } else if (a.starts_with("-")) return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
         else pos.push_back(a);
     }
 
-    auto hosts = ps::LoadSavedHosts(hosts_file);
+    const auto loaded = ps::LoadSavedHostsDetailed(hosts_file);
+    if (loaded.parse_failed) {
+        return EmitError(
+            io, fmt, "corrupt_hosts_file",
+            loaded.error.empty() ? "Saved hosts file is malformed" : loaded.error);
+    }
+    auto hosts = loaded.hosts;
     if (sub == "list") {
         nlohmann::json arr = nlohmann::json::array();
         std::string text;
@@ -242,7 +254,7 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
         const auto* h = FindSavedHost(hosts, pos[0]);
         if (!h) return EmitError(io, fmt, "not_found", "Host not found: " + std::string(pos[0]));
         if (fmt == CliFormat::Json) return EmitJsonOk(io, {{"host", HostToJson(*h)}});
-        WriteOut(io, HostToJson(*h).dump(2) + "\n");
+        WriteOut(io, HostToJson(*h).dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
         return 0;
     }
     if (sub == "remove") {
@@ -271,9 +283,13 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
     for (std::size_t i = 1; i < args.size(); ++i) {
         const auto a = args[i];
         if (a == "--json" || a == "-j") fmt = CliFormat::Json;
-        else if (a == "--ssh-dir" && i + 1 < args.size()) ssh_dir = std::filesystem::path(args[++i]);
-        else if (a == "--known-hosts" && i + 1 < args.size()) kh_path = std::filesystem::path(args[++i]);
-        else return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
+        else if (a == "--ssh-dir") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --ssh-dir");
+            ssh_dir = mcpplibs::os::fs::from_utf8(args[++i]);
+        } else if (a == "--known-hosts") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --known-hosts");
+            kh_path = mcpplibs::os::fs::from_utf8(args[++i]);
+        } else return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
     }
 
     if (sub == "serial") {
@@ -342,6 +358,7 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
                 {"host_pattern", e.host_pattern},
                 {"key_type", e.key_type},
                 {"key_prefix", e.key_prefix},
+                {"sha256_fingerprint", e.sha256_fingerprint},
             });
             text += std::to_string(e.index) + "  " + e.host_pattern + "  " + e.key_type + "\n";
         }

@@ -1,6 +1,7 @@
 export module paniterm.ui.tabs;
 
 import std;
+import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
 import app.resources;
@@ -84,6 +85,10 @@ export bool HandleTabKeyShortcut(
     const TabCallbacks& callbacks) {
     if (event.type != KeyEventType::Down) return false;
 
+    const bool primary = mcpplibs::os::is_macos
+        ? (event.modifiers.meta && !event.modifiers.control)
+        : (event.modifiers.control && !event.modifiers.meta);
+
     if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
         if (event.key == Key::Tab) {
             bool changed = false;
@@ -102,6 +107,9 @@ export bool HandleTabKeyShortcut(
             tabs.Update([&changed](ps::WorkspaceTabs& w) { changed = w.SelectPrevTab(); });
             return changed;
         }
+    }
+
+    if (primary && !event.modifiers.alt) {
         if (event.modifiers.shift && event.key == Key::T) {
             if (callbacks.on_new_shell) callbacks.on_new_shell();
             return true;
@@ -148,7 +156,10 @@ export bool HandleTabKeyShortcut(
         }
     }
 
-    if (event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift) {
+    const bool jump_mod = mcpplibs::os::is_macos
+        ? (event.modifiers.meta && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift)
+        : (event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift);
+    if (jump_mod) {
         std::optional<std::size_t> index;
         switch (event.key) {
             case Key::Digit1: index = 0; break;

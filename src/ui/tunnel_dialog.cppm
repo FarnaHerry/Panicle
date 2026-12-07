@@ -20,10 +20,10 @@ namespace paniterm::ui {
 
 struct TunnelDialogDraft {
     pssh::TunnelKind kind = pssh::TunnelKind::LocalForward;
-    TextEditingValue listen_host{.text = "127.0.0.1"};
-    TextEditingValue listen_port{.text = "8080"};
-    TextEditingValue target_host{.text = "127.0.0.1"};
-    TextEditingValue target_port{.text = "80"};
+    TextEditingValue listen_host = TextEditingValue::FromText("127.0.0.1");
+    TextEditingValue listen_port = TextEditingValue::FromText("8080");
+    TextEditingValue target_host = TextEditingValue::FromText("127.0.0.1");
+    TextEditingValue target_port = TextEditingValue::FromText("80");
 };
 
 std::string FormatTunnelRule(const pssh::SshTunnelRule& r) {
@@ -39,7 +39,8 @@ std::string FormatTunnelRule(const pssh::SshTunnelRule& r) {
 View TunnelsBody(
     std::shared_ptr<pssh::SshTunnelManager> manager,
     std::vector<pssh::SshTunnelRule> initial_rules,
-    bool standalone_window) {
+    bool standalone_window,
+    std::function<void()> on_changed = {}) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const TaskScope tasks = UseTaskScope();
@@ -51,8 +52,9 @@ View TunnelsBody(
     const State<TunnelDialogDraft> draft_state = UseState(TunnelDialogDraft{});
 
     const TunnelDialogDraft& draft = draft_state;
-    auto sync_active = [manager, active] {
+    auto sync_active = [manager, active, on_changed] {
         if (manager) active = manager->ListActiveTunnels();
+        if (on_changed) on_changed();
     };
 
     std::vector<pssh::SshTunnelRule> merged = rules.Get();
@@ -114,6 +116,19 @@ View TunnelsBody(
                         });
                     },
                     running ? ActionTone::Danger : ActionTone::Secondary),
+                IconButton(app::images::icon_delete, app::strings::action_delete)
+                    .With(Tooltip(app::strings::action_delete))
+                    .OnClick([manager, tasks, rules, sync_active, rule_id = rule.id, running] {
+                        rules.Update([rule_id](std::vector<pssh::SshTunnelRule>& list) {
+                            std::erase_if(list, [&](const pssh::SshTunnelRule& item) { return item.id == rule_id; });
+                        });
+                        if (running && manager) {
+                            tasks.Launch([manager, sync_active, rule_id]() -> Task<void> {
+                                (void)co_await manager->StopTunnelAsync(rule_id);
+                                sync_active();
+                            });
+                        }
+                    }),
             }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
         }.With(Padding(10.0F), CornerRadius(theme.shapes.small), Background(colors.surface_container))
          .Key(rule.id));
@@ -134,7 +149,12 @@ View TunnelsBody(
                       .With(Tooltip(app::strings::discover_refresh))
                       .OnClick([sync_active] { sync_active(); }),
               }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center))
-            : View{},
+            : Row {
+                  Spacer().With(Grow(1.0F)),
+                  IconButton(app::images::icon_refresh, app::strings::discover_refresh)
+                      .With(Tooltip(app::strings::discover_refresh))
+                      .OnClick([sync_active] { sync_active(); }),
+              }.With(CrossAlign(CrossAxisAlignment::Center)),
         ScrollView(Column(std::move(row_views)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
             .With(Grow(1.0F), ScrollBar{}),
         Divider(),
@@ -148,10 +168,14 @@ View TunnelsBody(
                 draft_state.Update([idx](TunnelDialogDraft& d) {
                     if (idx == 0) {
                         d.kind = pssh::TunnelKind::LocalForward;
-                        if (d.listen_port.text == "1080") d.listen_port.text = "8080";
+                        if (d.listen_port.text == "1080") {
+                            d.listen_port = TextEditingValue::FromText("8080");
+                        }
                     } else {
                         d.kind = pssh::TunnelKind::DynamicSocks5;
-                        if (d.listen_port.text == "8080") d.listen_port.text = "1080";
+                        if (d.listen_port.text == "8080") {
+                            d.listen_port = TextEditingValue::FromText("1080");
+                        }
                     }
                 });
             }),
@@ -234,12 +258,15 @@ View TunnelsBody(
 export void ShowTunnelsDialog(
     const DialogHandle& dialogs,
     std::shared_ptr<pssh::SshTunnelManager> manager,
-    std::vector<pssh::SshTunnelRule> initial_rules) {
+    std::vector<pssh::SshTunnelRule> initial_rules,
+    std::function<void()> on_changed = {}) {
     dialogs.Show(
-        [manager = std::move(manager), initial_rules = std::move(initial_rules)](DialogContext ctx) -> View {
+        [manager = std::move(manager),
+         initial_rules = std::move(initial_rules),
+         on_changed = std::move(on_changed)](DialogContext ctx) -> View {
             return DialogScaffold(
                 DialogHeader(app::strings::tunnels_title, [ctx] { (void)ctx.Dismiss(); }),
-                TunnelsBody(manager, initial_rules, false),
+                TunnelsBody(manager, initial_rules, false, on_changed),
                 {},
                 DialogSize::Form,
                 490.0F);
@@ -255,10 +282,11 @@ export void OpenTunnelsWindow(
     std::string window_title,
     std::string tab_title,
     std::shared_ptr<pssh::SshTunnelManager> manager,
-    std::vector<pssh::SshTunnelRule> initial_rules) {
+    std::vector<pssh::SshTunnelRule> initial_rules,
+    std::function<void()> on_changed = {}) {
     if (!manager) return;
     if (!application.SupportsMultipleWindows() || !registry) {
-        ShowTunnelsDialog(fallback_dialogs, std::move(manager), std::move(initial_rules));
+        ShowTunnelsDialog(fallback_dialogs, std::move(manager), std::move(initial_rules), std::move(on_changed));
         return;
     }
     const std::string base = window_title.empty() ? std::string("Port Forwarding") : std::move(window_title);
@@ -272,8 +300,10 @@ export void OpenTunnelsWindow(
             .initial_size = {520.0F, 500.0F},
             .minimum_size = Size{400.0F, 380.0F},
         },
-        [manager = std::move(manager), initial_rules = std::move(initial_rules)](WindowHandle) -> View {
-            return TunnelsBody(manager, initial_rules, true);
+        [manager = std::move(manager),
+         initial_rules = std::move(initial_rules),
+         on_changed = std::move(on_changed)](WindowHandle) -> View {
+            return TunnelsBody(manager, initial_rules, true, on_changed);
         });
 }
 

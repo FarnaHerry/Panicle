@@ -27,14 +27,34 @@ View KeyManagerBody(
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const ApplicationHandle application = UseApplication();
+    const DialogHandle dialogs = UseDialog();
+    const TaskScope tasks = UseTaskScope();
     const ToastHandle toast = UseToast();
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
 
     const State<int> tab_index = UseState(0);
-    const State<std::vector<pssh::SshKeyEntry>> keys = UseState(pssh::DiscoverSshKeys());
-    const State<std::vector<pssh::KnownHostEntry>> known_hosts = UseState(pssh::ListKnownHosts());
-    const State<TextEditingValue> filename_input = UseState(TextEditingValue{.text = "id_ecdsa_paniterm"});
-    const State<TextEditingValue> comment_input = UseState(TextEditingValue{.text = "paniterm"});
+    const State<bool> generating = UseState(false);
+    const State<std::vector<pssh::SshKeyEntry>> keys = UseState(std::vector<pssh::SshKeyEntry>{});
+    const State<std::vector<pssh::KnownHostEntry>> known_hosts = UseState(std::vector<pssh::KnownHostEntry>{});
+    const State<TextEditingValue> filename_input = UseState(TextEditingValue::FromText("id_ecdsa_paniterm"));
+    const State<TextEditingValue> comment_input = UseState(TextEditingValue::FromText("paniterm"));
+
+    auto reload_keys = [tasks, keys] {
+        tasks.Launch([keys]() -> Task<void> {
+            keys = co_await RunWorker([] { return pssh::DiscoverSshKeys(); });
+        });
+    };
+    auto reload_known_hosts = [tasks, known_hosts] {
+        tasks.Launch([known_hosts]() -> Task<void> {
+            known_hosts = co_await RunWorker([] { return pssh::ListKnownHosts(); });
+        });
+    };
+
+    Lifecycle([reload_keys, reload_known_hosts] {
+        reload_keys();
+        reload_known_hosts();
+        return [] {};
+    });
 
     const int active_tab = tab_index.Get();
     const std::vector<pssh::SshKeyEntry>& key_list = keys;
@@ -107,26 +127,45 @@ View KeyManagerBody(
                     .Style({Font::System(12.5F), colors.on_surface_variant}));
         } else {
             for (const auto& kh : host_list) {
+                const std::string detail_text = kh.key_type + "  " +
+                    (kh.sha256_fingerprint.empty() ? kh.key_prefix : kh.sha256_fingerprint);
                 list_rows.push_back(Row {
                     Column {
                         Text(kh.host_pattern)
                             .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                             .LineLimit(1),
-                        Text(kh.key_type + "  " + kh.key_prefix)
+                        Text(detail_text)
                             .Style({Font::Monospace(11.0F), colors.on_surface_variant})
                             .LineLimit(1),
                     }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
                     IconButton(app::images::icon_delete, app::strings::known_hosts_remove)
                         .With(Tooltip(app::strings::known_hosts_remove))
-                        .OnClick([known_hosts, toast, idx = kh.index, pattern = kh.host_pattern] {
-                            if (pssh::RemoveKnownHostEntry(idx)) {
-                                plog::LogInfo("keys", "Removed known_hosts entry: " + pattern);
-                                known_hosts = pssh::ListKnownHosts();
-                                toast.Show(app::strings::toast_known_host_removed);
-                            } else {
-                                plog::LogError("keys", "Failed to remove known_hosts entry: " + pattern);
-                                toast.Show(app::strings::toast_known_host_remove_failed);
-                            }
+                        .OnClick([dialogs, tasks, reload_known_hosts, toast,
+                                  pattern = kh.host_pattern,
+                                  key_type = kh.key_type,
+                                  fp = kh.sha256_fingerprint] {
+                            ShowConfirmDialog(
+                                dialogs,
+                                app::strings::confirm_remove_known_host_title,
+                                StringVariant::Format(app::strings::confirm_remove_known_host_body, pattern),
+                                app::strings::known_hosts_remove,
+                                app::strings::action_cancel,
+                                [tasks, reload_known_hosts, toast, pattern, key_type, fp] {
+                                    tasks.Launch([reload_known_hosts, toast, pattern, key_type, fp]() -> Task<void> {
+                                        const bool ok = co_await RunWorker([pattern, key_type, fp] {
+                                            return pssh::RemoveKnownHostEntryMatching(pattern, key_type, fp);
+                                        });
+                                        if (ok) {
+                                            plog::LogInfo("keys", "Removed known_hosts entry: " + pattern);
+                                            reload_known_hosts();
+                                            toast.Show(app::strings::toast_known_host_removed);
+                                        } else {
+                                            plog::LogError("keys", "Failed to remove known_hosts entry: " + pattern);
+                                            toast.Show(app::strings::toast_known_host_remove_failed);
+                                        }
+                                    });
+                                },
+                                true);
                         }),
                 }
                     .With(Padding(10.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center),
@@ -148,22 +187,28 @@ View KeyManagerBody(
             .OnChanged([comment_input](const TextEditingValue& v) { comment_input = v; });
         View generate_btn = ActionButton(
             app::strings::keys_generate_btn,
-            [filename_input, comment_input, keys, toast] {
+            [tasks, filename_input, comment_input, generating, reload_keys, toast] {
+                if (generating.Get()) return;
                 const std::string name = filename_input.Get().text;
-                const auto res = pssh::GenerateEcdsaKeyPair(
-                    pssh::DefaultSshDir(),
-                    name,
-                    comment_input.Get().text);
-                if (!res.Succeeded()) {
-                    plog::LogError("keys", "Key generation failed (" + name + "): " + res.Error().message);
-                    toast.Show(StringVariant(res.Error().message));
-                    return;
-                }
-                plog::LogInfo("keys", "Generated ECDSA key pair: " + name + " (" + res.Value().fingerprint + ")");
-                keys = pssh::DiscoverSshKeys();
-                toast.Show(StringVariant::Format(app::strings::toast_key_generated, res.Value().fingerprint));
+                const std::string comment = comment_input.Get().text;
+                generating = true;
+                tasks.Launch([generating, reload_keys, toast, name, comment]() -> Task<void> {
+                    const auto res = co_await RunWorker([name, comment] {
+                        return pssh::GenerateEcdsaKeyPair(pssh::DefaultSshDir(), name, comment);
+                    });
+                    generating = false;
+                    if (!res.Succeeded()) {
+                        plog::LogError("keys", "Key generation failed (" + name + "): " + res.Error().message);
+                        toast.Show(StringVariant(res.Error().message));
+                        co_return;
+                    }
+                    plog::LogInfo("keys", "Generated ECDSA key pair: " + name + " (" + res.Value().fingerprint + ")");
+                    reload_keys();
+                    toast.Show(StringVariant::Format(app::strings::toast_key_generated, res.Value().fingerprint));
+                });
             },
-            ActionTone::Primary);
+            ActionTone::Primary,
+            !generating.Get());
 
         generate_block = Column {
             Text(app::strings::keys_generate_title, TextRole::Label),
@@ -191,18 +236,26 @@ View KeyManagerBody(
                       .With(Grow(1.0F)),
               }.With(CrossAlign(CrossAxisAlignment::Center))
             : View{},
-        SegmentedButton(
-            std::vector<SegmentedButtonItem>{
-                SegmentedButtonItem(app::images::icon_key, app::strings::keys_tab_keys),
-                SegmentedButtonItem(app::images::icon_shield, app::strings::keys_tab_known_hosts),
-            },
-            static_cast<std::size_t>(active_tab))
-            .OnChanged([tab_index, known_hosts](std::size_t idx) {
-                tab_index = static_cast<int>(idx);
-                if (idx == 1) {
-                    known_hosts = pssh::ListKnownHosts();
-                }
-            }),
+        Row {
+            SegmentedButton(
+                std::vector<SegmentedButtonItem>{
+                    SegmentedButtonItem(app::images::icon_key, app::strings::keys_tab_keys),
+                    SegmentedButtonItem(app::images::icon_shield, app::strings::keys_tab_known_hosts),
+                },
+                static_cast<std::size_t>(active_tab))
+                .OnChanged([tab_index, reload_keys, reload_known_hosts](std::size_t idx) {
+                    tab_index = static_cast<int>(idx);
+                    if (idx == 1) reload_known_hosts();
+                    else reload_keys();
+                })
+                .With(Grow(1.0F)),
+            IconButton(app::images::icon_refresh, app::strings::discover_refresh)
+                .With(Tooltip(app::strings::discover_refresh))
+                .OnClick([active_tab, reload_keys, reload_known_hosts] {
+                    if (active_tab == 1) reload_known_hosts();
+                    else reload_keys();
+                }),
+        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         generate_block,
         ScrollView(
             Column(std::move(list_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))

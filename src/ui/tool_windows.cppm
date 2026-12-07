@@ -48,12 +48,36 @@ export struct ToolWindowRegistry {
 
     std::unordered_map<std::string, Entry> windows;
 
+    void PruneClosed() {
+        std::erase_if(windows, [](const auto& kv) { return !kv.second.handle.IsOpen(); });
+    }
+
+    void Close(const std::string& key) {
+        if (const auto it = windows.find(key); it != windows.end()) {
+            if (it->second.handle.IsOpen()) {
+                it->second.handle.Close();
+            }
+            windows.erase(it);
+        }
+    }
+
+    void CloseAll() {
+        auto current = std::move(windows);
+        windows.clear();
+        for (auto& [_, entry] : current) {
+            if (entry.handle.IsOpen()) {
+                entry.handle.Close();
+            }
+        }
+    }
+
     void OpenOrFocus(
         const ApplicationHandle& application,
         const std::string& key,
         State<ps::AppSettings> settings_state,
         WindowOptions options,
         std::function<View(WindowHandle)> content_factory) {
+        PruneClosed();
         if (const auto it = windows.find(key); it != windows.end() && it->second.handle.IsOpen()) {
             it->second.handle.Show();
             it->second.handle.Activate();

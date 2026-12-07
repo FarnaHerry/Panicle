@@ -3,6 +3,7 @@ module paniterm.hosts;
 import std;
 import mcpplibs.os;
 import nlohmann.json;
+import paniterm.log;
 import paniterm.ssh;
 import paniterm.transport;
 
@@ -131,6 +132,24 @@ std::filesystem::path DefaultHostsFilePath() {
     return mcpplibs::os::dirs::temp() / "paniterm" / "hosts.json";
 }
 
+std::string MakeUniqueHostId() {
+    static std::atomic<std::uint64_t> seq{0};
+    const std::uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::random_device rd;
+    const std::uint64_t salt =
+        (static_cast<std::uint64_t>(rd()) << 32U) ^
+        static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex(16, '0');
+    std::uint64_t v = salt;
+    for (int i = 15; i >= 0; --i) {
+        hex[static_cast<std::size_t>(i)] = kHex[v & 0x0FULL];
+        v >>= 4U;
+    }
+    return "host-" + hex + "-" + std::to_string(n);
+}
+
 std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username) {
     return std::string(username) + "@" + std::string(host) + ":" + std::to_string(port);
 }
@@ -159,16 +178,28 @@ std::string MakeWslHostId(std::string_view distro) {
     return "wsl:" + std::string(distro);
 }
 
-std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
+LoadHostsResult LoadSavedHostsDetailed(const std::filesystem::path& path) {
+    LoadHostsResult result;
+    std::error_code fs_ec;
+    if (!std::filesystem::exists(path, fs_ec)) {
+        result.file_missing = true;
+        return result;
+    }
     const auto raw = mcpplibs::os::fs::read(path);
     if (!raw.has_value()) {
-        return {};
+        result.parse_failed = true;
+        result.error = "Failed to read hosts file: " + mcpplibs::os::fs::utf8(path);
+        paniterm::log::LogError("hosts", result.error);
+        return result;
     }
     const auto doc = nlohmann::json::parse(raw->begin(), raw->end(), nullptr, false);
     if (!doc.is_object() || !doc.contains("hosts") || !doc["hosts"].is_array()) {
-        return {};
+        result.parse_failed = true;
+        result.error = "Malformed hosts JSON in: " + mcpplibs::os::fs::utf8(path);
+        paniterm::log::LogError("hosts", result.error);
+        return result;
     }
-    std::vector<SavedHost> out;
+    auto& out = result.hosts;
     for (const auto& entry : doc["hosts"]) {
         if (!entry.is_object()) continue;
         SavedHost item;
@@ -336,6 +367,7 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
             item.jump_host_id = entry["jump_host_id"].get<std::string>();
         }
         if (entry.contains("tunnels") && entry["tunnels"].is_array()) {
+            std::unordered_set<std::string> seen_tunnel_ids;
             for (const auto& tentry : entry["tunnels"]) {
                 if (!tentry.is_object()) continue;
                 paniterm::ssh::SshTunnelRule r;
@@ -363,8 +395,11 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
                 if (tentry.contains("auto_start") && tentry["auto_start"].is_boolean()) {
                     r.auto_start = tentry["auto_start"].get<bool>();
                 }
-                if (r.id.empty()) r.id = paniterm::ssh::MakeTunnelRuleId();
+                while (r.id.empty() || seen_tunnel_ids.contains(r.id)) {
+                    r.id = paniterm::ssh::MakeTunnelRuleId();
+                }
                 if (paniterm::ssh::ValidateTunnelRule(r).ok) {
+                    seen_tunnel_ids.insert(r.id);
                     item.tunnels.push_back(std::move(r));
                 }
             }
@@ -378,123 +413,164 @@ std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
         if (item.name.empty()) item.name = item.username + "@" + item.host;
         out.push_back(std::move(item));
     }
-    return out;
+    return result;
+}
+
+std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path) {
+    return LoadSavedHostsDetailed(path).hosts;
 }
 
 bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem::path& path) {
+    // 写入前若现有文件损坏，先另存为 .corrupt 备份防止用户配置静默丢失
+    std::error_code check_ec;
+    if (std::filesystem::is_regular_file(path, check_ec)) {
+        if (const auto existing = mcpplibs::os::fs::read(path); existing.has_value()) {
+            const auto parsed = nlohmann::json::parse(existing->begin(), existing->end(), nullptr, false);
+            if (!parsed.is_object() || !parsed.contains("hosts") || !parsed["hosts"].is_array()) {
+                auto backup = path;
+                backup += ".corrupt";
+                std::error_code copy_ec;
+                std::filesystem::copy_file(
+                    path, backup, std::filesystem::copy_options::overwrite_existing, copy_ec);
+                if (!copy_ec) {
+                    paniterm::log::LogWarn(
+                        "hosts",
+                        "Backed up malformed hosts file before overwrite: " + mcpplibs::os::fs::utf8(backup));
+                } else {
+                    paniterm::log::LogWarn(
+                        "hosts",
+                        "Failed to back up malformed hosts file: " + copy_ec.message());
+                }
+            }
+        }
+    }
+
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& h : hosts) {
         nlohmann::json obj = nlohmann::json::object();
         if (h.protocol != SessionProtocol::Ssh) {
             obj["protocol"] = std::string(ProtocolToString(h.protocol));
         }
-        if (h.protocol == SessionProtocol::Serial && h.serial_config.has_value()) {
-            const auto& sc = *h.serial_config;
-            obj["id"] = h.id.empty() ? MakeSerialHostId(sc.port_name) : h.id;
-            obj["name"] = h.name.empty() ? sc.port_name : h.name;
-            if (!h.group.empty()) obj["group"] = h.group;
-            nlohmann::json sobj = nlohmann::json::object();
-            sobj["port_name"] = sc.port_name;
-            sobj["baud_rate"] = sc.baud_rate;
-            sobj["data_bits"] = sc.data_bits;
-            sobj["parity"] = std::string(ParityToString(sc.parity));
-            sobj["stop_bits"] = std::string(StopBitsToString(sc.stop_bits));
-            sobj["flow_control"] = std::string(FlowToString(sc.flow_control));
-            if (sc.local_echo) sobj["local_echo"] = true;
-            if (sc.crlf) sobj["crlf"] = true;
-            obj["serial"] = std::move(sobj);
-            arr.push_back(std::move(obj));
-            continue;
-        }
-        if (IsTcpProtocol(h.protocol) && h.tcp_config.has_value()) {
-            const auto& tc = *h.tcp_config;
-            obj["id"] = h.id.empty() ? MakeTcpHostId(h.protocol, tc.host, tc.port) : h.id;
-            obj["name"] = h.name.empty() ? (tc.host + ":" + std::to_string(tc.port)) : h.name;
-            if (!h.group.empty()) obj["group"] = h.group;
-            nlohmann::json tobj = nlohmann::json::object();
-            tobj["host"] = tc.host;
-            tobj["port"] = tc.port;
-            if (tc.local_echo) tobj["local_echo"] = true;
-            if (!tc.crlf) tobj["crlf"] = false;
-            if (!tc.strict_tls) tobj["strict_tls"] = false;
-            obj["tcp"] = std::move(tobj);
-            arr.push_back(std::move(obj));
-            continue;
-        }
-        if (h.protocol == SessionProtocol::UnixSocket && h.unix_socket_config.has_value()) {
-            const auto& uc = *h.unix_socket_config;
-            obj["id"] = h.id.empty() ? MakeUnixSocketHostId(uc.socket_path) : h.id;
-            obj["name"] = h.name.empty() ? uc.socket_path : h.name;
-            if (!h.group.empty()) obj["group"] = h.group;
-            nlohmann::json uobj = nlohmann::json::object();
-            uobj["socket_path"] = uc.socket_path;
-            if (uc.local_echo) uobj["local_echo"] = true;
-            if (!uc.crlf) uobj["crlf"] = false;
-            obj["unix"] = std::move(uobj);
-            arr.push_back(std::move(obj));
-            continue;
-        }
-        if (h.protocol == SessionProtocol::Container && h.container_config.has_value()) {
-            const auto& cc = *h.container_config;
-            obj["id"] = h.id.empty() ? MakeContainerHostId(cc.runtime, cc.container_name) : h.id;
-            obj["name"] = h.name.empty() ? cc.container_name : h.name;
-            if (!h.group.empty()) obj["group"] = h.group;
-            nlohmann::json cobj = nlohmann::json::object();
-            cobj["runtime"] = std::string(ContainerRuntimeToString(cc.runtime));
-            cobj["container_name"] = cc.container_name;
-            if (!cc.shell.empty()) cobj["shell"] = cc.shell;
-            obj["container"] = std::move(cobj);
-            arr.push_back(std::move(obj));
-            continue;
-        }
-        if (h.protocol == SessionProtocol::Wsl && h.wsl_config.has_value()) {
-            const auto& wc = *h.wsl_config;
-            obj["id"] = h.id.empty() ? MakeWslHostId(wc.distro) : h.id;
-            obj["name"] = h.name.empty() ? wc.distro : h.name;
-            if (!h.group.empty()) obj["group"] = h.group;
-            nlohmann::json wobj = nlohmann::json::object();
-            wobj["distro"] = wc.distro;
-            if (!wc.login_account.empty()) wobj["login_account"] = wc.login_account;
-            obj["wsl"] = std::move(wobj);
-            arr.push_back(std::move(obj));
-            continue;
-        }
-        obj["id"] = h.id.empty()
-            ? ((h.protocol == SessionProtocol::Sftp)
-                   ? MakeSftpHostId(h.host, h.port, h.username)
-                   : MakeHostId(h.host, h.port, h.username))
-            : h.id;
-        obj["name"] = h.name.empty() ? (h.username + "@" + h.host) : h.name;
-        if (!h.group.empty()) obj["group"] = h.group;
-        obj["host"] = h.host;
-        obj["port"] = h.port;
-        obj["username"] = h.username;
-        obj["auth"] = std::string(AuthToString(h.auth));
-        if (!h.private_key_path.empty()) {
-            obj["private_key_path"] = h.private_key_path;
-        }
-        if (!h.default_remote_dir.empty()) {
-            obj["default_remote_dir"] = h.default_remote_dir;
-        }
-        if (!h.jump_host_id.empty()) {
-            obj["jump_host_id"] = h.jump_host_id;
-        }
-        if (!h.tunnels.empty()) {
-            nlohmann::json tarr = nlohmann::json::array();
-            for (const auto& r : h.tunnels) {
-                nlohmann::json robj = nlohmann::json::object();
-                robj["id"] = r.id;
-                robj["kind"] = r.kind == paniterm::ssh::TunnelKind::DynamicSocks5 ? "socks5" : "local";
-                robj["listen_host"] = r.listen_host;
-                robj["listen_port"] = r.listen_port;
-                if (!r.target_host.empty()) robj["target_host"] = r.target_host;
-                if (r.target_port != 0) robj["target_port"] = r.target_port;
-                if (r.auto_start) robj["auto_start"] = true;
-                tarr.push_back(std::move(robj));
+        switch (h.protocol) {
+            case SessionProtocol::Serial: {
+                if (!h.serial_config.has_value()) continue;
+                const auto& sc = *h.serial_config;
+                obj["id"] = h.id.empty() ? MakeSerialHostId(sc.port_name) : h.id;
+                obj["name"] = h.name.empty() ? sc.port_name : h.name;
+                if (!h.group.empty()) obj["group"] = h.group;
+                nlohmann::json sobj = nlohmann::json::object();
+                sobj["port_name"] = sc.port_name;
+                sobj["baud_rate"] = sc.baud_rate;
+                sobj["data_bits"] = sc.data_bits;
+                sobj["parity"] = std::string(ParityToString(sc.parity));
+                sobj["stop_bits"] = std::string(StopBitsToString(sc.stop_bits));
+                sobj["flow_control"] = std::string(FlowToString(sc.flow_control));
+                if (sc.local_echo) sobj["local_echo"] = true;
+                if (sc.crlf) sobj["crlf"] = true;
+                obj["serial"] = std::move(sobj);
+                arr.push_back(std::move(obj));
+                break;
             }
-            obj["tunnels"] = std::move(tarr);
+            case SessionProtocol::Telnet:
+            case SessionProtocol::RawTcp:
+            case SessionProtocol::TlsTcp: {
+                if (!h.tcp_config.has_value()) continue;
+                const auto& tc = *h.tcp_config;
+                obj["id"] = h.id.empty() ? MakeTcpHostId(h.protocol, tc.host, tc.port) : h.id;
+                obj["name"] = h.name.empty() ? (tc.host + ":" + std::to_string(tc.port)) : h.name;
+                if (!h.group.empty()) obj["group"] = h.group;
+                nlohmann::json tobj = nlohmann::json::object();
+                tobj["host"] = tc.host;
+                tobj["port"] = tc.port;
+                if (tc.local_echo) tobj["local_echo"] = true;
+                if (!tc.crlf) tobj["crlf"] = false;
+                if (!tc.strict_tls) tobj["strict_tls"] = false;
+                obj["tcp"] = std::move(tobj);
+                arr.push_back(std::move(obj));
+                break;
+            }
+            case SessionProtocol::UnixSocket: {
+                if (!h.unix_socket_config.has_value()) continue;
+                const auto& uc = *h.unix_socket_config;
+                obj["id"] = h.id.empty() ? MakeUnixSocketHostId(uc.socket_path) : h.id;
+                obj["name"] = h.name.empty() ? uc.socket_path : h.name;
+                if (!h.group.empty()) obj["group"] = h.group;
+                nlohmann::json uobj = nlohmann::json::object();
+                uobj["socket_path"] = uc.socket_path;
+                if (uc.local_echo) uobj["local_echo"] = true;
+                if (!uc.crlf) uobj["crlf"] = false;
+                obj["unix"] = std::move(uobj);
+                arr.push_back(std::move(obj));
+                break;
+            }
+            case SessionProtocol::Container: {
+                if (!h.container_config.has_value()) continue;
+                const auto& cc = *h.container_config;
+                obj["id"] = h.id.empty() ? MakeContainerHostId(cc.runtime, cc.container_name) : h.id;
+                obj["name"] = h.name.empty() ? cc.container_name : h.name;
+                if (!h.group.empty()) obj["group"] = h.group;
+                nlohmann::json cobj = nlohmann::json::object();
+                cobj["runtime"] = std::string(ContainerRuntimeToString(cc.runtime));
+                cobj["container_name"] = cc.container_name;
+                if (!cc.shell.empty()) cobj["shell"] = cc.shell;
+                obj["container"] = std::move(cobj);
+                arr.push_back(std::move(obj));
+                break;
+            }
+            case SessionProtocol::Wsl: {
+                if (!h.wsl_config.has_value()) continue;
+                const auto& wc = *h.wsl_config;
+                obj["id"] = h.id.empty() ? MakeWslHostId(wc.distro) : h.id;
+                obj["name"] = h.name.empty() ? wc.distro : h.name;
+                if (!h.group.empty()) obj["group"] = h.group;
+                nlohmann::json wobj = nlohmann::json::object();
+                wobj["distro"] = wc.distro;
+                if (!wc.login_account.empty()) wobj["login_account"] = wc.login_account;
+                obj["wsl"] = std::move(wobj);
+                arr.push_back(std::move(obj));
+                break;
+            }
+            case SessionProtocol::Ssh:
+            case SessionProtocol::Sftp: {
+                obj["id"] = h.id.empty()
+                    ? ((h.protocol == SessionProtocol::Sftp)
+                           ? MakeSftpHostId(h.host, h.port, h.username)
+                           : MakeHostId(h.host, h.port, h.username))
+                    : h.id;
+                obj["name"] = h.name.empty() ? (h.username + "@" + h.host) : h.name;
+                if (!h.group.empty()) obj["group"] = h.group;
+                obj["host"] = h.host;
+                obj["port"] = h.port;
+                obj["username"] = h.username;
+                obj["auth"] = std::string(AuthToString(h.auth));
+                if (!h.private_key_path.empty()) {
+                    obj["private_key_path"] = h.private_key_path;
+                }
+                if (!h.default_remote_dir.empty()) {
+                    obj["default_remote_dir"] = h.default_remote_dir;
+                }
+                if (!h.jump_host_id.empty()) {
+                    obj["jump_host_id"] = h.jump_host_id;
+                }
+                if (!h.tunnels.empty()) {
+                    nlohmann::json tarr = nlohmann::json::array();
+                    for (const auto& r : h.tunnels) {
+                        nlohmann::json robj = nlohmann::json::object();
+                        robj["id"] = r.id;
+                        robj["kind"] = r.kind == paniterm::ssh::TunnelKind::DynamicSocks5 ? "socks5" : "local";
+                        robj["listen_host"] = r.listen_host;
+                        robj["listen_port"] = r.listen_port;
+                        if (!r.target_host.empty()) robj["target_host"] = r.target_host;
+                        if (r.target_port != 0) robj["target_port"] = r.target_port;
+                        if (r.auto_start) robj["auto_start"] = true;
+                        tarr.push_back(std::move(robj));
+                    }
+                    obj["tunnels"] = std::move(tarr);
+                }
+                arr.push_back(std::move(obj));
+                break;
+            }
         }
-        arr.push_back(std::move(obj));
     }
     nlohmann::json root = nlohmann::json::object();
     root["version"] = 1;
