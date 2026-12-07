@@ -221,6 +221,7 @@ std::wstring BuildWindowsMutexName(const std::filesystem::path& lock_path) {
 struct SingleInstanceGuard::Impl {
     std::filesystem::path lock_path;
     bool owning = false;
+    bool activation_forwarded = false;
     std::string last_error;
 
 #ifdef _WIN32
@@ -269,11 +270,18 @@ struct SingleInstanceGuard::Impl {
         acceptor->async_accept(*sock, [this, sock](const std::error_code& ec) {
             if (ec) return;
             auto buf = std::make_shared<std::string>();
+            auto timer = std::make_shared<asio::steady_timer>(*io, std::chrono::milliseconds(1000));
+            timer->async_wait([sock](const std::error_code& tec) {
+                if (!tec) {
+                    std::error_code close_ec;
+                    sock->close(close_ec);
+                }
+            });
             asio::async_read_until(
                 *sock,
                 asio::dynamic_buffer(*buf, 128),
                 '\n',
-                [this, sock, buf](const std::error_code& rec, std::size_t n) {
+                [this, sock, buf, timer](const std::error_code& rec, std::size_t n) {
                     if (!rec && n > 0) {
                         std::string_view line(buf->data(), n);
                         while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -282,9 +290,16 @@ struct SingleInstanceGuard::Impl {
                         if (line == ("ACTIVATE " + token)) {
                             DispatchActivate();
                             auto ok = std::make_shared<std::string>("OK\n");
-                            asio::async_write(*sock, asio::buffer(*ok), [sock, ok](const std::error_code&, std::size_t) {});
+                            asio::async_write(
+                                *sock,
+                                asio::buffer(*ok),
+                                [sock, ok, timer](const std::error_code&, std::size_t) {
+                                    timer->cancel();
+                                });
+                            return;
                         }
                     }
+                    timer->cancel();
                 });
             StartAccept();
         });
@@ -438,8 +453,9 @@ InstanceAcquireResult SingleInstanceGuard::TryAcquire(SingleInstanceOptions opti
     if (::GetLastError() == ERROR_ALREADY_EXISTS) {
         ::CloseHandle(h);
         if (options.enable_activation_server) {
-            (void)TryNotifyExistingInstance(impl->lock_path);
+            impl->activation_forwarded = TryNotifyExistingInstance(impl->lock_path);
         }
+        impl_ = std::move(impl);
         return InstanceAcquireResult::AlreadyRunning;
     }
     impl->mutex_handle = h;
@@ -475,8 +491,9 @@ InstanceAcquireResult SingleInstanceGuard::TryAcquire(SingleInstanceOptions opti
         (void)::close(fd);
         if (err == EWOULDBLOCK || err == EAGAIN) {
             if (options.enable_activation_server) {
-                (void)TryNotifyExistingInstance(impl->lock_path);
+                impl->activation_forwarded = TryNotifyExistingInstance(impl->lock_path);
             }
+            impl_ = std::move(impl);
             return InstanceAcquireResult::AlreadyRunning;
         }
         impl->last_error = "flock(" + impl->lock_path.string() + ") failed: " + std::strerror(err);
@@ -542,6 +559,10 @@ bool SingleInstanceGuard::IsOwning() const noexcept {
     return impl_ && impl_->owning;
 }
 
+bool SingleInstanceGuard::LastActivationForwarded() const noexcept {
+    return impl_ && impl_->activation_forwarded;
+}
+
 std::uint16_t SingleInstanceGuard::ActivationPort() const noexcept {
     return impl_ ? impl_->activation_port.load(std::memory_order_acquire) : 0;
 }
@@ -578,7 +599,12 @@ bool PrepareGuiSingleInstance(
     }
     const auto status = guard.TryAcquire();
     if (status == InstanceAcquireResult::AlreadyRunning) {
-        paniterm::log::LogInfo("instance", "Forwarded activation to existing Paniterm instance");
+        if (guard.LastActivationForwarded()) {
+            paniterm::log::LogInfo("instance", "Forwarded activation to existing Paniterm instance");
+        } else {
+            paniterm::log::LogWarn(
+                "instance", "Existing Paniterm instance detected, but activation notification failed");
+        }
         std::cerr << "Paniterm is already running." << '\n';
         return false;
     }

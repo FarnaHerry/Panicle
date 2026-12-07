@@ -16,6 +16,7 @@ export struct LogConfig {
     std::filesystem::path directory;
     std::uintmax_t max_file_bytes = 5ULL * 1024ULL * 1024ULL;
     LogLevel min_level = LogLevel::Info;
+    std::size_t max_retained_files = 30;
 };
 
 export std::filesystem::path DefaultLogsDirectory();

@@ -46,7 +46,16 @@ export struct JumpChainResult {
     std::string error;
 };
 
+export struct LoadHostsResult {
+    std::vector<SavedHost> hosts;
+    bool file_missing = false;
+    bool parse_failed = false;
+    std::string error;
+};
+
 export std::filesystem::path DefaultHostsFilePath();
+
+export LoadHostsResult LoadSavedHostsDetailed(const std::filesystem::path& path = DefaultHostsFilePath());
 
 export std::vector<SavedHost> LoadSavedHosts(const std::filesystem::path& path = DefaultHostsFilePath());
 
@@ -54,6 +63,7 @@ export bool SaveHostsToFile(
     const std::vector<SavedHost>& hosts,
     const std::filesystem::path& path = DefaultHostsFilePath());
 
+export std::string MakeUniqueHostId();
 export std::string MakeHostId(std::string_view host, std::uint16_t port, std::string_view username);
 export std::string MakeSftpHostId(std::string_view host, std::uint16_t port, std::string_view username);
 export std::string MakeSerialHostId(std::string_view port_name);

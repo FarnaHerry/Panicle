@@ -23,6 +23,7 @@ export struct JumpHopConfig {
     std::string password;
     std::filesystem::path known_hosts_path;
     bool strict_host_key = true;
+    bool persist_trusted_host_key = true;
     int connect_timeout_ms = 10'000;
 };
 
@@ -66,6 +67,7 @@ export struct HostConfig {
     std::string password;
     std::filesystem::path known_hosts_path;
     bool strict_host_key = true;
+    bool persist_trusted_host_key = true;
     int connect_timeout_ms = 10'000;
     bool open_terminal_channel = true;
     std::vector<JumpHopConfig> jump_hosts;
@@ -169,6 +171,8 @@ public:
 
     virtual std::vector<ActiveTunnelInfo> ListActiveTunnels() const = 0;
 
+    virtual bool IsSessionAlive() const noexcept = 0;
+
     virtual huxerui::Task<huxerui::terminal::TerminalResult<void>>
     CloseAsync() = 0;
 };
@@ -238,6 +242,8 @@ export std::filesystem::path DefaultKnownHostsPath();
 
 export std::string Base64Encode(std::span<const std::byte> data);
 
+export void SecureClearString(std::string& value) noexcept;
+
 export struct SshKeyEntry {
     std::string name;
     std::filesystem::path private_path;
@@ -257,6 +263,7 @@ export struct KnownHostEntry {
     std::string host_pattern;
     std::string key_type;
     std::string key_prefix;
+    std::string sha256_fingerprint;
 
     bool operator==(const KnownHostEntry&) const = default;
 };
@@ -277,6 +284,12 @@ export std::vector<KnownHostEntry> ListKnownHosts(
 
 export bool RemoveKnownHostEntry(
     std::size_t index,
+    const std::filesystem::path& known_hosts_path = DefaultKnownHostsPath());
+
+export bool RemoveKnownHostEntryMatching(
+    std::string_view host_pattern,
+    std::string_view key_type,
+    std::string_view sha256_fingerprint,
     const std::filesystem::path& known_hosts_path = DefaultKnownHostsPath());
 
 export huxerui::Task<huxerui::terminal::TerminalResult<ConnectResult>>

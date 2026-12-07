@@ -1,6 +1,22 @@
 module;
 
 #include <cstdio>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 module paniterm.transport;
 
@@ -25,29 +41,173 @@ std::string_view TrimAscii(std::string_view text) noexcept {
     return text;
 }
 
-std::vector<std::byte> RunProcessCaptureBytes(const char* command) {
+// 带超时上限捕获外部探测子进程输出，防止 docker/podman/wsl 卡死拖垮探测线程
+std::vector<std::byte> RunProcessCaptureBytes(const char* command, int timeout_ms = 3000) {
+    constexpr std::size_t kMaxOutputBytes = 2ULL * 1024ULL * 1024ULL;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(500, timeout_ms));
 #if defined(_WIN32)
-    FILE* pipe = _popen(command, "rb");
-#else
-    FILE* pipe = popen(command, "r");
-#endif
-    if (!pipe) return {};
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE read_pipe = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (!::CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return {};
+    ::SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = write_pipe;
+    si.hStdError = write_pipe;
+    si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    std::string cmdline = std::string("cmd.exe /C ") + command;
+    const BOOL ok = ::CreateProcessA(
+        nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    ::CloseHandle(write_pipe);
+    if (!ok) {
+        ::CloseHandle(read_pipe);
+        return {};
+    }
+
     std::vector<std::byte> out;
     std::array<std::byte, 4096> buf{};
+    bool timed_out = false;
     while (true) {
-        const std::size_t n = std::fread(buf.data(), 1, buf.size(), pipe);
-        if (n > 0) {
-            out.insert(out.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
+        DWORD avail = 0;
+        if (::PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD got = 0;
+            const DWORD want = static_cast<DWORD>(std::min<std::size_t>(avail, buf.size()));
+            if (::ReadFile(read_pipe, buf.data(), want, &got, nullptr) && got > 0) {
+                const std::size_t room = out.size() < kMaxOutputBytes ? (kMaxOutputBytes - out.size()) : 0;
+                const std::size_t keep = std::min<std::size_t>(room, got);
+                out.insert(out.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(keep));
+                continue;
+            }
         }
-        if (n < buf.size()) break;
+        const DWORD wait_rc = ::WaitForSingleObject(pi.hProcess, 25);
+        if (wait_rc == WAIT_OBJECT_0) {
+            DWORD got = 0;
+            while (::PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0 &&
+                   ::ReadFile(read_pipe, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) && got > 0) {
+                const std::size_t room = out.size() < kMaxOutputBytes ? (kMaxOutputBytes - out.size()) : 0;
+                const std::size_t keep = std::min<std::size_t>(room, got);
+                out.insert(out.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(keep));
+            }
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            timed_out = true;
+            ::TerminateProcess(pi.hProcess, 1);
+            ::WaitForSingleObject(pi.hProcess, 500);
+            break;
+        }
     }
-#if defined(_WIN32)
-    const int rc = _pclose(pipe);
-#else
-    const int rc = pclose(pipe);
-#endif
-    if (rc != 0) return {};
+
+    DWORD exit_code = 1;
+    ::GetExitCodeProcess(pi.hProcess, &exit_code);
+    ::CloseHandle(read_pipe);
+    ::CloseHandle(pi.hThread);
+    ::CloseHandle(pi.hProcess);
+    if (timed_out || exit_code != 0) return {};
     return out;
+#else
+    int pipefd[2]{-1, -1};
+    if (::pipe(pipefd) != 0) return {};
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(pipefd[0]);
+        ::close(pipefd[1]);
+        return {};
+    }
+    if (pid == 0) {
+        ::dup2(pipefd[1], STDOUT_FILENO);
+        const int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        ::close(pipefd[0]);
+        ::close(pipefd[1]);
+        ::execl("/bin/sh", "sh", "-c", command, static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+
+    ::close(pipefd[1]);
+    const int flags = ::fcntl(pipefd[0], F_GETFL, 0);
+    if (flags >= 0) {
+        (void)::fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+    }
+
+    std::vector<std::byte> out;
+    std::array<std::byte, 4096> buf{};
+    bool timed_out = false;
+    bool eof = false;
+    while (!eof) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            timed_out = true;
+            break;
+        }
+        const int rem_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        struct pollfd pfd{};
+        pfd.fd = pipefd[0];
+        pfd.events = POLLIN;
+        const int prc = ::poll(&pfd, 1, std::max(1, rem_ms));
+        if (prc == 0) {
+            timed_out = true;
+            break;
+        }
+        if (prc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        while (true) {
+            const ssize_t n = ::read(pipefd[0], buf.data(), buf.size());
+            if (n > 0) {
+                const std::size_t room = out.size() < kMaxOutputBytes ? (kMaxOutputBytes - out.size()) : 0;
+                const std::size_t keep = std::min<std::size_t>(room, static_cast<std::size_t>(n));
+                out.insert(out.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(keep));
+                continue;
+            }
+            if (n == 0) {
+                eof = true;
+                break;
+            }
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            eof = true;
+            break;
+        }
+    }
+    ::close(pipefd[0]);
+
+    int status = 0;
+    if (timed_out) {
+        (void)::kill(pid, SIGKILL);
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return {};
+    }
+    while (true) {
+        const pid_t w = ::waitpid(pid, &status, WNOHANG);
+        if (w == pid) break;
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return {};
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            (void)::kill(pid, SIGKILL);
+            while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return {};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return {};
+    return out;
+#endif
 }
 
 void AppendUtf8CodePoint(std::string& out, std::uint32_t cp) {
@@ -231,11 +391,39 @@ std::vector<std::string> DiscoverWslDistros() {
 CommandLaunchSpec BuildContainerExecSpec(const ContainerConfig& config) {
     const std::string runtime_bin =
         config.runtime == ContainerRuntime::Podman ? "podman" : "docker";
-    const std::string shell_cmd = config.shell.empty() ? std::string("/bin/sh") : config.shell;
-    return CommandLaunchSpec{
+    CommandLaunchSpec spec{
         .executable = runtime_bin,
-        .arguments = {"exec", "-it", config.container_name, shell_cmd},
+        .arguments = {"exec", "-it", config.container_name},
     };
+    // 按空白拆分容器 shell 命令及其参数，支持如 "/bin/sh -l"
+    std::string cur;
+    bool in_single = false;
+    bool in_double = false;
+    for (const char ch : config.shell) {
+        if (ch == '\'' && !in_double) {
+            in_single = !in_single;
+            continue;
+        }
+        if (ch == '"' && !in_single) {
+            in_double = !in_double;
+            continue;
+        }
+        if (!in_single && !in_double && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')) {
+            if (!cur.empty()) {
+                spec.arguments.push_back(std::move(cur));
+                cur.clear();
+            }
+            continue;
+        }
+        cur.push_back(ch);
+    }
+    if (!cur.empty()) {
+        spec.arguments.push_back(std::move(cur));
+    }
+    if (spec.arguments.size() == 3) {
+        spec.arguments.emplace_back("/bin/sh");
+    }
+    return spec;
 }
 
 CommandLaunchSpec BuildWslLaunchSpec(const WslConfig& config) {

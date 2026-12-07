@@ -47,11 +47,11 @@ jobs:
           set -euo pipefail
           python3 -m py_compile .github/scripts/*.py
           python3 -m unittest discover -s tests -p 'test_*.py' -v
-          if rg -n '^#' src/ui/ src/session/ src/ssh/*.cppm; then
+          if rg -n '^#' src/ui/ src/session/*.cppm src/ssh/*.cppm src/transport/*.cppm src/cli/*.cppm; then
             echo "ERROR: preprocessor directive found in pure module unit" >&2
             exit 1
           fi
-          if rg -n 'Use' build.mcpp src/session/ src/ssh/; then
+          if rg -n 'Use' build.mcpp src/session/ src/ssh/ src/transport/ src/cli/*.cpp src/cli/cli.cppm; then
             echo "ERROR: 'Use' substring found in non-composable unit" >&2
             exit 1
           fi

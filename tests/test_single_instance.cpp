@@ -34,13 +34,19 @@ UTest single_instance_lock_and_activate{"SingleInstanceGuard enforces single loc
     const auto lock_a = dir / "a.lock";
     const auto lock_b = dir / "b.lock";
 
-    std::atomic<int> activations{0};
+    std::mutex act_mu;
+    std::condition_variable act_cv;
+    int activations = 0;
     ps::SingleInstanceGuard guard1;
     const auto r1 = guard1.TryAcquire({
         .lock_path = lock_a,
         .enable_activation_server = true,
-        .on_activate = [&activations] {
-            activations.fetch_add(1, std::memory_order_release);
+        .on_activate = [&] {
+            {
+                std::lock_guard lock(act_mu);
+                ++activations;
+            }
+            act_cv.notify_all();
         },
     });
     expect(eq(r1 == ps::InstanceAcquireResult::Acquired, true));
@@ -54,11 +60,12 @@ UTest single_instance_lock_and_activate{"SingleInstanceGuard enforces single loc
     });
     expect(eq(r2 == ps::InstanceAcquireResult::AlreadyRunning, true));
     expect(eq(guard2.IsOwning(), false));
+    expect(eq(guard2.LastActivationForwarded(), true));
 
-    for (int i = 0; i < 20 && activations.load(std::memory_order_acquire) == 0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    {
+        std::unique_lock lock(act_mu);
+        expect(act_cv.wait_for(lock, std::chrono::seconds(2), [&] { return activations >= 1; }));
     }
-    expect(ge(activations.load(std::memory_order_acquire), 1));
 
     // Different lock path succeeds concurrently.
     ps::SingleInstanceGuard guard_other;

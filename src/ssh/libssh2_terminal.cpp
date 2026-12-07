@@ -40,6 +40,7 @@ SshConnectionState::~SshConnectionState() {
     ShutdownSync();
     if (worker.joinable()) {
         if (worker.get_id() == std::this_thread::get_id()) {
+            // worker 线程退出后若为最后持有者，io.run() 此时已返回，可安全分离并析构成员
             worker.detach();
         } else {
             worker.join();
@@ -49,26 +50,74 @@ SshConnectionState::~SshConnectionState() {
 
 void SshConnectionState::StartWorker() {
     if (worker.joinable()) return;
-    worker = std::thread([this] { io.run(); });
+    auto self = shared_from_this();
+    worker = std::thread([self = std::move(self)] {
+        self->io.run();
+        {
+            std::lock_guard lock(self->worker_mutex);
+            self->worker_exited = true;
+        }
+        self->worker_cv.notify_all();
+    });
+}
+
+void SshConnectionState::FailQueuedSftpTasks(const ht::TerminalError& err) {
+    while (!sftp_tasks.empty()) {
+        auto task = std::move(sftp_tasks.front());
+        sftp_tasks.pop_front();
+        if (task.fail) task.fail(err);
+    }
+}
+
+void SshConnectionState::CancelQueuedTunnelTasks() {
+    while (!tunnel_open_tasks.empty()) {
+        auto task = std::move(tunnel_open_tasks.front());
+        tunnel_open_tasks.pop_front();
+        if (task.cancel) task.cancel();
+    }
 }
 
 void SshConnectionState::ShutdownSync() {
     cancelled.store(true, std::memory_order_release);
-    if (io.stopped()) {
+    const ht::TerminalError closed_err{
+        .code = ht::TerminalErrorCode::Closed,
+        .message = "SSH session closed",
+    };
+
+    bool already_exited = false;
+    {
+        std::lock_guard lock(worker_mutex);
+        already_exited = worker_exited;
+    }
+
+    if (io.stopped() || already_exited) {
+        terminal_closed = true;
+        sftp_closed = true;
+        SettlePendingTerminalAsClosed(closed_err.message);
+        FailQueuedSftpTasks(closed_err);
+        CancelQueuedTunnelTasks();
+        if (on_tunnels_shutdown) {
+            auto cb = std::move(on_tunnels_shutdown);
+            cb();
+        }
+        for (const auto& ch : forward_channels) {
+            if (ch) ch->CloseSync();
+        }
+        forward_channels.clear();
         FreeChannel();
         FreeSftp();
         FreeSessionAndSocket();
         return;
     }
+
     if (worker.joinable() && worker.get_id() != std::this_thread::get_id()) {
-        std::promise<void> done;
-        auto fut = done.get_future();
-        asio::post(io, [this, &done] {
+        auto cleaned = std::make_shared<std::atomic<bool>>(false);
+        asio::post(io, [this, cleaned, closed_err] {
             terminal_closed = true;
             sftp_closed = true;
-            SettlePendingTerminalAsClosed("SSH session closed");
-            sftp_tasks.clear();
-            tunnel_open_tasks.clear();
+            SettlePendingTerminalAsClosed(closed_err.message);
+            FailQueuedSftpTasks(closed_err);
+            CancelQueuedTunnelTasks();
             if (on_tunnels_shutdown) {
                 auto cb = std::move(on_tunnels_shutdown);
                 cb();
@@ -80,13 +129,23 @@ void SshConnectionState::ShutdownSync() {
             FreeChannel();
             FreeSftp();
             FreeSessionAndSocket();
-            done.set_value();
+            cleaned->store(true, std::memory_order_release);
+            worker_cv.notify_all();
         });
-        fut.wait();
+        {
+            std::unique_lock lock(worker_mutex);
+            worker_cv.wait(lock, [&] {
+                return cleaned->load(std::memory_order_acquire) || worker_exited;
+            });
+        }
         work.reset();
         io.stop();
     } else {
-        tunnel_open_tasks.clear();
+        terminal_closed = true;
+        sftp_closed = true;
+        SettlePendingTerminalAsClosed(closed_err.message);
+        FailQueuedSftpTasks(closed_err);
+        CancelQueuedTunnelTasks();
         if (on_tunnels_shutdown) {
             auto cb = std::move(on_tunnels_shutdown);
             cb();
@@ -138,6 +197,8 @@ void SshConnectionState::FreeSessionAndSocket() {
     }
     jump_tunnels.clear();
     session_closed = true;
+    session_closed_atomic.store(true, std::memory_order_release);
+    work.reset();
 }
 
 void SshConnectionState::SettlePendingTerminalAsClosed(std::string_view reason) {
@@ -186,7 +247,10 @@ void SshConnectionState::BeginTerminalCloseOnWorker() {
 void SshConnectionState::BeginSftpCloseOnWorker() {
     if (!sftp_closed) {
         sftp_closed = true;
-        sftp_tasks.clear();
+        FailQueuedSftpTasks({
+            .code = ht::TerminalErrorCode::Closed,
+            .message = "SFTP session closed",
+        });
         FreeSftp();
         MaybeCloseSessionIfIdle();
     }
@@ -217,8 +281,8 @@ void SshConnectionState::FailAll(ht::TerminalErrorCode code, std::string message
         pending_resize.reset();
         rz.done.Complete(ht::TerminalResult<void>::Failure(err));
     }
-    sftp_tasks.clear();
-    tunnel_open_tasks.clear();
+    FailQueuedSftpTasks(err);
+    CancelQueuedTunnelTasks();
     if (on_tunnels_shutdown) {
         auto cb = std::move(on_tunnels_shutdown);
         cb();
@@ -232,7 +296,7 @@ void SshConnectionState::FailAll(ht::TerminalErrorCode code, std::string message
     FreeSessionAndSocket();
 }
 
-void SshConnectionState::ArmSocketWaits() {
+void SshConnectionState::ArmSocketWaits(int extra_block_dirs) {
     if (session_closed || session == nullptr || !sock.is_open()) return;
     bool tunnel_wants_read = false;
     for (const auto& ch : forward_channels) {
@@ -246,7 +310,8 @@ void SshConnectionState::ArmSocketWaits() {
         !sftp_tasks.empty() || !tunnel_open_tasks.empty() || !forward_channels.empty();
     if (!need_any) return;
 
-    const int dirs = libssh2_session_block_directions(Raw(session));
+    // 合并整轮 Pump 累积的方向与当前方向，防止后续通道读覆盖前序写通道的 OUTBOUND 标志
+    const int dirs = extra_block_dirs | libssh2_session_block_directions(Raw(session));
     const bool want_read = (dirs & LIBSSH2_SESSION_BLOCK_INBOUND) != 0 || pending_read.has_value() || tunnel_wants_read;
     const bool want_write = (dirs & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0;
 
@@ -281,6 +346,7 @@ void SshConnectionState::Pump() {
     if (session_closed || session == nullptr) return;
     LIBSSH2_SESSION* raw_session = Raw(session);
     LIBSSH2_CHANNEL* raw_channel = Raw(channel);
+    int block_dirs = 0;
 
     if (!terminal_closed && raw_channel != nullptr) {
         if (pending_resize) {
@@ -290,7 +356,9 @@ void SshConnectionState::Pump() {
                 auto rz = std::move(*pending_resize);
                 pending_resize.reset();
                 rz.done.Complete(ht::TerminalResult<void>::Success());
-            } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+            } else if (rc == LIBSSH2_ERROR_EAGAIN) {
+                block_dirs |= libssh2_session_block_directions(raw_session);
+            } else {
                 auto rz = std::move(*pending_resize);
                 pending_resize.reset();
                 rz.done.Complete(ht::TerminalResult<void>::Failure({
@@ -320,6 +388,7 @@ void SshConnectionState::Pump() {
                     w.done.Complete(ht::TerminalResult<void>::Success());
                 }
             } else if (rc == LIBSSH2_ERROR_EAGAIN) {
+                block_dirs |= libssh2_session_block_directions(raw_session);
                 break;
             } else {
                 auto w = std::move(front);
@@ -335,11 +404,23 @@ void SshConnectionState::Pump() {
             const std::size_t cap = std::max<std::size_t>(1, pending_read->max_bytes);
             huxerui::Bytes buf(cap);
             auto rc = libssh2_channel_read(raw_channel, reinterpret_cast<char*>(buf.data()), buf.size());
-            if (rc <= 0 && rc != LIBSSH2_ERROR_EAGAIN) {
+            if (rc == LIBSSH2_ERROR_EAGAIN) {
+                block_dirs |= libssh2_session_block_directions(raw_session);
+                const auto err_rc = libssh2_channel_read_stderr(
+                    raw_channel, reinterpret_cast<char*>(buf.data()), buf.size());
+                if (err_rc > 0) {
+                    rc = err_rc;
+                } else if (err_rc == LIBSSH2_ERROR_EAGAIN) {
+                    block_dirs |= libssh2_session_block_directions(raw_session);
+                } else if (err_rc < 0) {
+                    rc = err_rc;
+                }
+            } else if (rc <= 0) {
                 const auto err_rc = libssh2_channel_read_stderr(
                     raw_channel, reinterpret_cast<char*>(buf.data()), buf.size());
                 if (err_rc > 0) rc = err_rc;
             }
+
             if (rc > 0) {
                 buf.resize(static_cast<std::size_t>(rc));
                 auto r = std::move(*pending_read);
@@ -370,14 +451,16 @@ void SshConnectionState::Pump() {
     }
 
     while (!sftp_closed && !sftp_tasks.empty()) {
-        if (!sftp_tasks.front()()) {
+        if (!sftp_tasks.front().run()) {
+            block_dirs |= libssh2_session_block_directions(raw_session);
             break;
         }
         sftp_tasks.pop_front();
     }
 
     while (!session_closed && !tunnel_open_tasks.empty()) {
-        if (!tunnel_open_tasks.front()()) {
+        if (!tunnel_open_tasks.front().run()) {
+            block_dirs |= libssh2_session_block_directions(raw_session);
             break;
         }
         tunnel_open_tasks.pop_front();
@@ -387,13 +470,15 @@ void SshConnectionState::Pump() {
         const auto snapshot = forward_channels;
         for (const auto& ch : snapshot) {
             if (session_closed) break;
-            if (ch && !ch->IsClosed()) ch->Pump();
+            if (ch && !ch->IsClosed()) {
+                block_dirs |= ch->Pump();
+            }
         }
         std::erase_if(forward_channels, [](const auto& ch) { return !ch || ch->IsClosed(); });
         MaybeCloseSessionIfIdle();
     }
 
-    ArmSocketWaits();
+    ArmSocketWaits(block_dirs);
 }
 
 namespace {
@@ -403,7 +488,7 @@ public:
     explicit Libssh2Backend(std::shared_ptr<SshConnectionState> state) : state_(std::move(state)) {}
 
     ~Libssh2Backend() override {
-        if (state_) {
+        if (state_ && !state_->io.stopped()) {
             asio::post(state_->io, [state = state_] { state->BeginTerminalCloseOnWorker(); });
         }
     }
@@ -419,6 +504,14 @@ public:
                             .message = "SSH session is closed",
                         }));
                         return;
+                    }
+                    if (state->pending_read) {
+                        auto prev = std::move(*state->pending_read);
+                        state->pending_read.reset();
+                        prev.done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                            .code = ht::TerminalErrorCode::Closed,
+                            .message = "Superseded by newer read request",
+                        }));
                     }
                     state->pending_read.emplace(PendingRead{
                         .max_bytes = maximum_bytes,
@@ -466,6 +559,11 @@ public:
                             .message = "SSH session is closed",
                         }));
                         return;
+                    }
+                    if (state->pending_resize) {
+                        auto prev = std::move(*state->pending_resize);
+                        state->pending_resize.reset();
+                        prev.done.Complete(ht::TerminalResult<void>::Success());
                     }
                     state->pending_resize.emplace(PendingResize{
                         .size = size,
@@ -518,9 +616,35 @@ std::string LastSessionError(OpaqueSession* session) {
 
 asio::awaitable<asio::error_code> WaitSessionIo(asio::ip::tcp::socket& sock, OpaqueSession* session) {
     const int dir = libssh2_session_block_directions(Raw(session));
+    const bool want_in = (dir & LIBSSH2_SESSION_BLOCK_INBOUND) != 0;
+    const bool want_out = (dir & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0;
     asio::error_code ec;
-    if ((dir & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0 &&
-        (dir & LIBSSH2_SESSION_BLOCK_INBOUND) == 0) {
+    if (want_in && want_out) {
+        auto ex = co_await asio::this_coro::executor;
+        struct BothWait {
+            asio::steady_timer signal;
+            bool settled = false;
+            asio::error_code ec;
+            explicit BothWait(asio::any_io_executor e) : signal(e) {
+                signal.expires_at(asio::steady_timer::time_point::max());
+            }
+        };
+        auto waiter = std::make_shared<BothWait>(ex);
+        auto on_ready = [waiter, &sock](asio::error_code wait_ec) {
+            if (waiter->settled) return;
+            waiter->settled = true;
+            waiter->ec = wait_ec;
+            asio::error_code ignored;
+            sock.cancel(ignored);
+            waiter->signal.cancel();
+        };
+        sock.async_wait(asio::ip::tcp::socket::wait_read, on_ready);
+        sock.async_wait(asio::ip::tcp::socket::wait_write, on_ready);
+        asio::error_code sig_ec;
+        co_await waiter->signal.async_wait(asio::redirect_error(asio::use_awaitable, sig_ec));
+        co_return waiter->ec;
+    }
+    if (want_out && !want_in) {
         co_await sock.async_wait(asio::ip::tcp::socket::wait_write,
                                  asio::redirect_error(asio::use_awaitable, ec));
     } else {

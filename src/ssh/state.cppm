@@ -19,10 +19,20 @@ export struct JumpTunnel {
 
 export struct ActiveTunnelChannel {
     virtual ~ActiveTunnelChannel() = default;
-    virtual void Pump() = 0;
+    virtual int Pump() = 0;
     virtual void CloseSync() = 0;
     virtual bool WantsSessionRead() const noexcept = 0;
     virtual bool IsClosed() const noexcept = 0;
+};
+
+export struct QueuedSftpTask {
+    std::function<bool()> run;
+    std::function<void(huxerui::terminal::TerminalError)> fail;
+};
+
+export struct QueuedTunnelOpenTask {
+    std::function<bool()> run;
+    std::function<void()> cancel;
 };
 
 export using WorkGuard = decltype(asio::make_work_guard(std::declval<asio::io_context&>()));
@@ -53,7 +63,12 @@ export struct SshConnectionState : public std::enable_shared_from_this<SshConnec
     OpaqueSftp* sftp = nullptr;
     std::thread worker;
 
+    std::mutex worker_mutex;
+    std::condition_variable worker_cv;
+    bool worker_exited = false;
+
     std::atomic<bool> cancelled{false};
+    std::atomic<bool> session_closed_atomic{false};
     bool terminal_closed = false;
     bool sftp_closed = false;
     bool session_closed = false;
@@ -65,8 +80,8 @@ export struct SshConnectionState : public std::enable_shared_from_this<SshConnec
     std::optional<PendingResize> pending_resize;
     std::optional<huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<void>>> pending_terminal_close;
     std::optional<huxerui::CallbackCompletion<huxerui::terminal::TerminalResult<void>>> pending_sftp_close;
-    std::deque<std::function<bool()>> sftp_tasks;
-    std::deque<std::function<bool()>> tunnel_open_tasks;
+    std::deque<QueuedSftpTask> sftp_tasks;
+    std::deque<QueuedTunnelOpenTask> tunnel_open_tasks;
     std::vector<std::shared_ptr<ActiveTunnelChannel>> forward_channels;
     std::size_t active_tunnel_listeners = 0;
     std::function<void()> on_tunnels_shutdown;
@@ -81,11 +96,13 @@ export struct SshConnectionState : public std::enable_shared_from_this<SshConnec
     void FreeSftp();
     void FreeSessionAndSocket();
     void SettlePendingTerminalAsClosed(std::string_view reason);
+    void FailQueuedSftpTasks(const huxerui::terminal::TerminalError& err);
+    void CancelQueuedTunnelTasks();
     void BeginTerminalCloseOnWorker();
     void BeginSftpCloseOnWorker();
     void MaybeCloseSessionIfIdle();
     void FailAll(huxerui::terminal::TerminalErrorCode code, std::string message);
-    void ArmSocketWaits();
+    void ArmSocketWaits(int extra_block_dirs = 0);
     void Pump();
 };
 

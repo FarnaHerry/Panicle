@@ -53,8 +53,8 @@ mcpp test
 规范守卫（均应无异常匹配输出）：
 
 ```bash
-rg -n "^#" src/ui/ src/session/ src/ssh/*.cppm
-rg -n "Use" build.mcpp src/session/ src/ssh/
+rg -n "^#" src/ui/ src/session/*.cppm src/ssh/*.cppm src/transport/*.cppm src/cli/*.cppm
+rg -n "Use" build.mcpp src/session/ src/ssh/ src/transport/ src/cli/*.cpp src/cli/cli.cppm
 find src tests -type f \( -name '*.cpp' -o -name '*.cppm' -o -name '*.hpp' \) -exec sh -c 'for f; do n=$(wc -l < "$f"); [ "$n" -gt 1000 ] && echo "$f: $n"; done' _ {} +
 ```
 

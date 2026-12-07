@@ -46,8 +46,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 BASE_URL="${BASE_URL%/}"
-if [[ ! "$BASE_URL" =~ ^https?://[^[:space:]]+$ ]]; then
-  die "Invalid --base-url: $BASE_URL"
+if [[ ! "$BASE_URL" =~ ^https://[^[:space:]]+$ ]]; then
+  die "Invalid --base-url (HTTPS required): $BASE_URL"
 fi
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
@@ -58,9 +58,9 @@ fi
 download_to() {
   local url="$1" dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 3 --retry-delay 1 --proto '=https,http' "$url" -o "$dest"
+    curl -fsSL --retry 3 --retry-delay 1 --proto '=https' "$url" -o "$dest"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" "$url"
+    wget --https-only -qO "$dest" "$url"
   else
     die "Neither curl nor wget is installed."
   fi
@@ -103,12 +103,15 @@ download_to "${BASE_URL}/paniterm.asc" "$KEY_FILE" || die "Failed to download ${
 
 [[ -s "$KEY_FILE" ]] || die "Downloaded GPG public key is empty."
 
-if [[ "$EXPECTED_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]] && command -v gpg >/dev/null 2>&1; then
-  ACTUAL_FPR="$(gpg --batch --show-keys --with-colons "$KEY_FILE" 2>/dev/null | awk -F: '$1 == "fpr" {print toupper($10); exit}')"
-  if [[ -n "$ACTUAL_FPR" && "$ACTUAL_FPR" != "$EXPECTED_FINGERPRINT" ]]; then
-    die "GPG key fingerprint mismatch: expected ${EXPECTED_FINGERPRINT}, got ${ACTUAL_FPR}"
+if [[ "$EXPECTED_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]]; then
+  if ! command -v gpg >/dev/null 2>&1; then
+    die "gpg is required to verify signing key fingerprint ${EXPECTED_FINGERPRINT}; install gnupg and re-run."
   fi
-  log "Verified signing key fingerprint: ${ACTUAL_FPR:-$EXPECTED_FINGERPRINT}"
+  ACTUAL_FPR="$(gpg --batch --show-keys --with-colons "$KEY_FILE" 2>/dev/null | awk -F: '$1 == "fpr" {print toupper($10); exit}')"
+  if [[ -z "$ACTUAL_FPR" || "$ACTUAL_FPR" != "$EXPECTED_FINGERPRINT" ]]; then
+    die "GPG key fingerprint mismatch: expected ${EXPECTED_FINGERPRINT}, got ${ACTUAL_FPR:-<empty>}"
+  fi
+  log "Verified signing key fingerprint: ${ACTUAL_FPR}"
 fi
 
 check_user_local_shadow() {

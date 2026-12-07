@@ -15,6 +15,7 @@ module paniterm.ssh.state;
 
 import std;
 import asio;
+import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
 import paniterm.ssh;
@@ -26,6 +27,7 @@ namespace ht = huxerui::terminal;
 namespace {
 
 constexpr std::size_t kSftpChunkBytes = 32 * 1024;
+std::atomic<std::uint64_t> g_part_seq{1};
 
 inline LIBSSH2_SESSION* Raw(OpaqueSession* s) noexcept { return reinterpret_cast<LIBSSH2_SESSION*>(s); }
 inline LIBSSH2_SFTP* Raw(OpaqueSftp* s) noexcept { return reinterpret_cast<LIBSSH2_SFTP*>(s); }
@@ -69,42 +71,71 @@ bool EnsureSftpSubsystem(const std::shared_ptr<SshConnectionState>& state, std::
 template <class T>
 huxerui::Task<ht::TerminalResult<T>> RunSftpStep(
     const std::shared_ptr<SshConnectionState>& state,
-    std::function<bool(const std::shared_ptr<SshConnectionState>&, huxerui::CallbackCompletion<ht::TerminalResult<T>>&)> step) {
+    std::function<bool(const std::shared_ptr<SshConnectionState>&, huxerui::CallbackCompletion<ht::TerminalResult<T>>&)> step,
+    std::function<void(const std::shared_ptr<SshConnectionState>&)> on_abort = {}) {
     co_return co_await huxerui::AwaitCallback<ht::TerminalResult<T>>(
-        [state, step = std::move(step)](huxerui::CallbackCompletion<ht::TerminalResult<T>> done) mutable {
-            asio::post(state->io, [state, step = std::move(step), done = std::move(done)]() mutable {
-                if (state->session_closed || state->sftp_closed || state->session == nullptr) {
-                    done.Complete(ht::TerminalResult<T>::Failure({
-                        .code = ht::TerminalErrorCode::Closed,
-                        .message = "SFTP session is closed",
-                    }));
-                    return;
-                }
-                auto shared_done = std::make_shared<huxerui::CallbackCompletion<ht::TerminalResult<T>>>(std::move(done));
-                auto shared_step = std::make_shared<decltype(step)>(std::move(step));
-                state->sftp_tasks.push_back([state, shared_step, shared_done]() -> bool {
+        [state, step = std::move(step), on_abort = std::move(on_abort)](
+            huxerui::CallbackCompletion<ht::TerminalResult<T>> done) mutable {
+            asio::post(
+                state->io,
+                [state, step = std::move(step), on_abort = std::move(on_abort),
+                 done = std::move(done)]() mutable {
                     if (state->session_closed || state->sftp_closed || state->session == nullptr) {
-                        shared_done->Complete(ht::TerminalResult<T>::Failure({
+                        if (on_abort) on_abort(state);
+                        done.Complete(ht::TerminalResult<T>::Failure({
                             .code = ht::TerminalErrorCode::Closed,
                             .message = "SFTP session is closed",
                         }));
-                        return true;
+                        return;
                     }
-                    std::string init_err;
-                    if (!EnsureSftpSubsystem(state, init_err)) {
-                        if (!init_err.empty()) {
-                            shared_done->Complete(ht::TerminalResult<T>::Failure({
-                                .code = ht::TerminalErrorCode::IoFailed,
-                                .message = std::move(init_err),
-                            }));
+                    auto shared_done =
+                        std::make_shared<huxerui::CallbackCompletion<ht::TerminalResult<T>>>(std::move(done));
+                    auto shared_step = std::make_shared<decltype(step)>(std::move(step));
+                    auto shared_abort = std::make_shared<decltype(on_abort)>(std::move(on_abort));
+                    auto settled = std::make_shared<std::atomic<bool>>(false);
+
+                    QueuedSftpTask task;
+                    task.run = [state, shared_step, shared_done, shared_abort, settled]() -> bool {
+                        if (settled->load(std::memory_order_acquire)) return true;
+                        if (state->session_closed || state->sftp_closed || state->session == nullptr) {
+                            if (!settled->exchange(true, std::memory_order_acq_rel)) {
+                                if (*shared_abort) (*shared_abort)(state);
+                                shared_done->Complete(ht::TerminalResult<T>::Failure({
+                                    .code = ht::TerminalErrorCode::Closed,
+                                    .message = "SFTP session is closed",
+                                }));
+                            }
                             return true;
                         }
-                        return false;
-                    }
-                    return (*shared_step)(state, *shared_done);
+                        std::string init_err;
+                        if (!EnsureSftpSubsystem(state, init_err)) {
+                            if (!init_err.empty()) {
+                                if (!settled->exchange(true, std::memory_order_acq_rel)) {
+                                    if (*shared_abort) (*shared_abort)(state);
+                                    shared_done->Complete(ht::TerminalResult<T>::Failure({
+                                        .code = ht::TerminalErrorCode::IoFailed,
+                                        .message = std::move(init_err),
+                                    }));
+                                }
+                                return true;
+                            }
+                            return false;
+                        }
+                        const bool finished = (*shared_step)(state, *shared_done);
+                        if (finished) {
+                            settled->store(true, std::memory_order_release);
+                        }
+                        return finished;
+                    };
+                    task.fail = [state, shared_done, shared_abort, settled](ht::TerminalError err) {
+                        if (!settled->exchange(true, std::memory_order_acq_rel)) {
+                            if (*shared_abort) (*shared_abort)(state);
+                            shared_done->Complete(ht::TerminalResult<T>::Failure(std::move(err)));
+                        }
+                    };
+                    state->sftp_tasks.push_back(std::move(task));
+                    state->Pump();
                 });
-                state->Pump();
-            });
             return std::function<void()>{};
         });
 }
@@ -122,7 +153,7 @@ public:
     explicit Libssh2SftpClient(std::shared_ptr<SshConnectionState> state) : state_(std::move(state)) {}
 
     ~Libssh2SftpClient() override {
-        if (state_) {
+        if (state_ && !state_->io.stopped()) {
             asio::post(state_->io, [state = state_] { state->BeginSftpCloseOnWorker(); });
         }
     }
@@ -215,6 +246,12 @@ public:
                 });
                 done.Complete(ht::TerminalResult<std::vector<SftpEntry>>::Success(std::move(ls->entries)));
                 return true;
+            },
+            [ls](const std::shared_ptr<SshConnectionState>& state) {
+                if (ls->handle != nullptr && state->sftp != nullptr) {
+                    (void)libssh2_sftp_closedir(ls->handle);
+                }
+                ls->handle = nullptr;
             });
     }
 
@@ -310,7 +347,7 @@ public:
             });
         }
         std::error_code sz_ec;
-        const std::uint64_t sz = std::filesystem::file_size(std::filesystem::path(local_path), sz_ec);
+        const std::uint64_t sz = std::filesystem::file_size(mcpplibs::os::fs::from_utf8(local_path), sz_ec);
         co_return co_await UploadStreamAsync(
             std::move(stream_res).Value(),
             sz_ec ? 0ULL : sz,
@@ -380,7 +417,8 @@ public:
         TransferProgressFn on_progress,
         std::shared_ptr<std::atomic<bool>> cancel_flag) override {
         using Return = ht::TerminalResult<std::uint64_t>;
-        const huxerui::File part_file(local_file.Path() + ".paniterm.part");
+        const std::uint64_t seq = g_part_seq.fetch_add(1, std::memory_order_relaxed);
+        const huxerui::File part_file(local_file.Path() + ".paniterm." + std::to_string(seq) + ".part");
         auto out_res = co_await part_file.OpenWriteAsync(huxerui::FileWriteMode::Truncate);
         if (!out_res.Succeeded()) {
             co_return Return::Failure({
@@ -530,7 +568,7 @@ private:
                         reinterpret_cast<const char*>(ws->bytes.data() + ws->offset),
                         ws->bytes.size() - ws->offset);
                     if (rc == LIBSSH2_ERROR_EAGAIN) return false;
-                    if (rc < 0) {
+                    if (rc <= 0) {
                         done.Complete(ht::TerminalResult<void>::Failure(
                             MakeSftpError(ht::TerminalErrorCode::IoFailed, "SFTP write failed", state)));
                         return true;

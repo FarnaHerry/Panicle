@@ -72,6 +72,7 @@ export struct TlsCertChallenge {
     std::uint16_t port = 443;
     std::string subject;
     std::string sha256_fingerprint;
+    std::string verify_error;
 };
 
 export using TlsCertConfirmFn = std::function<huxerui::Task<bool>(TlsCertChallenge)>;
@@ -152,6 +153,10 @@ private:
     huxerui::terminal::TerminalSize size_;
     bool naws_enabled_ = false;
     bool server_echo_ = false;
+    std::array<bool, 256> local_enabled_{};
+    std::array<bool, 256> local_refused_{};
+    std::array<bool, 256> remote_enabled_{};
+    std::array<bool, 256> remote_refused_{};
 };
 
 export ValidationResult ValidateSerialConfig(const SerialConfig& config);

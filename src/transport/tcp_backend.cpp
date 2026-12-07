@@ -1,5 +1,16 @@
 module;
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincrypt.h>
+#endif
+
 #include <asio/buffer.hpp>
 #include <asio/connect.hpp>
 #include <asio/error.hpp>
@@ -19,6 +30,7 @@ module;
 module paniterm.transport;
 
 import std;
+import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
 import paniterm.transport.detail;
@@ -28,24 +40,6 @@ namespace paniterm::transport {
 namespace ht = huxerui::terminal;
 
 namespace {
-
-constexpr std::byte kIac{255};
-constexpr std::byte kDont{254};
-constexpr std::byte kDo{253};
-constexpr std::byte kWont{252};
-constexpr std::byte kWill{251};
-constexpr std::byte kSb{250};
-constexpr std::byte kSe{240};
-constexpr std::byte kOptEcho{1};
-constexpr std::byte kOptSga{3};
-constexpr std::byte kOptTtype{24};
-constexpr std::byte kOptNaws{31};
-
-void AppendIacCmd(std::vector<std::byte>& out, std::byte cmd, std::byte opt) {
-    out.push_back(kIac);
-    out.push_back(cmd);
-    out.push_back(opt);
-}
 
 std::string FormatSha256ColonHex(std::span<const unsigned char> digest) {
     static constexpr char kHex[] = "0123456789ABCDEF";
@@ -66,133 +60,6 @@ std::string MbedtlsErrorString(int err) {
 }
 
 } // namespace
-
-TelnetCodec::TelnetCodec(ht::TerminalSize initial_size) : size_(initial_size) {}
-
-std::vector<std::byte> TelnetCodec::ProcessInbound(
-    std::span<const std::byte> data,
-    std::vector<std::byte>& reply_out) {
-    std::vector<std::byte> out;
-    out.reserve(data.size());
-
-    for (const std::byte b : data) {
-        switch (state_) {
-            case State::Data:
-                if (b == kIac) {
-                    state_ = State::Iac;
-                } else {
-                    out.push_back(b);
-                }
-                break;
-            case State::Iac:
-                if (b == kIac) {
-                    out.push_back(kIac);
-                    state_ = State::Data;
-                } else if (b == kWill || b == kWont || b == kDo || b == kDont) {
-                    cmd_ = b;
-                    state_ = State::Command;
-                } else if (b == kSb) {
-                    sb_buf_.clear();
-                    state_ = State::Subneg;
-                } else {
-                    state_ = State::Data;
-                }
-                break;
-            case State::Command:
-                if (cmd_ == kDo) {
-                    if (b == kOptSga || b == kOptTtype) {
-                        AppendIacCmd(reply_out, kWill, b);
-                    } else if (b == kOptNaws) {
-                        AppendIacCmd(reply_out, kWill, kOptNaws);
-                        naws_enabled_ = true;
-                        const auto naws = EncodeResize(size_);
-                        reply_out.insert(reply_out.end(), naws.begin(), naws.end());
-                    } else {
-                        AppendIacCmd(reply_out, kWont, b);
-                    }
-                } else if (cmd_ == kWill) {
-                    if (b == kOptEcho) {
-                        server_echo_ = true;
-                        AppendIacCmd(reply_out, kDo, kOptEcho);
-                    } else if (b == kOptSga) {
-                        AppendIacCmd(reply_out, kDo, kOptSga);
-                    } else {
-                        AppendIacCmd(reply_out, kDont, b);
-                    }
-                } else if (cmd_ == kWont && b == kOptEcho) {
-                    server_echo_ = false;
-                } else if (cmd_ == kDont && b == kOptNaws) {
-                    naws_enabled_ = false;
-                }
-                state_ = State::Data;
-                break;
-            case State::Subneg:
-                if (b == kIac) {
-                    state_ = State::SubnegIac;
-                } else if (sb_buf_.size() < 256) {
-                    sb_buf_.push_back(b);
-                }
-                break;
-            case State::SubnegIac:
-                if (b == kIac) {
-                    if (sb_buf_.size() < 256) sb_buf_.push_back(kIac);
-                    state_ = State::Subneg;
-                } else if (b == kSe) {
-                    if (sb_buf_.size() >= 2 && sb_buf_[0] == kOptTtype && sb_buf_[1] == std::byte{1}) {
-                        static constexpr std::string_view kTerm = "xterm-256color";
-                        reply_out.push_back(kIac);
-                        reply_out.push_back(kSb);
-                        reply_out.push_back(kOptTtype);
-                        reply_out.push_back(std::byte{0});
-                        for (char ch : kTerm) reply_out.push_back(static_cast<std::byte>(ch));
-                        reply_out.push_back(kIac);
-                        reply_out.push_back(kSe);
-                    }
-                    sb_buf_.clear();
-                    state_ = State::Data;
-                } else {
-                    sb_buf_.clear();
-                    state_ = State::Data;
-                }
-                break;
-        }
-    }
-    return out;
-}
-
-std::vector<std::byte> TelnetCodec::EncodeOutbound(std::span<const std::byte> data) const {
-    std::vector<std::byte> out;
-    out.reserve(data.size() + 8);
-    for (const std::byte b : data) {
-        out.push_back(b);
-        if (b == kIac) out.push_back(kIac);
-    }
-    return out;
-}
-
-std::vector<std::byte> TelnetCodec::EncodeResize(ht::TerminalSize size) {
-    size_ = size;
-    if (!naws_enabled_) return {};
-    const std::uint16_t w = static_cast<std::uint16_t>(std::clamp(size.columns, 1, 65535));
-    const std::uint16_t h = static_cast<std::uint16_t>(std::clamp(size.rows, 1, 65535));
-    std::vector<std::byte> out;
-    out.reserve(9);
-    out.push_back(kIac);
-    out.push_back(kSb);
-    out.push_back(kOptNaws);
-    auto push_escaped = [&](std::uint8_t byte) {
-        const std::byte b{byte};
-        out.push_back(b);
-        if (b == kIac) out.push_back(kIac);
-    };
-    push_escaped(static_cast<std::uint8_t>((w >> 8U) & 0xFFU));
-    push_escaped(static_cast<std::uint8_t>(w & 0xFFU));
-    push_escaped(static_cast<std::uint8_t>((h >> 8U) & 0xFFU));
-    push_escaped(static_cast<std::uint8_t>(h & 0xFFU));
-    out.push_back(kIac);
-    out.push_back(kSe);
-    return out;
-}
 
 ValidationResult ValidateTcpConfig(const TcpConfig& config) {
     if (config.host.empty()) {
@@ -250,6 +117,50 @@ struct QueuedWrite {
     std::function<void(std::error_code, std::size_t)> on_done;
 };
 
+struct TcpWriteState : std::enable_shared_from_this<TcpWriteState> {
+    std::shared_ptr<SocketOwner> owner;
+    std::deque<QueuedWrite> write_queue;
+    bool writing = false;
+    bool closed = false;
+
+    explicit TcpWriteState(std::shared_ptr<SocketOwner> in_owner) : owner(std::move(in_owner)) {}
+
+    void FailRemaining(std::error_code ec) {
+        while (!write_queue.empty()) {
+            auto q = std::move(write_queue.front());
+            write_queue.pop_front();
+            if (q.on_done) q.on_done(ec, 0);
+        }
+    }
+
+    void Flush() {
+        if (closed || writing || write_queue.empty()) return;
+        writing = true;
+        auto item = std::make_shared<QueuedWrite>(std::move(write_queue.front()));
+        write_queue.pop_front();
+        std::weak_ptr<TcpWriteState> weak = shared_from_this();
+        asio::async_write(
+            owner->sock,
+            asio::buffer(item->data.data(), item->data.size()),
+            [weak, item](const asio::error_code& ec, std::size_t n) {
+                const auto self = weak.lock();
+                if (!self) {
+                    if (item->on_done) {
+                        item->on_done(std::make_error_code(std::errc::operation_canceled), 0);
+                    }
+                    return;
+                }
+                self->writing = false;
+                if (item->on_done) item->on_done(ec, n);
+                if (ec) {
+                    self->FailRemaining(ec);
+                    return;
+                }
+                if (!self->closed) self->Flush();
+            });
+    }
+};
+
 class TcpAdapter final : public detail::ByteStreamAdapter {
 public:
     TcpAdapter(
@@ -257,6 +168,7 @@ public:
         bool telnet,
         ht::TerminalSize initial_size)
         : owner_(std::move(owner)),
+          write_state_(std::make_shared<TcpWriteState>(owner_)),
           telnet_(telnet),
           codec_(initial_size) {
         worker_ = LaunchOwnerWorker(owner_);
@@ -277,30 +189,38 @@ public:
         owner_->sock.async_read_some(
             asio::buffer(buffer.data(), buffer.size()),
             [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
-                cb(ec, n);
+                if (ec == asio::error::eof) {
+                    cb(detail::StreamEofError(), n);
+                } else {
+                    cb(ec, n);
+                }
             });
     }
 
     void AsyncWrite(
         std::span<const std::byte> data,
         std::function<void(std::error_code, std::size_t)> on_done) override {
-        write_queue_.push_back(QueuedWrite{
+        if (write_state_->closed) {
+            if (on_done) on_done(std::make_error_code(std::errc::operation_canceled), 0);
+            return;
+        }
+        write_state_->write_queue.push_back(QueuedWrite{
             .data = {data.begin(), data.end()},
             .on_done = std::move(on_done),
         });
-        FlushWriteQueue();
+        write_state_->Flush();
     }
 
     std::vector<std::byte> TransformInbound(std::span<const std::byte> data) override {
         if (!telnet_) return {data.begin(), data.end()};
         std::vector<std::byte> reply;
         auto out = codec_.ProcessInbound(data, reply);
-        if (!reply.empty()) {
-            write_queue_.push_back(QueuedWrite{
+        if (!reply.empty() && !write_state_->closed) {
+            write_state_->write_queue.push_back(QueuedWrite{
                 .data = std::move(reply),
                 .on_done = {},
             });
-            FlushWriteQueue();
+            write_state_->Flush();
         }
         return out;
     }
@@ -310,69 +230,133 @@ public:
         return codec_.EncodeOutbound(data);
     }
 
+    bool ShouldLocalEcho(bool configured_local_echo) const noexcept override {
+        if (telnet_ && codec_.ServerEchoEnabled()) return false;
+        return configured_local_echo;
+    }
+
     void OnResize(ht::TerminalSize size) override {
         if (!telnet_) return;
         auto packet = codec_.EncodeResize(size);
-        if (!packet.empty()) {
-            write_queue_.push_back(QueuedWrite{
+        if (!packet.empty() && !write_state_->closed) {
+            write_state_->write_queue.push_back(QueuedWrite{
                 .data = std::move(packet),
                 .on_done = {},
             });
-            FlushWriteQueue();
+            write_state_->Flush();
         }
     }
 
     void CloseSync() override {
-        closed_ = true;
+        write_state_->closed = true;
         asio::error_code ec;
         if (owner_->sock.is_open()) {
             owner_->sock.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
             owner_->sock.close(ec);
         }
-        while (!write_queue_.empty()) {
-            auto q = std::move(write_queue_.front());
-            write_queue_.pop_front();
-            if (q.on_done) q.on_done(std::make_error_code(std::errc::operation_canceled), 0);
-        }
+        write_state_->FailRemaining(std::make_error_code(std::errc::operation_canceled));
     }
 
 private:
-    void FlushWriteQueue() {
-        if (closed_ || writing_ || write_queue_.empty()) return;
-        writing_ = true;
-        auto item = std::make_shared<QueuedWrite>(std::move(write_queue_.front()));
-        write_queue_.pop_front();
-        asio::async_write(
-            owner_->sock,
-            asio::buffer(item->data.data(), item->data.size()),
-            [this, item](const asio::error_code& ec, std::size_t n) {
-                writing_ = false;
-                if (item->on_done) item->on_done(ec, n);
-                if (!ec && !closed_) FlushWriteQueue();
-            });
-    }
-
     std::shared_ptr<SocketOwner> owner_;
+    std::shared_ptr<TcpWriteState> write_state_;
     std::thread worker_;
     bool telnet_ = false;
     TelnetCodec codec_;
-    std::deque<QueuedWrite> write_queue_;
-    bool writing_ = false;
-    bool closed_ = false;
 };
+
+std::string ReadEnvVar(const char* name) {
+    if (name == nullptr) return {};
+#ifdef _WIN32
+    const DWORD len = ::GetEnvironmentVariableA(name, nullptr, 0);
+    if (len == 0) return {};
+    std::string out(len, '\0');
+    const DWORD copied = ::GetEnvironmentVariableA(name, out.data(), len);
+    if (copied == 0) return {};
+    out.resize(copied);
+    return out;
+#else
+    const char* val = std::getenv(name);
+    return val != nullptr ? std::string(val) : std::string{};
+#endif
+}
+
+bool LoadCaPemFile(mbedtls_x509_crt* crt, const std::filesystem::path& path) {
+    const auto pem = mcpplibs::os::fs::read(path);
+    if (!pem.has_value() || pem->empty()) return false;
+    std::string nul_terminated = *pem;
+    nul_terminated.push_back('\0');
+    const int rc = mbedtls_x509_crt_parse(
+        crt,
+        reinterpret_cast<const unsigned char*>(nul_terminated.data()),
+        nul_terminated.size());
+    return rc >= 0 && crt->version != 0;
+}
+
+// 优先按 SSL_CERT_FILE 加载根证书，否则从宿主平台系统 CA 路径或 Windows ROOT 存储加载
+bool LoadSystemCaBundle(mbedtls_x509_crt* crt) {
+    const std::string env_file = ReadEnvVar("SSL_CERT_FILE");
+    if (!env_file.empty()) {
+        return LoadCaPemFile(crt, mcpplibs::os::fs::from_utf8(env_file));
+    }
+#ifdef _WIN32
+    bool loaded = false;
+    if (HMODULE mod = ::LoadLibraryW(L"crypt32.dll")) {
+        using OpenStoreFn = HCERTSTORE(WINAPI*)(HCRYPTPROV_LEGACY, LPCSTR);
+        using EnumCertFn = PCCERT_CONTEXT(WINAPI*)(HCERTSTORE, PCCERT_CONTEXT);
+        using CloseStoreFn = BOOL(WINAPI*)(HCERTSTORE, DWORD);
+        const auto open_fn = reinterpret_cast<OpenStoreFn>(::GetProcAddress(mod, "CertOpenSystemStoreA"));
+        const auto enum_fn = reinterpret_cast<EnumCertFn>(::GetProcAddress(mod, "CertEnumCertificatesInStore"));
+        const auto close_fn = reinterpret_cast<CloseStoreFn>(::GetProcAddress(mod, "CertCloseStore"));
+        if (open_fn && enum_fn && close_fn) {
+            if (HCERTSTORE store = open_fn(0, "ROOT")) {
+                PCCERT_CONTEXT ctx = nullptr;
+                while ((ctx = enum_fn(store, ctx)) != nullptr) {
+                    if (ctx->pbCertEncoded != nullptr && ctx->cbCertEncoded > 0) {
+                        if (mbedtls_x509_crt_parse_der(crt, ctx->pbCertEncoded, ctx->cbCertEncoded) == 0) {
+                            loaded = true;
+                        }
+                    }
+                }
+                close_fn(store, 0);
+            }
+        }
+        ::FreeLibrary(mod);
+    }
+    return loaded;
+#else
+    static constexpr const char* kCaPaths[] = {
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+        "/opt/homebrew/etc/openssl@3/cert.pem",
+        "/usr/local/etc/openssl@3/cert.pem",
+    };
+    for (const char* path : kCaPaths) {
+        if (LoadCaPemFile(crt, std::filesystem::path(path))) {
+            return true;
+        }
+    }
+    return false;
+#endif
+}
 
 struct TlsSessionHolder {
     std::shared_ptr<SocketOwner> owner;
     mbedtls_entropy_context entropy{};
     mbedtls_ctr_drbg_context ctr_drbg{};
+    mbedtls_x509_crt cacert{};
     mbedtls_ssl_config conf{};
     mbedtls_ssl_context ssl{};
+    bool has_ca_chain = false;
     bool initialized = false;
     std::error_code last_bio_error;
 
     TlsSessionHolder() {
         mbedtls_entropy_init(&entropy);
         mbedtls_ctr_drbg_init(&ctr_drbg);
+        mbedtls_x509_crt_init(&cacert);
         mbedtls_ssl_config_init(&conf);
         mbedtls_ssl_init(&ssl);
         initialized = true;
@@ -382,6 +366,7 @@ struct TlsSessionHolder {
         if (initialized) {
             mbedtls_ssl_free(&ssl);
             mbedtls_ssl_config_free(&conf);
+            mbedtls_x509_crt_free(&cacert);
             mbedtls_ctr_drbg_free(&ctr_drbg);
             mbedtls_entropy_free(&entropy);
         }
@@ -415,9 +400,174 @@ int TlsBioRecv(void* ctx, unsigned char* buf, std::size_t len) {
     return -1;
 }
 
+struct PendingTlsRead {
+    std::span<std::byte> buffer;
+    std::function<void(std::error_code, std::size_t)> on_done;
+};
+
+struct QueuedTlsWrite {
+    std::vector<std::byte> data;
+    std::size_t offset = 0;
+    std::function<void(std::error_code, std::size_t)> on_done;
+};
+
+// 在单一 io_context 线程上串行驱动 mbedtls_ssl_read 与 mbedtls_ssl_write，杜绝并发与裸 this 悬垂
+struct TlsIoState : std::enable_shared_from_this<TlsIoState> {
+    std::shared_ptr<TlsSessionHolder> holder;
+    bool closed = false;
+    bool waiting_read = false;
+    bool waiting_write = false;
+    std::optional<PendingTlsRead> pending_read;
+    std::deque<QueuedTlsWrite> write_queue;
+
+    explicit TlsIoState(std::shared_ptr<TlsSessionHolder> in_holder)
+        : holder(std::move(in_holder)) {}
+
+    void FailAll(std::error_code ec) {
+        if (pending_read) {
+            auto r = std::move(*pending_read);
+            pending_read.reset();
+            if (r.on_done) r.on_done(ec, 0);
+        }
+        while (!write_queue.empty()) {
+            auto w = std::move(write_queue.front());
+            write_queue.pop_front();
+            if (w.on_done) w.on_done(ec, w.offset);
+        }
+    }
+
+    void Close() {
+        if (closed) return;
+        closed = true;
+        (void)mbedtls_ssl_close_notify(&holder->ssl);
+        asio::error_code ec;
+        if (holder->owner->sock.is_open()) {
+            holder->owner->sock.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+            holder->owner->sock.close(ec);
+        }
+        FailAll(std::make_error_code(std::errc::operation_canceled));
+    }
+
+    void Pump() {
+        if (closed) {
+            FailAll(std::make_error_code(std::errc::operation_canceled));
+            return;
+        }
+        bool need_read = false;
+        bool need_write = false;
+
+        if (pending_read) {
+            holder->last_bio_error.clear();
+            const int rc = mbedtls_ssl_read(
+                &holder->ssl,
+                reinterpret_cast<unsigned char*>(pending_read->buffer.data()),
+                pending_read->buffer.size());
+            if (rc > 0) {
+                auto r = std::move(*pending_read);
+                pending_read.reset();
+                if (r.on_done) r.on_done({}, static_cast<std::size_t>(rc));
+            } else if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+                auto r = std::move(*pending_read);
+                pending_read.reset();
+                if (r.on_done) r.on_done(detail::StreamEofError(), 0);
+            } else if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
+                need_read = true;
+            } else if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                need_write = true;
+            } else {
+                const auto err = holder->last_bio_error
+                    ? holder->last_bio_error
+                    : std::make_error_code(std::errc::io_error);
+                auto r = std::move(*pending_read);
+                pending_read.reset();
+                if (r.on_done) r.on_done(err, 0);
+            }
+        }
+
+        while (!closed && !write_queue.empty()) {
+            auto& front = write_queue.front();
+            if (front.offset >= front.data.size()) {
+                auto done = std::move(front.on_done);
+                const std::size_t total = front.offset;
+                write_queue.pop_front();
+                if (done) done({}, total);
+                continue;
+            }
+            holder->last_bio_error.clear();
+            const int rc = mbedtls_ssl_write(
+                &holder->ssl,
+                reinterpret_cast<const unsigned char*>(front.data.data() + front.offset),
+                front.data.size() - front.offset);
+            if (rc > 0) {
+                front.offset += static_cast<std::size_t>(rc);
+                if (front.offset >= front.data.size()) {
+                    auto done = std::move(front.on_done);
+                    const std::size_t total = front.offset;
+                    write_queue.pop_front();
+                    if (done) done({}, total);
+                }
+                continue;
+            }
+            if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
+                need_read = true;
+                break;
+            }
+            if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                need_write = true;
+                break;
+            }
+            const auto err = holder->last_bio_error
+                ? holder->last_bio_error
+                : std::make_error_code(std::errc::io_error);
+            while (!write_queue.empty()) {
+                auto w = std::move(write_queue.front());
+                write_queue.pop_front();
+                if (w.on_done) w.on_done(err, w.offset);
+            }
+            break;
+        }
+
+        if (closed || !holder->owner->sock.is_open()) return;
+
+        std::weak_ptr<TlsIoState> weak = shared_from_this();
+        if (need_read && !waiting_read) {
+            waiting_read = true;
+            holder->owner->sock.async_wait(
+                asio::ip::tcp::socket::wait_read,
+                [weak](const asio::error_code& ec) {
+                    const auto self = weak.lock();
+                    if (!self) return;
+                    self->waiting_read = false;
+                    if (ec && !self->closed) {
+                        self->FailAll(ec == asio::error::eof ? detail::StreamEofError() : ec);
+                        return;
+                    }
+                    self->Pump();
+                });
+        }
+        if (need_write && !waiting_write) {
+            waiting_write = true;
+            holder->owner->sock.async_wait(
+                asio::ip::tcp::socket::wait_write,
+                [weak](const asio::error_code& ec) {
+                    const auto self = weak.lock();
+                    if (!self) return;
+                    self->waiting_write = false;
+                    if (ec && !self->closed) {
+                        self->FailAll(ec);
+                        return;
+                    }
+                    self->Pump();
+                });
+        }
+    }
+};
+
 class TlsAdapter final : public detail::ByteStreamAdapter {
 public:
-    explicit TlsAdapter(std::shared_ptr<TlsSessionHolder> holder) : holder_(std::move(holder)) {
+    explicit TlsAdapter(std::shared_ptr<TlsSessionHolder> holder)
+        : holder_(std::move(holder)),
+          io_state_(std::make_shared<TlsIoState>(holder_)) {
         worker_ = LaunchOwnerWorker(holder_->owner);
     }
 
@@ -433,105 +583,55 @@ public:
     void AsyncReadSome(
         std::span<std::byte> buffer,
         std::function<void(std::error_code, std::size_t)> on_done) override {
-        StepRead(buffer, std::move(on_done));
+        if (io_state_->pending_read && io_state_->pending_read->on_done) {
+            auto prev = std::move(*io_state_->pending_read);
+            io_state_->pending_read.reset();
+            prev.on_done(std::make_error_code(std::errc::operation_canceled), 0);
+        }
+        io_state_->pending_read.emplace(PendingTlsRead{
+            .buffer = buffer,
+            .on_done = std::move(on_done),
+        });
+        io_state_->Pump();
     }
 
     void AsyncWrite(
         std::span<const std::byte> data,
         std::function<void(std::error_code, std::size_t)> on_done) override {
-        StepWrite(data, 0, std::move(on_done));
+        if (io_state_->closed) {
+            if (on_done) on_done(std::make_error_code(std::errc::operation_canceled), 0);
+            return;
+        }
+        io_state_->write_queue.push_back(QueuedTlsWrite{
+            .data = {data.begin(), data.end()},
+            .offset = 0,
+            .on_done = std::move(on_done),
+        });
+        io_state_->Pump();
     }
 
     void CloseSync() override {
-        if (closed_) return;
-        closed_ = true;
-        (void)mbedtls_ssl_close_notify(&holder_->ssl);
-        asio::error_code ec;
-        if (holder_->owner->sock.is_open()) {
-            holder_->owner->sock.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
-            holder_->owner->sock.close(ec);
-        }
+        io_state_->Close();
     }
 
 private:
-    void StepRead(
-        std::span<std::byte> buffer,
-        std::function<void(std::error_code, std::size_t)> on_done) {
-        if (closed_) {
-            on_done(std::make_error_code(std::errc::operation_canceled), 0);
-            return;
-        }
-        const int rc = mbedtls_ssl_read(
-            &holder_->ssl,
-            reinterpret_cast<unsigned char*>(buffer.data()),
-            buffer.size());
-        if (rc > 0) {
-            on_done({}, static_cast<std::size_t>(rc));
-            return;
-        }
-        if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
-            on_done(asio::error::eof, 0);
-            return;
-        }
-        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            const auto wait_type = (rc == MBEDTLS_ERR_SSL_WANT_WRITE)
-                ? asio::ip::tcp::socket::wait_write
-                : asio::ip::tcp::socket::wait_read;
-            holder_->owner->sock.async_wait(
-                wait_type,
-                [this, buffer, on_done = std::move(on_done)](const asio::error_code& ec) mutable {
-                    if (ec) {
-                        on_done(ec, 0);
-                        return;
-                    }
-                    StepRead(buffer, std::move(on_done));
-                });
-            return;
-        }
-        on_done(holder_->last_bio_error ? holder_->last_bio_error : std::make_error_code(std::errc::io_error), 0);
-    }
-
-    void StepWrite(
-        std::span<const std::byte> data,
-        std::size_t offset,
-        std::function<void(std::error_code, std::size_t)> on_done) {
-        if (closed_) {
-            on_done(std::make_error_code(std::errc::operation_canceled), offset);
-            return;
-        }
-        while (offset < data.size()) {
-            const int rc = mbedtls_ssl_write(
-                &holder_->ssl,
-                reinterpret_cast<const unsigned char*>(data.data() + offset),
-                data.size() - offset);
-            if (rc > 0) {
-                offset += static_cast<std::size_t>(rc);
-                continue;
-            }
-            if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                const auto wait_type = (rc == MBEDTLS_ERR_SSL_WANT_READ)
-                    ? asio::ip::tcp::socket::wait_read
-                    : asio::ip::tcp::socket::wait_write;
-                holder_->owner->sock.async_wait(
-                    wait_type,
-                    [this, data, offset, on_done = std::move(on_done)](const asio::error_code& ec) mutable {
-                        if (ec) {
-                            on_done(ec, offset);
-                            return;
-                        }
-                        StepWrite(data, offset, std::move(on_done));
-                    });
-                return;
-            }
-            on_done(holder_->last_bio_error ? holder_->last_bio_error : std::make_error_code(std::errc::io_error), offset);
-            return;
-        }
-        on_done({}, offset);
-    }
-
     std::shared_ptr<TlsSessionHolder> holder_;
+    std::shared_ptr<TlsIoState> io_state_;
     std::thread worker_;
-    bool closed_ = false;
+};
+
+struct ResolveConnectState {
+    std::shared_ptr<SocketOwner> owner;
+    asio::ip::tcp::resolver resolver;
+    asio::steady_timer timer;
+    std::atomic<bool> cancelled{false};
+    bool timed_out = false;
+    bool finished = false;
+    asio::error_code error;
+    std::string stage = "TCP connect";
+
+    explicit ResolveConnectState(std::shared_ptr<SocketOwner> in_owner)
+        : owner(std::move(in_owner)), resolver(owner->io), timer(owner->io) {}
 };
 
 huxerui::Task<ht::TerminalResult<std::shared_ptr<SocketOwner>>> ConnectRawTcpSocketAsync(
@@ -541,77 +641,124 @@ huxerui::Task<ht::TerminalResult<std::shared_ptr<SocketOwner>>> ConnectRawTcpSoc
     co_return co_await huxerui::AwaitCallback<ht::TerminalResult<std::shared_ptr<SocketOwner>>>(
         [host = std::move(host), port, timeout_ms](
             huxerui::CallbackCompletion<ht::TerminalResult<std::shared_ptr<SocketOwner>>> done) mutable {
-            auto owner = std::make_shared<SocketOwner>();
-            auto cancelled = std::make_shared<std::atomic<bool>>(false);
+            auto st = std::make_shared<ResolveConnectState>(std::make_shared<SocketOwner>());
 
-            std::thread([owner, cancelled, host = std::move(host), port, timeout_ms, done = std::move(done)]() mutable {
-                asio::error_code ec;
-                auto& raw = *owner;
-                asio::ip::tcp::resolver resolver(raw.io);
-                const auto results = resolver.resolve(host, std::to_string(port), ec);
-                if (ec) {
-                    done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Failure({
-                        .code = ht::TerminalErrorCode::StartFailed,
-                        .message = "Resolve failed: " + ec.message(),
-                    }));
-                    return;
-                }
-
-                asio::steady_timer timer(raw.io);
-                timer.expires_after(std::chrono::milliseconds(std::max(1000, timeout_ms)));
-                bool timed_out = false;
-                bool connect_done = false;
-                asio::error_code connect_ec;
-
-                timer.async_wait([&](const asio::error_code& tec) {
-                    if (!tec && !connect_done) {
-                        timed_out = true;
+            std::thread([st, host = std::move(host), port, timeout_ms, done = std::move(done)]() mutable {
+                st->timer.expires_after(std::chrono::milliseconds(std::max(1000, timeout_ms)));
+                st->timer.async_wait([st](const asio::error_code& tec) {
+                    if (!tec && !st->finished) {
+                        st->timed_out = true;
+                        st->resolver.cancel();
                         asio::error_code ignored;
-                        raw.sock.close(ignored);
+                        st->owner->sock.close(ignored);
                     }
                 });
 
-                asio::async_connect(
-                    raw.sock,
-                    results,
-                    [&](const asio::error_code& cec, const asio::ip::tcp::endpoint&) {
-                        connect_done = true;
-                        connect_ec = cec;
-                        timer.cancel();
+                st->resolver.async_resolve(
+                    host,
+                    std::to_string(port),
+                    [st](const asio::error_code& rec, asio::ip::tcp::resolver::results_type results) {
+                        if (st->finished) return;
+                        if (rec) {
+                            st->stage = "Resolve";
+                            st->error = rec;
+                            st->finished = true;
+                            st->timer.cancel();
+                            return;
+                        }
+                        asio::async_connect(
+                            st->owner->sock,
+                            results,
+                            [st](const asio::error_code& cec, const asio::ip::tcp::endpoint&) {
+                                st->error = cec;
+                                st->finished = true;
+                                st->timer.cancel();
+                            });
                     });
 
-                raw.io.run();
-                if (cancelled->load(std::memory_order_acquire)) {
+                st->owner->io.run();
+                if (st->cancelled.load(std::memory_order_acquire)) {
                     return;
                 }
-                raw.io.restart();
-                if (timed_out) {
+                st->owner->io.restart();
+                if (st->timed_out) {
                     done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
                         .message = "Connection timed out",
                     }));
                     return;
                 }
-                if (connect_ec) {
+                if (st->error) {
                     done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
-                        .message = connect_ec.message(),
+                        .message = st->stage + " failed: " + st->error.message(),
                     }));
                     return;
                 }
-                raw.sock.set_option(asio::ip::tcp::no_delay(true), ec);
-                done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Success(std::move(owner)));
+                asio::error_code ec;
+                st->owner->sock.set_option(asio::ip::tcp::no_delay(true), ec);
+                done.Complete(ht::TerminalResult<std::shared_ptr<SocketOwner>>::Success(std::move(st->owner)));
             }).detach();
 
-            return [owner, cancelled] {
-                cancelled->store(true, std::memory_order_release);
-                asio::post(owner->io, [o = owner] {
+            return [st] {
+                st->cancelled.store(true, std::memory_order_release);
+                asio::post(st->owner->io, [st] {
+                    st->resolver.cancel();
+                    st->timer.cancel();
                     asio::error_code ignored;
-                    o->sock.close(ignored);
+                    st->owner->sock.close(ignored);
                 });
             };
         });
 }
+
+struct TlsHandshakeOutcome {
+    bool ca_verified = false;
+    TlsCertChallenge challenge;
+};
+
+struct TlsHandshakeState : std::enable_shared_from_this<TlsHandshakeState> {
+    std::shared_ptr<TlsSessionHolder> holder;
+    asio::steady_timer timer;
+    std::atomic<bool> cancelled{false};
+    bool timed_out = false;
+    bool finished = false;
+    std::string error;
+
+    explicit TlsHandshakeState(std::shared_ptr<TlsSessionHolder> in_holder)
+        : holder(std::move(in_holder)), timer(holder->owner->io) {}
+
+    void Step() {
+        if (finished || cancelled.load(std::memory_order_acquire)) return;
+        const int rc = mbedtls_ssl_handshake(&holder->ssl);
+        if (rc == 0) {
+            finished = true;
+            timer.cancel();
+            return;
+        }
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            const auto wait_type = (rc == MBEDTLS_ERR_SSL_WANT_WRITE)
+                ? asio::ip::tcp::socket::wait_write
+                : asio::ip::tcp::socket::wait_read;
+            std::weak_ptr<TlsHandshakeState> weak = shared_from_this();
+            holder->owner->sock.async_wait(wait_type, [weak](const asio::error_code& wec) {
+                const auto self = weak.lock();
+                if (!self || self->finished) return;
+                if (wec) {
+                    if (!self->timed_out) self->error = wec.message();
+                    self->finished = true;
+                    self->timer.cancel();
+                    return;
+                }
+                self->Step();
+            });
+            return;
+        }
+        error = "TLS handshake failed: " + MbedtlsErrorString(rc);
+        finished = true;
+        timer.cancel();
+    }
+};
 
 } // namespace
 
@@ -672,6 +819,10 @@ ConnectTcpAsync(TcpConnectOptions options) {
             .message = "TLS config failed: " + MbedtlsErrorString(cfg_rc),
         });
     }
+    holder->has_ca_chain = LoadSystemCaBundle(&holder->cacert);
+    if (holder->has_ca_chain) {
+        mbedtls_ssl_conf_ca_chain(&holder->conf, &holder->cacert, nullptr);
+    }
     mbedtls_ssl_conf_authmode(&holder->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_rng(&holder->conf, mbedtls_ctr_drbg_random, &holder->ctr_drbg);
 
@@ -685,69 +836,91 @@ ConnectTcpAsync(TcpConnectOptions options) {
     (void)mbedtls_ssl_set_hostname(&holder->ssl, options.config.host.c_str());
     mbedtls_ssl_set_bio(&holder->ssl, holder.get(), TlsBioSend, TlsBioRecv, nullptr);
 
-    auto hs_res = co_await huxerui::AwaitCallback<ht::TerminalResult<TlsCertChallenge>>(
-        [holder, host = options.config.host, port = options.config.port](
-            huxerui::CallbackCompletion<ht::TerminalResult<TlsCertChallenge>> done) mutable {
-            std::thread([holder, host = std::move(host), port, done = std::move(done)]() mutable {
-                int rc = 0;
-                while ((rc = mbedtls_ssl_handshake(&holder->ssl)) != 0) {
-                    if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
-                        asio::error_code wec;
-                        holder->owner->sock.wait(asio::ip::tcp::socket::wait_read, wec);
-                        if (wec) {
-                            done.Complete(ht::TerminalResult<TlsCertChallenge>::Failure({
-                                .code = ht::TerminalErrorCode::StartFailed,
-                                .message = wec.message(),
-                            }));
-                            return;
-                        }
-                        continue;
+    auto hs_res = co_await huxerui::AwaitCallback<ht::TerminalResult<TlsHandshakeOutcome>>(
+        [holder, host = options.config.host, port = options.config.port,
+         timeout_ms = options.config.connect_timeout_ms](
+            huxerui::CallbackCompletion<ht::TerminalResult<TlsHandshakeOutcome>> done) mutable {
+            auto st = std::make_shared<TlsHandshakeState>(holder);
+            std::thread([st, host = std::move(host), port, timeout_ms, done = std::move(done)]() mutable {
+                st->timer.expires_after(std::chrono::milliseconds(std::max(1000, timeout_ms)));
+                st->timer.async_wait([st](const asio::error_code& tec) {
+                    if (!tec && !st->finished) {
+                        st->timed_out = true;
+                        st->finished = true;
+                        asio::error_code ignored;
+                        st->holder->owner->sock.close(ignored);
                     }
-                    if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                        asio::error_code wec;
-                        holder->owner->sock.wait(asio::ip::tcp::socket::wait_write, wec);
-                        if (wec) {
-                            done.Complete(ht::TerminalResult<TlsCertChallenge>::Failure({
-                                .code = ht::TerminalErrorCode::StartFailed,
-                                .message = wec.message(),
-                            }));
-                            return;
-                        }
-                        continue;
-                    }
-                    done.Complete(ht::TerminalResult<TlsCertChallenge>::Failure({
+                });
+                asio::post(st->holder->owner->io, [st] { st->Step(); });
+                st->holder->owner->io.run();
+                if (st->cancelled.load(std::memory_order_acquire)) {
+                    return;
+                }
+                st->holder->owner->io.restart();
+                if (st->timed_out) {
+                    done.Complete(ht::TerminalResult<TlsHandshakeOutcome>::Failure({
                         .code = ht::TerminalErrorCode::StartFailed,
-                        .message = "TLS handshake failed: " + MbedtlsErrorString(rc),
+                        .message = "TLS handshake timed out",
+                    }));
+                    return;
+                }
+                if (!st->error.empty()) {
+                    done.Complete(ht::TerminalResult<TlsHandshakeOutcome>::Failure({
+                        .code = ht::TerminalErrorCode::StartFailed,
+                        .message = st->error,
                     }));
                     return;
                 }
 
-                TlsCertChallenge challenge{.host = host, .port = port};
-                if (const mbedtls_x509_crt* cert = mbedtls_ssl_get_peer_cert(&holder->ssl)) {
+                TlsHandshakeOutcome outcome;
+                outcome.challenge = TlsCertChallenge{.host = host, .port = port};
+                const mbedtls_x509_crt* cert = mbedtls_ssl_get_peer_cert(&st->holder->ssl);
+                if (cert != nullptr) {
                     char subj[256]{};
                     (void)mbedtls_x509_dn_gets(subj, sizeof(subj), &cert->subject);
-                    challenge.subject = subj;
+                    outcome.challenge.subject = subj;
                     std::array<unsigned char, 32> digest{};
                     if (mbedtls_sha256(cert->raw.p, cert->raw.len, digest.data(), 0) == 0) {
-                        challenge.sha256_fingerprint = "SHA256:" + FormatSha256ColonHex(digest);
+                        outcome.challenge.sha256_fingerprint = "SHA256:" + FormatSha256ColonHex(digest);
                     }
                 }
-                done.Complete(ht::TerminalResult<TlsCertChallenge>::Success(std::move(challenge)));
+                const std::uint32_t verify_flags = mbedtls_ssl_get_verify_result(&st->holder->ssl);
+                if (st->holder->has_ca_chain && cert != nullptr && verify_flags == 0) {
+                    outcome.ca_verified = true;
+                } else if (cert == nullptr) {
+                    outcome.challenge.verify_error = "Peer presented no TLS certificate";
+                } else if (!st->holder->has_ca_chain) {
+                    outcome.challenge.verify_error = "System CA trust bundle not found";
+                } else {
+                    char vbuf[256]{};
+                    const int vlen = mbedtls_x509_crt_verify_info(vbuf, sizeof(vbuf), "", verify_flags);
+                    outcome.challenge.verify_error = vlen > 0 ? std::string(vbuf) : "Certificate verification failed";
+                }
+                done.Complete(ht::TerminalResult<TlsHandshakeOutcome>::Success(std::move(outcome)));
             }).detach();
-            return std::function<void()>{};
+
+            return [st] {
+                st->cancelled.store(true, std::memory_order_release);
+                asio::post(st->holder->owner->io, [st] {
+                    st->timer.cancel();
+                    asio::error_code ignored;
+                    st->holder->owner->sock.close(ignored);
+                });
+            };
         });
 
     if (!hs_res.Succeeded()) {
         co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure(hs_res.Error());
     }
 
-    if (options.config.strict_tls) {
-        const auto challenge = std::move(hs_res).Value();
+    const auto outcome = std::move(hs_res).Value();
+    if (!outcome.ca_verified && options.config.strict_tls) {
         bool trusted = false;
         if (options.on_tls_cert) {
-            trusted = co_await options.on_tls_cert(challenge);
+            trusted = co_await options.on_tls_cert(outcome.challenge);
         }
         if (!trusted) {
+            holder->owner->StopIo();
             co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure({
                 .code = ht::TerminalErrorCode::StartFailed,
                 .message = "TLS peer certificate rejected",

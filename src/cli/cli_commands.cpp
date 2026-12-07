@@ -21,28 +21,13 @@ namespace ps = paniterm::session;
 namespace pssh = paniterm::ssh;
 namespace pt = paniterm::transport;
 
-namespace {
+namespace detail {
 
-huxerui::Task<void> SleepInterruptibleMsAsync(int ms, std::shared_ptr<std::atomic<bool>> cancel_flag) {
-    co_await huxerui::AwaitCallback<void>(
-        [ms, cancel_flag = std::move(cancel_flag)](huxerui::CallbackCompletion<void> done) mutable {
-            auto stopped = std::make_shared<std::atomic<bool>>(false);
-            std::thread([ms, cancel_flag, stopped, done = std::move(done)]() mutable {
-                const int steps = std::max(1, (ms + 14) / 15);
-                for (int s = 0; s < steps; ++s) {
-                    if (stopped->load(std::memory_order_acquire) ||
-                        (cancel_flag && cancel_flag->load(std::memory_order_acquire))) {
-                        break;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                }
-                if (!stopped->exchange(true, std::memory_order_acq_rel)) {
-                    done.Complete();
-                }
-            }).detach();
-            return [stopped] { stopped->store(true, std::memory_order_release); };
-        });
-}
+std::string SanitizeUtf8ForJson(std::span<const std::byte> data);
+
+} // namespace detail
+
+namespace {
 
 std::optional<std::uint16_t> ParsePortArg(std::string_view text) {
     if (text.empty()) return std::nullopt;
@@ -158,6 +143,8 @@ SshTargetResolution ResolveSshConfig(
 
     pssh::HostConfig cfg;
     cfg.connect_timeout_ms = flags.timeout_ms.value_or(settings.connect_timeout_ms);
+    // --host-key accept 为临时放行，不写入 known_hosts 防止篡改或污染本机信任库
+    cfg.persist_trusted_host_key = (flags.host_key_policy != HostKeyPolicy::Accept);
     if (flags.known_hosts.has_value()) cfg.known_hosts_path = *flags.known_hosts;
 
     std::string self_id;
@@ -232,6 +219,7 @@ SshTargetResolution ResolveSshConfig(
                 .auth = hop.auth,
                 .private_key_path = hop.private_key_path,
                 .known_hosts_path = cfg.known_hosts_path,
+                .persist_trusted_host_key = cfg.persist_trusted_host_key,
                 .connect_timeout_ms = cfg.connect_timeout_ms,
             });
         }
@@ -298,8 +286,12 @@ bool ConsumeCommonSshFlag(
     std::span<const std::string_view> args,
     std::size_t& i,
     CommonSshFlags& flags,
-    std::string& err_out) {
+    std::string& err_out,
+    bool allow_short_flags = true) {
     const std::string_view a = args[i];
+    if (!allow_short_flags && a.size() == 2 && a[0] == '-' && a[1] != '-') {
+        return false;
+    }
     auto need_next = [&](std::string_view flag_name) -> std::optional<std::string_view> {
         if (i + 1 >= args.size()) {
             err_out = "Missing value for " + std::string(flag_name);
@@ -307,42 +299,42 @@ bool ConsumeCommonSshFlag(
         }
         return args[++i];
     };
-    if (a == "--json" || a == "-j") { flags.fmt = CliFormat::Json; return true; }
+    if (a == "--json" || (allow_short_flags && a == "-j")) { flags.fmt = CliFormat::Json; return true; }
     if (a == "--hosts-file") {
-        if (const auto v = need_next(a)) flags.hosts_file = std::filesystem::path(*v);
-        return err_out.empty();
+        if (const auto v = need_next(a)) flags.hosts_file = mcpplibs::os::fs::from_utf8(*v);
+        return true;
     }
     if (a == "--known-hosts") {
-        if (const auto v = need_next(a)) flags.known_hosts = std::filesystem::path(*v);
-        return err_out.empty();
+        if (const auto v = need_next(a)) flags.known_hosts = mcpplibs::os::fs::from_utf8(*v);
+        return true;
     }
-    if (a == "-u" || a == "--user") {
+    if ((allow_short_flags && a == "-u") || a == "--user") {
         if (const auto v = need_next(a)) flags.user = std::string(*v);
-        return err_out.empty();
+        return true;
     }
-    if (a == "-p" || a == "--port") {
+    if ((allow_short_flags && a == "-p") || a == "--port") {
         if (const auto v = need_next(a)) {
             const auto p = ParsePortArg(*v);
             if (!p) err_out = "Invalid port: " + std::string(*v);
             else flags.port = *p;
         }
-        return err_out.empty();
+        return true;
     }
-    if (a == "-i" || a == "--key") {
+    if ((allow_short_flags && a == "-i") || a == "--key") {
         if (const auto v = need_next(a)) flags.key_path = std::string(*v);
-        return err_out.empty();
+        return true;
     }
     if (a == "--password-env") {
         if (const auto v = need_next(a)) flags.password_env = std::string(*v);
-        return err_out.empty();
+        return true;
     }
     if (a == "--passphrase-env") {
         if (const auto v = need_next(a)) flags.passphrase_env = std::string(*v);
-        return err_out.empty();
+        return true;
     }
-    if (a == "-J" || a == "--jump") {
+    if ((allow_short_flags && a == "-J") || a == "--jump") {
         if (const auto v = need_next(a)) flags.jump_host_id = std::string(*v);
-        return err_out.empty();
+        return true;
     }
     if (a == "--timeout") {
         if (const auto v = need_next(a)) {
@@ -350,7 +342,7 @@ bool ConsumeCommonSshFlag(
             if (!ms || *ms < 100) err_out = "Invalid timeout ms: " + std::string(*v);
             else flags.timeout_ms = *ms;
         }
-        return err_out.empty();
+        return true;
     }
     if (a == "--host-key") {
         if (const auto v = need_next(a)) {
@@ -359,11 +351,11 @@ bool ConsumeCommonSshFlag(
             else if (*v == "accept") flags.host_key_policy = HostKeyPolicy::Accept;
             else err_out = "Invalid --host-key policy (expected strict|tofu|accept)";
         }
-        return err_out.empty();
+        return true;
     }
     if (a == "--trust-fingerprint") {
         if (const auto v = need_next(a)) flags.trust_fingerprint = std::string(*v);
-        return err_out.empty();
+        return true;
     }
     return false;
 }
@@ -376,7 +368,9 @@ int HandleExecCommand(std::span<const std::string_view> args, const CliIo& io, C
         if (!after_dashdash && args[i] == "--") { after_dashdash = true; continue; }
         if (!after_dashdash) {
             std::string err;
-            if (ConsumeCommonSshFlag(args, i, flags, err)) {
+            // 远端命令开始后不再截获短参数，避免误吞 id -u / ls -p 等远端命令选项
+            const bool allow_short = pos.size() < 2;
+            if (ConsumeCommonSshFlag(args, i, flags, err, allow_short)) {
                 if (!err.empty()) return EmitError(io, flags.fmt, "invalid_flag", err);
                 continue;
             }
@@ -431,16 +425,24 @@ int HandleSftpCommand(std::span<const std::string_view> args, const CliIo& io, C
     const std::string_view sub = args[0];
     CommonSshFlags flags{.fmt = initial_fmt};
     bool is_dir = false;
+    bool after_dashdash = false;
     std::vector<std::string_view> pos;
     for (std::size_t i = 1; i < args.size(); ++i) {
-        if (args[i] == "--dir") { is_dir = true; continue; }
-        std::string err;
-        if (ConsumeCommonSshFlag(args, i, flags, err)) {
-            if (!err.empty()) return EmitError(io, flags.fmt, "invalid_flag", err);
-            continue;
+        if (!after_dashdash && args[i] == "--") { after_dashdash = true; continue; }
+        if (!after_dashdash) {
+            if (args[i] == "--dir") { is_dir = true; continue; }
+            std::string err;
+            if (ConsumeCommonSshFlag(args, i, flags, err)) {
+                if (!err.empty()) return EmitError(io, flags.fmt, "invalid_flag", err);
+                continue;
+            }
+            if (args[i].starts_with("-")) return EmitError(io, flags.fmt, "invalid_flag", "Unknown flag: " + std::string(args[i]));
         }
-        if (args[i].starts_with("-")) return EmitError(io, flags.fmt, "invalid_flag", "Unknown flag: " + std::string(args[i]));
         pos.push_back(args[i]);
+    }
+    if (sub != "realpath" && sub != "ls" && sub != "get" && sub != "put" &&
+        sub != "mkdir" && sub != "rm" && sub != "mv") {
+        return EmitError(io, flags.fmt, "invalid_args", "Unknown sftp subcommand: " + std::string(sub));
     }
     if (pos.empty()) return EmitError(io, flags.fmt, "invalid_args", "Missing target host");
 
@@ -551,45 +553,71 @@ int HandleSendCommand(std::span<const std::string_view> args, const CliIo& io, C
     std::filesystem::path hosts_file = ps::DefaultHostsFilePath();
     bool hex_mode = false;
     bool crlf = false;
+    bool crlf_set = false;
     bool local_echo = false;
+    bool local_echo_set = false;
     int wait_ms = 1000;
     std::size_t max_bytes = 65536;
     TlsVerifyPolicy tls_policy = TlsVerifyPolicy::Strict;
+    bool tls_policy_set = false;
     std::optional<std::string> tls_fp;
     int timeout_ms = 10'000;
+    bool after_dashdash = false;
     std::vector<std::string_view> pos;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto a = args[i];
-        if (a == "--json" || a == "-j") fmt = CliFormat::Json;
-        else if (a == "--hex") hex_mode = true;
-        else if (a == "--crlf") crlf = true;
-        else if (a == "--local-echo") local_echo = true;
-        else if (a == "--hosts-file" && i + 1 < args.size()) hosts_file = std::filesystem::path(args[++i]);
-        else if (a == "--wait-ms" && i + 1 < args.size()) {
-            const auto ms = ParseIntArg(args[++i]);
-            if (!ms || *ms < 0) return EmitError(io, fmt, "invalid_flag", "Invalid --wait-ms");
-            wait_ms = *ms;
-        } else if (a == "--read-bytes" && i + 1 < args.size()) {
-            const auto n = ParseIntArg(args[++i]);
-            if (!n || *n <= 0) return EmitError(io, fmt, "invalid_flag", "Invalid --read-bytes");
-            max_bytes = static_cast<std::size_t>(*n);
-        } else if (a == "--timeout" && i + 1 < args.size()) {
-            const auto ms = ParseIntArg(args[++i]);
-            if (!ms || *ms < 100) return EmitError(io, fmt, "invalid_flag", "Invalid --timeout");
-            timeout_ms = *ms;
-        } else if (a == "--tls-verify" && i + 1 < args.size()) {
-            const auto v = args[++i];
-            if (v == "strict") tls_policy = TlsVerifyPolicy::Strict;
-            else if (v == "accept") tls_policy = TlsVerifyPolicy::Accept;
-            else return EmitError(io, fmt, "invalid_flag", "Invalid --tls-verify (strict|accept)");
-        } else if (a == "--tls-fingerprint" && i + 1 < args.size()) {
-            tls_fp = std::string(args[++i]);
-        } else if (a.starts_with("-")) {
-            return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
-        } else {
-            pos.push_back(a);
+        if (!after_dashdash && a == "--") { after_dashdash = true; continue; }
+        if (!after_dashdash) {
+            if (a == "--json" || a == "-j") { fmt = CliFormat::Json; continue; }
+            if (a == "--hex") { hex_mode = true; continue; }
+            if (a == "--crlf") { crlf = true; crlf_set = true; continue; }
+            if (a == "--local-echo") { local_echo = true; local_echo_set = true; continue; }
+            if (a == "--hosts-file") {
+                if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --hosts-file");
+                hosts_file = mcpplibs::os::fs::from_utf8(args[++i]);
+                continue;
+            }
+            if (a == "--wait-ms") {
+                if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --wait-ms");
+                const auto ms = ParseIntArg(args[++i]);
+                if (!ms || *ms < 0) return EmitError(io, fmt, "invalid_flag", "Invalid --wait-ms");
+                wait_ms = *ms;
+                continue;
+            }
+            if (a == "--read-bytes") {
+                if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --read-bytes");
+                const auto n = ParseIntArg(args[++i]);
+                if (!n || *n <= 0) return EmitError(io, fmt, "invalid_flag", "Invalid --read-bytes");
+                max_bytes = static_cast<std::size_t>(*n);
+                continue;
+            }
+            if (a == "--timeout") {
+                if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --timeout");
+                const auto ms = ParseIntArg(args[++i]);
+                if (!ms || *ms < 100) return EmitError(io, fmt, "invalid_flag", "Invalid --timeout");
+                timeout_ms = *ms;
+                continue;
+            }
+            if (a == "--tls-verify") {
+                if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --tls-verify");
+                const auto v = args[++i];
+                if (v == "strict") tls_policy = TlsVerifyPolicy::Strict;
+                else if (v == "accept") tls_policy = TlsVerifyPolicy::Accept;
+                else return EmitError(io, fmt, "invalid_flag", "Invalid --tls-verify (strict|accept)");
+                tls_policy_set = true;
+                continue;
+            }
+            if (a == "--tls-fingerprint") {
+                if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --tls-fingerprint");
+                tls_fp = std::string(args[++i]);
+                continue;
+            }
+            if (a.starts_with("-")) {
+                return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
+            }
         }
+        pos.push_back(a);
     }
 
     if (pos.empty()) return EmitError(io, fmt, "invalid_args", "Usage: paniterm send <target-or-uri> [payload]");
@@ -642,10 +670,24 @@ int HandleSendCommand(std::span<const std::string_view> args, const CliIo& io, C
         if (!saved) {
             return EmitError(io, fmt, "not_found", "Unknown transport target/URI: " + std::string(target));
         }
-        if (saved->serial_config.has_value()) serial_cfg = *saved->serial_config;
-        else if (saved->tcp_config.has_value()) { tcp_cfg = *saved->tcp_config; tcp_cfg->connect_timeout_ms = timeout_ms; }
-        else if (saved->unix_socket_config.has_value()) { unix_cfg = *saved->unix_socket_config; unix_cfg->connect_timeout_ms = timeout_ms; }
-        else return EmitError(io, fmt, "protocol_mismatch", "Saved session is not Serial/TCP/Telnet/TLS/Unix");
+        if (saved->serial_config.has_value()) {
+            serial_cfg = *saved->serial_config;
+            if (crlf_set) serial_cfg->crlf = crlf;
+            if (local_echo_set) serial_cfg->local_echo = local_echo;
+        } else if (saved->tcp_config.has_value()) {
+            tcp_cfg = *saved->tcp_config;
+            tcp_cfg->connect_timeout_ms = timeout_ms;
+            if (crlf_set) tcp_cfg->crlf = crlf;
+            if (local_echo_set) tcp_cfg->local_echo = local_echo;
+            if (tls_policy_set) tcp_cfg->strict_tls = (tls_policy == TlsVerifyPolicy::Strict);
+        } else if (saved->unix_socket_config.has_value()) {
+            unix_cfg = *saved->unix_socket_config;
+            unix_cfg->connect_timeout_ms = timeout_ms;
+            if (crlf_set) unix_cfg->crlf = crlf;
+            if (local_echo_set) unix_cfg->local_echo = local_echo;
+        } else {
+            return EmitError(io, fmt, "protocol_mismatch", "Saved session is not Serial/TCP/Telnet/TLS/Unix");
+        }
     }
 
     auto rejected_cert = std::make_shared<std::optional<pt::TlsCertChallenge>>();
@@ -696,34 +738,35 @@ int HandleSendCommand(std::span<const std::string_view> args, const CliIo& io, C
 
         std::vector<std::byte> rx;
         if (wait_ms > 0) {
-            auto read_done = std::make_shared<std::atomic<bool>>(false);
-            tasks.Launch([backend, read_done, wait_ms]() -> huxerui::Task<void> {
-                co_await SleepInterruptibleMsAsync(wait_ms, read_done);
-                if (!read_done->exchange(true, std::memory_order_acq_rel)) {
-                    (void)co_await backend->CloseAsync();
-                }
+            auto timer_handle = tasks.Launch([backend, wait_ms]() -> huxerui::Task<void> {
+                co_await huxerui::Delay(std::chrono::milliseconds(wait_ms));
+                (void)co_await backend->CloseAsync();
             });
-            auto rres = co_await backend->ReadAsync(max_bytes);
-            read_done->store(true, std::memory_order_release);
-            if (rres.Succeeded() && std::holds_alternative<huxerui::Bytes>(rres.Value())) {
+            while (rx.size() < max_bytes) {
+                auto rres = co_await backend->ReadAsync(max_bytes - rx.size());
+                if (!rres.Succeeded() || !std::holds_alternative<huxerui::Bytes>(rres.Value())) {
+                    break;
+                }
                 const auto& chunk = std::get<huxerui::Bytes>(rres.Value());
+                if (chunk.empty()) break;
                 rx.insert(rx.end(), chunk.begin(), chunk.end());
             }
+            timer_handle.Cancel();
         }
         (void)co_await backend->CloseAsync();
 
-        std::string utf8_text;
-        utf8_text.reserve(rx.size());
-        for (std::byte b : rx) utf8_text.push_back(static_cast<char>(b));
         if (fmt == CliFormat::Json) {
             co_return EmitJsonOk(io, {
                 {"sent_bytes", tx_bytes.size()},
                 {"received_bytes", rx.size()},
-                {"text", utf8_text},
+                {"text", detail::SanitizeUtf8ForJson(rx)},
                 {"hex", EncodeHexLower(rx)},
             });
         }
-        WriteOut(io, utf8_text);
+        std::string raw_text;
+        raw_text.reserve(rx.size());
+        for (std::byte b : rx) raw_text.push_back(static_cast<char>(b));
+        WriteOut(io, raw_text);
         co_return 0;
     });
 }
@@ -825,17 +868,25 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
         }
 
         const auto started = std::chrono::steady_clock::now();
+        bool session_lost = false;
         while (!StopSignalRequested()) {
+            if (!conn.tunnels->IsSessionAlive()) {
+                session_lost = true;
+                break;
+            }
             if (duration_ms.has_value()) {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - started);
                 if (elapsed.count() >= *duration_ms) break;
             }
-            co_await SleepInterruptibleMsAsync(25, nullptr);
+            co_await huxerui::Delay(std::chrono::milliseconds(50));
         }
 
         if (conn.tunnels) (void)co_await conn.tunnels->CloseAsync();
         if (conn.sftp) (void)co_await conn.sftp->CloseAsync();
+        if (session_lost) {
+            co_return EmitError(io, flags.fmt, "ssh_disconnected", "SSH tunnel session disconnected");
+        }
         co_return 0;
     });
 }
@@ -844,19 +895,29 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
 
 int RunCliArgs(std::span<const std::string_view> args, const CliIo& io) {
     CliFormat fmt = CliFormat::Text;
-    for (const auto a : args) {
-        if (a == "--json" || a == "-j") {
-            fmt = CliFormat::Json;
-            break;
-        }
+    while (!args.empty() && (args[0] == "--json" || args[0] == "-j")) {
+        fmt = CliFormat::Json;
+        args = args.subspan(1);
     }
 
+    auto scan_json_before_dashdash = [&](std::span<const std::string_view> slice) {
+        for (const auto a : slice) {
+            if (a == "--") break;
+            if (a == "--json" || a == "-j") {
+                fmt = CliFormat::Json;
+                break;
+            }
+        }
+    };
+
     if (args.empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+        scan_json_before_dashdash(args);
         return detail::HandleHelpCommand(io, fmt);
     }
 
     const std::string_view cmd = args[0];
     if (cmd == "--version" || cmd == "-V" || cmd == "version" || cmd == "ssh-version") {
+        scan_json_before_dashdash(args);
         return detail::HandleVersionCommand(io, fmt);
     }
 
@@ -868,6 +929,7 @@ int RunCliArgs(std::span<const std::string_view> args, const CliIo& io) {
     if (cmd == "send") return HandleSendCommand(rest, io, fmt);
     if (cmd == "tunnel") return HandleTunnelCommand(rest, io, fmt);
 
+    scan_json_before_dashdash(rest);
     return EmitError(io, fmt, "unknown_command", "Unknown CLI command: " + std::string(cmd));
 }
 

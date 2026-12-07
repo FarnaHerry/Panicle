@@ -23,7 +23,11 @@ namespace paniterm::ssh {
 
 namespace detail {
 
+std::string SaveTrustedHostKey(OpaqueSession* opaque_session, const JumpHopConfig& config);
+
 namespace {
+
+constexpr std::size_t kMaxExecOutputBytes = 16ULL * 1024ULL * 1024ULL;
 
 inline LIBSSH2_SESSION* Raw(OpaqueSession* s) noexcept { return reinterpret_cast<LIBSSH2_SESSION*>(s); }
 inline OpaqueSession* Wrap(LIBSSH2_SESSION* s) noexcept { return reinterpret_cast<OpaqueSession*>(s); }
@@ -40,8 +44,22 @@ JumpHopConfig ToHopConfig(const HostConfig& cfg) {
         .password = cfg.password,
         .known_hosts_path = cfg.known_hosts_path,
         .strict_host_key = cfg.strict_host_key,
+        .persist_trusted_host_key = cfg.persist_trusted_host_key,
         .connect_timeout_ms = cfg.connect_timeout_ms,
     };
+}
+
+void ClearHopSecrets(JumpHopConfig& cfg) noexcept {
+    SecureClearString(cfg.password);
+    SecureClearString(cfg.passphrase);
+}
+
+void ClearHostSecrets(HostConfig& cfg) noexcept {
+    SecureClearString(cfg.password);
+    SecureClearString(cfg.passphrase);
+    for (auto& hop : cfg.jump_hosts) {
+        ClearHopSecrets(hop);
+    }
 }
 
 ValidationResult ValidateHop(const JumpHopConfig& config, std::string_view label) {
@@ -64,18 +82,6 @@ std::string KeyTypeLabel(int key_type) {
     }
 }
 
-int KnownHostKeyBit(int key_type) {
-    switch (key_type) {
-        case LIBSSH2_HOSTKEY_TYPE_RSA: return LIBSSH2_KNOWNHOST_KEY_SSHRSA;
-        case LIBSSH2_HOSTKEY_TYPE_DSS: return LIBSSH2_KNOWNHOST_KEY_SSHDSS;
-        case LIBSSH2_HOSTKEY_TYPE_ECDSA_256: return LIBSSH2_KNOWNHOST_KEY_ECDSA_256;
-        case LIBSSH2_HOSTKEY_TYPE_ECDSA_384: return LIBSSH2_KNOWNHOST_KEY_ECDSA_384;
-        case LIBSSH2_HOSTKEY_TYPE_ECDSA_521: return LIBSSH2_KNOWNHOST_KEY_ECDSA_521;
-        case LIBSSH2_HOSTKEY_TYPE_ED25519: return LIBSSH2_KNOWNHOST_KEY_ED25519;
-        default: return LIBSSH2_KNOWNHOST_KEY_UNKNOWN;
-    }
-}
-
 std::string FormatSha256Fingerprint(LIBSSH2_SESSION* session) {
     const char* raw = libssh2_hostkey_hash(session, LIBSSH2_HOSTKEY_HASH_SHA256);
     if (raw == nullptr) return "SHA256:unavailable";
@@ -85,9 +91,16 @@ std::string FormatSha256Fingerprint(LIBSSH2_SESSION* session) {
     return "SHA256:" + b64;
 }
 
-std::string KnownHostEntryName(std::string_view host, std::uint16_t port) {
-    if (port == 22) return std::string(host);
-    return "[" + std::string(host) + "]:" + std::to_string(port);
+bool LooksLikeUnsupportedEd25519Key(const std::filesystem::path& key_path) {
+    const std::string fname = mcpplibs::os::fs::utf8(key_path.filename());
+    if (fname.find("ed25519") != std::string::npos || fname.find("ED25519") != std::string::npos) {
+        return true;
+    }
+    const auto pub_path = std::filesystem::path(key_path).concat(".pub");
+    if (const auto pub = mcpplibs::os::fs::read(pub_path); pub.has_value()) {
+        if (pub->starts_with("ssh-ed25519 ")) return true;
+    }
+    return false;
 }
 
 std::vector<std::filesystem::path> CandidatePrivateKeys(const JumpHopConfig& config) {
@@ -140,24 +153,32 @@ void KbdInteractiveCallback(
     }
 }
 
+void ArmPhaseTimeout(
+    const std::shared_ptr<SshConnectionState>& state,
+    int timeout_ms,
+    std::weak_ptr<asio::ip::tcp::resolver> resolver_weak = {}) {
+    state->connect_timer.expires_after(std::chrono::milliseconds(std::max(500, timeout_ms)));
+    state->connect_timer.async_wait([state, resolver_weak](asio::error_code ec) {
+        if (ec == asio::error::operation_aborted) return;
+        state->cancelled.store(true, std::memory_order_release);
+        if (const auto res = resolver_weak.lock()) {
+            res->cancel();
+        }
+        asio::error_code close_ec;
+        state->sock.close(close_ec);
+    });
+}
+
 asio::awaitable<HandshakeOutcome> HandshakeOnCurrentSocket(
     std::shared_ptr<SshConnectionState> state,
     const JumpHopConfig& config,
     bool connect_tcp) {
     HandshakeOutcome out;
-    const int timeout_ms = std::max(500, config.connect_timeout_ms);
-    state->connect_timer.expires_after(std::chrono::milliseconds(timeout_ms));
-    state->connect_timer.async_wait([state](asio::error_code ec) {
-        if (ec == asio::error::operation_aborted) return;
-        state->cancelled.store(true, std::memory_order_release);
-        asio::error_code close_ec;
-        state->sock.close(close_ec);
-    });
-
     asio::error_code ec;
     if (connect_tcp) {
-        asio::ip::tcp::resolver resolver(state->io);
-        const auto endpoints = co_await resolver.async_resolve(
+        auto resolver = std::make_shared<asio::ip::tcp::resolver>(state->io);
+        ArmPhaseTimeout(state, config.connect_timeout_ms, resolver);
+        const auto endpoints = co_await resolver->async_resolve(
             config.host, std::to_string(config.port),
             asio::redirect_error(asio::use_awaitable, ec));
         if (ec || state->cancelled.load(std::memory_order_acquire)) {
@@ -176,6 +197,8 @@ asio::awaitable<HandshakeOutcome> HandshakeOnCurrentSocket(
                 : ("TCP connect failed: " + ec.message());
             co_return out;
         }
+    } else {
+        ArmPhaseTimeout(state, config.connect_timeout_ms);
     }
 
     state->sock.non_blocking(true, ec);
@@ -261,7 +284,7 @@ asio::awaitable<HandshakeOutcome> HandshakeOnCurrentSocket(
         co_return out;
     }
     if (check == LIBSSH2_KNOWNHOST_CHECK_NOTFOUND) {
-        out.host_key_needs_confirm = true;
+        out.host_key_needs_confirm = config.strict_host_key;
         out.ok = true;
         co_return out;
     }
@@ -270,66 +293,40 @@ asio::awaitable<HandshakeOutcome> HandshakeOnCurrentSocket(
     co_return out;
 }
 
-std::string SaveTrustedHostKey(LIBSSH2_SESSION* session, const JumpHopConfig& config) {
-    std::size_t hk_len = 0;
-    int hk_type = 0;
-    const char* hk_ptr = libssh2_session_hostkey(session, &hk_len, &hk_type);
-    if (hk_ptr == nullptr || hk_len == 0) return "missing server host key";
-
-    const std::filesystem::path kh_path =
-        config.known_hosts_path.empty() ? DefaultKnownHostsPath() : config.known_hosts_path;
-    std::error_code ec;
-    if (!kh_path.parent_path().empty()) {
-        std::filesystem::create_directories(kh_path.parent_path(), ec);
-    }
-
-    LIBSSH2_KNOWNHOSTS* hosts = libssh2_knownhost_init(session);
-    if (hosts == nullptr) return "failed to initialize known_hosts";
-    const std::string kh_utf8 = mcpplibs::os::fs::utf8(kh_path);
-    if (std::filesystem::is_regular_file(kh_path, ec)) {
-        (void)libssh2_knownhost_readfile(hosts, kh_utf8.c_str(), LIBSSH2_KNOWNHOST_FILE_OPENSSH);
-    }
-    struct libssh2_knownhost* existing = nullptr;
-    while (libssh2_knownhost_checkp(
-               hosts, config.host.c_str(), static_cast<int>(config.port), hk_ptr, hk_len,
-               LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW, &existing) ==
-               LIBSSH2_KNOWNHOST_CHECK_MISMATCH &&
-           existing != nullptr) {
-        (void)libssh2_knownhost_del(hosts, existing);
-        existing = nullptr;
-    }
-    const std::string host_entry = KnownHostEntryName(config.host, config.port);
-    const int typemask = LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW | KnownHostKeyBit(hk_type);
-    const int add_rc = libssh2_knownhost_addc(
-        hosts, host_entry.c_str(), nullptr, hk_ptr, hk_len, nullptr, 0, typemask, nullptr);
-    const int write_rc = (add_rc == 0)
-                             ? libssh2_knownhost_writefile(hosts, kh_utf8.c_str(), LIBSSH2_KNOWNHOST_FILE_OPENSSH)
-                             : add_rc;
-    libssh2_knownhost_free(hosts);
-    if (write_rc != 0) {
-        return "failed to persist known_hosts entry";
-    }
-    return {};
-}
-
 asio::awaitable<std::string> AuthenticateCurrentSession(
     std::shared_ptr<SshConnectionState> state,
-    const JumpHopConfig& config,
+    JumpHopConfig config,
     bool persist_host_key) {
+    struct SecretGuard {
+        JumpHopConfig& ref;
+        ~SecretGuard() { ClearHopSecrets(ref); }
+    } secret_guard{config};
+
     LIBSSH2_SESSION* raw_session = Raw(state->session);
-    if (persist_host_key) {
-        if (std::string err = SaveTrustedHostKey(raw_session, config); !err.empty()) {
+    if (persist_host_key && config.persist_trusted_host_key) {
+        if (std::string err = SaveTrustedHostKey(state->session, config); !err.empty()) {
             co_return err;
         }
     }
+
+    ArmPhaseTimeout(state, config.connect_timeout_ms);
 
     char* auth_list = nullptr;
     while ((auth_list = libssh2_userauth_list(
                 raw_session, config.username.data(), static_cast<unsigned int>(config.username.size()))) ==
            nullptr) {
         if (libssh2_session_last_errno(raw_session) == LIBSSH2_ERROR_EAGAIN) {
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                state->connect_timer.cancel();
+                co_return "SSH authentication timed out";
+            }
             const auto wec = co_await WaitSessionIo(state->sock, state->session);
-            if (wec) co_return "SSH auth probe error: " + wec.message();
+            if (wec) {
+                state->connect_timer.cancel();
+                co_return state->cancelled.load()
+                    ? "SSH authentication timed out"
+                    : ("SSH auth probe error: " + wec.message());
+            }
             continue;
         }
         break;
@@ -338,20 +335,41 @@ asio::awaitable<std::string> AuthenticateCurrentSession(
 
     bool authenticated = (libssh2_userauth_authenticated(raw_session) != 0);
     const char* passphrase = config.passphrase.empty() ? nullptr : config.passphrase.c_str();
+    bool saw_ed25519_key = false;
 
     if (!authenticated && (config.auth == AuthMethod::Auto || config.auth == AuthMethod::PublicKey)) {
         for (const auto& key_path : CandidatePrivateKeys(config)) {
+            if (LooksLikeUnsupportedEd25519Key(key_path)) {
+                saw_ed25519_key = true;
+            }
             const std::string key_utf8 = mcpplibs::os::fs::utf8(key_path);
+            std::filesystem::path pub_path = key_path;
+            pub_path.concat(".pub");
+            std::error_code pub_ec;
+            const std::string pub_utf8 = std::filesystem::is_regular_file(pub_path, pub_ec)
+                ? mcpplibs::os::fs::utf8(pub_path)
+                : std::string{};
+            const char* pub_arg = pub_utf8.empty() ? nullptr : pub_utf8.c_str();
+
             int rc = 0;
             while ((rc = libssh2_userauth_publickey_fromfile_ex(
                         raw_session,
                         config.username.data(),
                         static_cast<unsigned int>(config.username.size()),
-                        nullptr,
+                        pub_arg,
                         key_utf8.c_str(),
                         passphrase)) == LIBSSH2_ERROR_EAGAIN) {
+                if (state->cancelled.load(std::memory_order_acquire)) {
+                    state->connect_timer.cancel();
+                    co_return "SSH authentication timed out";
+                }
                 const auto wec = co_await WaitSessionIo(state->sock, state->session);
-                if (wec) co_return "SSH publickey I/O error: " + wec.message();
+                if (wec) {
+                    state->connect_timer.cancel();
+                    co_return state->cancelled.load()
+                        ? "SSH authentication timed out"
+                        : ("SSH publickey I/O error: " + wec.message());
+                }
             }
             if (rc == 0) {
                 authenticated = true;
@@ -370,8 +388,17 @@ asio::awaitable<std::string> AuthenticateCurrentSession(
                     config.password.data(),
                     static_cast<unsigned int>(config.password.size()),
                     nullptr)) == LIBSSH2_ERROR_EAGAIN) {
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                state->connect_timer.cancel();
+                co_return "SSH authentication timed out";
+            }
             const auto wec = co_await WaitSessionIo(state->sock, state->session);
-            if (wec) co_return "SSH password I/O error: " + wec.message();
+            if (wec) {
+                state->connect_timer.cancel();
+                co_return state->cancelled.load()
+                    ? "SSH authentication timed out"
+                    : ("SSH password I/O error: " + wec.message());
+            }
         }
         if (rc == 0) authenticated = true;
     }
@@ -388,19 +415,34 @@ asio::awaitable<std::string> AuthenticateCurrentSession(
                     config.username.data(),
                     static_cast<unsigned int>(config.username.size()),
                     &KbdInteractiveCallback)) == LIBSSH2_ERROR_EAGAIN) {
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                if (abs != nullptr) *abs = prev_abs;
+                state->connect_timer.cancel();
+                co_return "SSH authentication timed out";
+            }
             const auto wec = co_await WaitSessionIo(state->sock, state->session);
             if (wec) {
                 if (abs != nullptr) *abs = prev_abs;
-                co_return "SSH keyboard-interactive I/O error: " + wec.message();
+                state->connect_timer.cancel();
+                co_return state->cancelled.load()
+                    ? "SSH authentication timed out"
+                    : ("SSH keyboard-interactive I/O error: " + wec.message());
             }
         }
         if (abs != nullptr) *abs = prev_abs;
         if (rc == 0) authenticated = true;
     }
 
+    state->connect_timer.cancel();
     if (!authenticated) {
-        co_return "Authentication failed on " + config.username + "@" + config.host +
-                  (methods.empty() ? std::string() : (" (server methods: " + methods + ")"));
+        std::string msg = "Authentication failed on " + config.username + "@" + config.host;
+        if (!methods.empty()) {
+            msg += " (server methods: " + methods + ")";
+        }
+        if (saw_ed25519_key) {
+            msg += " [note: built-in mbedtls backend supports RSA/ECDSA PEM keys; Ed25519 keys are unsupported]";
+        }
+        co_return msg;
     }
     co_return std::string();
 }
@@ -411,11 +453,15 @@ asio::awaitable<std::string> AuthenticateAndOpenTunnel(
     bool persist_host_key,
     std::string next_host,
     std::uint16_t next_port) {
-    if (std::string auth_err = co_await AuthenticateCurrentSession(state, hop_cfg, persist_host_key);
+    const int timeout_ms = hop_cfg.connect_timeout_ms;
+    if (std::string auth_err = co_await AuthenticateCurrentSession(state, std::move(hop_cfg), persist_host_key);
         !auth_err.empty()) {
         co_return auth_err;
     }
-    co_return co_await OpenJumpTunnelChannel(state, std::move(next_host), next_port);
+    ArmPhaseTimeout(state, timeout_ms);
+    auto err = co_await OpenJumpTunnelChannel(state, std::move(next_host), next_port);
+    state->connect_timer.cancel();
+    co_return err;
 }
 
 asio::awaitable<std::string> AuthenticateAndOpenShell(
@@ -423,6 +469,12 @@ asio::awaitable<std::string> AuthenticateAndOpenShell(
     HostConfig config,
     huxerui::terminal::TerminalSize initial_size,
     bool persist_host_key) {
+    struct HostSecretGuard {
+        HostConfig& ref;
+        ~HostSecretGuard() { ClearHostSecrets(ref); }
+    } host_secret_guard{config};
+
+    const int timeout_ms = config.connect_timeout_ms;
     if (std::string auth_err = co_await AuthenticateCurrentSession(
             state, ToHopConfig(config), persist_host_key);
         !auth_err.empty()) {
@@ -434,14 +486,26 @@ asio::awaitable<std::string> AuthenticateAndOpenShell(
         co_return std::string();
     }
 
+    ArmPhaseTimeout(state, timeout_ms);
+
     LIBSSH2_SESSION* raw_session = Raw(state->session);
     LIBSSH2_CHANNEL* channel = nullptr;
     while ((channel = libssh2_channel_open_session(raw_session)) == nullptr) {
         if (libssh2_session_last_errno(raw_session) == LIBSSH2_ERROR_EAGAIN) {
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                state->connect_timer.cancel();
+                co_return "SSH channel open timed out";
+            }
             const auto wec = co_await WaitSessionIo(state->sock, state->session);
-            if (wec) co_return "SSH channel open error: " + wec.message();
+            if (wec) {
+                state->connect_timer.cancel();
+                co_return state->cancelled.load()
+                    ? "SSH channel open timed out"
+                    : ("SSH channel open error: " + wec.message());
+            }
             continue;
         }
+        state->connect_timer.cancel();
         co_return "Failed to open SSH session channel: " + LastSessionError(state->session);
     }
     state->channel = Wrap(channel);
@@ -451,17 +515,37 @@ asio::awaitable<std::string> AuthenticateAndOpenShell(
     int rc = 0;
     while ((rc = libssh2_channel_request_pty_ex(
                 channel, "xterm-256color", 14, nullptr, 0, cols, rows, 0, 0)) == LIBSSH2_ERROR_EAGAIN) {
+        if (state->cancelled.load(std::memory_order_acquire)) {
+            state->connect_timer.cancel();
+            co_return "SSH PTY request timed out";
+        }
         const auto wec = co_await WaitSessionIo(state->sock, state->session);
-        if (wec) co_return "SSH PTY request error: " + wec.message();
+        if (wec) {
+            state->connect_timer.cancel();
+            co_return state->cancelled.load()
+                ? "SSH PTY request timed out"
+                : ("SSH PTY request error: " + wec.message());
+        }
     }
     if (rc != 0) {
+        state->connect_timer.cancel();
         co_return "Failed to request SSH PTY: " + LastSessionError(state->session);
     }
 
     while ((rc = libssh2_channel_shell(channel)) == LIBSSH2_ERROR_EAGAIN) {
+        if (state->cancelled.load(std::memory_order_acquire)) {
+            state->connect_timer.cancel();
+            co_return "SSH shell start timed out";
+        }
         const auto wec = co_await WaitSessionIo(state->sock, state->session);
-        if (wec) co_return "SSH shell start error: " + wec.message();
+        if (wec) {
+            state->connect_timer.cancel();
+            co_return state->cancelled.load()
+                ? "SSH shell start timed out"
+                : ("SSH shell start error: " + wec.message());
+        }
     }
+    state->connect_timer.cancel();
     if (rc != 0) {
         co_return "Failed to start remote shell: " + LastSessionError(state->session);
     }
@@ -471,27 +555,51 @@ asio::awaitable<std::string> AuthenticateAndOpenShell(
 
 asio::awaitable<std::pair<std::string, SshExecResult>> RunExecOnAuthenticatedSession(
     std::shared_ptr<SshConnectionState> state,
-    std::string command) {
+    std::string command,
+    int timeout_ms) {
     SshExecResult out;
     LIBSSH2_SESSION* raw_session = Raw(state->session);
+    ArmPhaseTimeout(state, timeout_ms);
+
     LIBSSH2_CHANNEL* channel = nullptr;
     while ((channel = libssh2_channel_open_session(raw_session)) == nullptr) {
         if (libssh2_session_last_errno(raw_session) == LIBSSH2_ERROR_EAGAIN) {
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                state->connect_timer.cancel();
+                co_return std::pair{"SSH exec timed out", out};
+            }
             const auto wec = co_await WaitSessionIo(state->sock, state->session);
-            if (wec) co_return std::pair{"SSH channel open error: " + wec.message(), out};
+            if (wec) {
+                state->connect_timer.cancel();
+                co_return std::pair{
+                    state->cancelled.load() ? "SSH exec timed out" : ("SSH channel open error: " + wec.message()),
+                    out,
+                };
+            }
             continue;
         }
+        state->connect_timer.cancel();
         co_return std::pair{"Failed to open SSH session channel: " + LastSessionError(state->session), out};
     }
 
     int rc = 0;
     while ((rc = libssh2_channel_exec(channel, command.c_str())) == LIBSSH2_ERROR_EAGAIN) {
+        if (state->cancelled.load(std::memory_order_acquire)) {
+            state->connect_timer.cancel();
+            libssh2_channel_free(channel);
+            co_return std::pair{"SSH exec timed out", out};
+        }
         const auto wec = co_await WaitSessionIo(state->sock, state->session);
         if (wec) {
+            state->connect_timer.cancel();
             libssh2_channel_free(channel);
-            co_return std::pair{"SSH exec error: " + wec.message(), out};
+            co_return std::pair{
+                state->cancelled.load() ? "SSH exec timed out" : ("SSH exec error: " + wec.message()),
+                out,
+            };
         }
     }
+    state->connect_timer.cancel();
     if (rc != 0) {
         const std::string err = "Failed to execute remote command: " + LastSessionError(state->session);
         libssh2_channel_free(channel);
@@ -506,6 +614,11 @@ asio::awaitable<std::pair<std::string, SshExecResult>> RunExecOnAuthenticatedSes
         if (!stdout_done) {
             const auto n = libssh2_channel_read(channel, buf.data(), buf.size());
             if (n > 0) {
+                if (out.stdout_text.size() + out.stderr_text.size() + static_cast<std::size_t>(n) >
+                    kMaxExecOutputBytes) {
+                    libssh2_channel_free(channel);
+                    co_return std::pair{"SSH exec output exceeded 16 MiB limit", out};
+                }
                 out.stdout_text.append(buf.data(), static_cast<std::size_t>(n));
                 progressed = true;
             } else if (n == 0) {
@@ -519,6 +632,11 @@ asio::awaitable<std::pair<std::string, SshExecResult>> RunExecOnAuthenticatedSes
         if (!stderr_done) {
             const auto n = libssh2_channel_read_stderr(channel, buf.data(), buf.size());
             if (n > 0) {
+                if (out.stdout_text.size() + out.stderr_text.size() + static_cast<std::size_t>(n) >
+                    kMaxExecOutputBytes) {
+                    libssh2_channel_free(channel);
+                    co_return std::pair{"SSH exec output exceeded 16 MiB limit", out};
+                }
                 out.stderr_text.append(buf.data(), static_cast<std::size_t>(n));
                 progressed = true;
             } else if (n == 0) {
@@ -530,14 +648,12 @@ asio::awaitable<std::pair<std::string, SshExecResult>> RunExecOnAuthenticatedSes
             }
         }
         if (stdout_done && stderr_done) break;
-        if (!progressed || (libssh2_channel_eof(channel) == 0)) {
-            if (!progressed) {
-                const auto wec = co_await WaitSessionIo(state->sock, state->session);
-                if (wec) {
-                    const std::string err = "SSH exec I/O error: " + wec.message();
-                    libssh2_channel_free(channel);
-                    co_return std::pair{err, out};
-                }
+        if (!progressed) {
+            const auto wec = co_await WaitSessionIo(state->sock, state->session);
+            if (wec) {
+                const std::string err = "SSH exec I/O error: " + wec.message();
+                libssh2_channel_free(channel);
+                co_return std::pair{err, out};
             }
         }
     }
@@ -592,6 +708,11 @@ huxerui::Task<std::optional<bool>> ResolveHostKeyConfirmationAsync(
 huxerui::Task<huxerui::terminal::TerminalResult<AuthenticatedSessionOutcome>>
 EstablishAuthenticatedStateAsync(HostConfig config, HostKeyConfirmFn on_host_key) {
     using Return = huxerui::terminal::TerminalResult<AuthenticatedSessionOutcome>;
+    struct SecretCleanup {
+        HostConfig& ref;
+        ~SecretCleanup() { ClearHostSecrets(ref); }
+    } cleanup{config};
+
     const ValidationResult check = ValidateHostConfig(config);
     if (!check.ok) {
         co_return Return::Failure({
@@ -615,6 +736,7 @@ EstablishAuthenticatedStateAsync(HostConfig config, HostKeyConfirmFn on_host_key
                         -> asio::awaitable<void> {
                         auto result = co_await HandshakeOnCurrentSocket(
                             state, hop, connect_tcp);
+                        ClearHopSecrets(hop);
                         done.Complete(std::move(result));
                     },
                     asio::detached);
@@ -723,86 +845,18 @@ ValidationResult ValidateHostConfig(const HostConfig& config) {
     return {.ok = true, .error = {}};
 }
 
-bool IsSafeSingleSegmentName(std::string_view name) {
-    if (name.empty() || name == "." || name == "..") return false;
-    for (const char ch : name) {
-        if (ch == '\0' || ch == '/' || ch == '\\') return false;
-    }
-    return true;
-}
-
-std::string JoinRemotePath(std::string_view base, std::string_view child) {
-    if (child.empty()) return std::string(base);
-    if (child.front() == '/') return std::string(child);
-    if (base.empty() || base == ".") return std::string(child);
-    std::string result(base);
-    while (result.size() > 1 && result.back() == '/') {
-        result.pop_back();
-    }
-    if (result.back() != '/') result.push_back('/');
-    result.append(child);
-    return result;
-}
-
-std::string ParentRemotePath(std::string_view path) {
-    if (path.empty() || path == "/") return "/";
-    if (path == ".") return "..";
-    std::string trimmed(path);
-    while (trimmed.size() > 1 && trimmed.back() == '/') {
-        trimmed.pop_back();
-    }
-    const auto slash = trimmed.rfind('/');
-    if (slash == std::string::npos) return ".";
-    if (slash == 0) return "/";
-    return trimmed.substr(0, slash);
-}
-
-std::string Libssh2Version() {
-    detail::EnsureLibssh2Init();
-    const char* ver = libssh2_version(0);
-    return ver != nullptr ? std::string(ver) : std::string("unknown");
-}
-
-std::filesystem::path DefaultKnownHostsPath() {
-    if (const auto home = mcpplibs::os::dirs::home(); home.has_value() && !home->empty()) {
-        return *home / ".ssh" / "known_hosts";
-    }
-    if (const auto cfg = mcpplibs::os::dirs::config(); cfg.has_value() && !cfg->empty()) {
-        return *cfg / "paniterm" / "known_hosts";
-    }
-    return mcpplibs::os::dirs::temp() / "paniterm" / "known_hosts";
-}
-
-std::string Base64Encode(std::span<const std::byte> data) {
-    static constexpr char kAlphabet[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((data.size() + 2) / 3) * 4);
-    for (std::size_t i = 0; i < data.size(); i += 3) {
-        const auto b0 = static_cast<unsigned int>(data[i]);
-        const bool has1 = (i + 1) < data.size();
-        const bool has2 = (i + 2) < data.size();
-        const auto b1 = has1 ? static_cast<unsigned int>(data[i + 1]) : 0U;
-        const auto b2 = has2 ? static_cast<unsigned int>(data[i + 2]) : 0U;
-        const unsigned int triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push_back(kAlphabet[(triple >> 18) & 0x3F]);
-        out.push_back(kAlphabet[(triple >> 12) & 0x3F]);
-        out.push_back(has1 ? kAlphabet[(triple >> 6) & 0x3F] : '=');
-        out.push_back(has2 ? kAlphabet[triple & 0x3F] : '=');
-    }
-    return out;
-}
-
 huxerui::Task<huxerui::terminal::TerminalResult<ConnectResult>>
 ConnectSshAsync(ConnectOptions options) {
     using Return = huxerui::terminal::TerminalResult<ConnectResult>;
     auto auth_state_res = co_await detail::EstablishAuthenticatedStateAsync(
         options.config, options.on_host_key);
     if (!auth_state_res.Succeeded()) {
+        detail::ClearHostSecrets(options.config);
         co_return Return::Failure(auth_state_res.Error());
     }
-    auto state = std::move(auth_state_res).Value().state;
-    const bool persist_target_hk = auth_state_res.Value().persist_host_key;
+    auto outcome = std::move(auth_state_res).Value();
+    auto state = std::move(outcome.state);
+    const bool persist_target_hk = outcome.persist_host_key;
 
     const bool want_terminal = options.config.open_terminal_channel;
     const std::string shell_err = co_await huxerui::AwaitCallback<std::string>(
@@ -842,6 +896,7 @@ huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
 ExecSshCommandAsync(SshExecOptions options) {
     using Return = huxerui::terminal::TerminalResult<SshExecResult>;
     if (options.command.empty()) {
+        detail::ClearHostSecrets(options.config);
         co_return Return::Failure({
             .code = huxerui::terminal::TerminalErrorCode::InvalidConfiguration,
             .message = "SSH exec command cannot be empty",
@@ -851,26 +906,30 @@ ExecSshCommandAsync(SshExecOptions options) {
     auto auth_state_res = co_await detail::EstablishAuthenticatedStateAsync(
         options.config, options.on_host_key);
     if (!auth_state_res.Succeeded()) {
+        detail::ClearHostSecrets(options.config);
         co_return Return::Failure(auth_state_res.Error());
     }
     auto outcome = std::move(auth_state_res).Value();
     auto state = std::move(outcome.state);
+    const int timeout_ms = options.config.connect_timeout_ms;
 
     const auto exec_res = co_await huxerui::AwaitCallback<std::pair<std::string, SshExecResult>>(
         [state, cfg = std::move(options.config), cmd = std::move(options.command),
-         persist_hk = outcome.persist_host_key](
+         persist_hk = outcome.persist_host_key, timeout_ms](
             huxerui::CallbackCompletion<std::pair<std::string, SshExecResult>> done) mutable {
             asio::co_spawn(
                 state->io,
-                [state, cfg = std::move(cfg), cmd = std::move(cmd), persist_hk,
+                [state, cfg = std::move(cfg), cmd = std::move(cmd), persist_hk, timeout_ms,
                  done = std::move(done)]() mutable -> asio::awaitable<void> {
+                    const auto hop = detail::ToHopConfig(cfg);
+                    detail::ClearHostSecrets(cfg);
                     if (std::string auth_err = co_await detail::AuthenticateCurrentSession(
-                            state, detail::ToHopConfig(cfg), persist_hk);
+                            state, hop, persist_hk);
                         !auth_err.empty()) {
                         done.Complete({std::move(auth_err), SshExecResult{}});
                         co_return;
                     }
-                    auto result = co_await detail::RunExecOnAuthenticatedSession(state, std::move(cmd));
+                    auto result = co_await detail::RunExecOnAuthenticatedSession(state, std::move(cmd), timeout_ms);
                     done.Complete(std::move(result));
                 },
                 asio::detached);

@@ -13,6 +13,8 @@ export struct StreamLineOptions {
     bool crlf = false;
 };
 
+export std::error_code StreamEofError() noexcept;
+
 export class ByteStreamAdapter {
 public:
     virtual ~ByteStreamAdapter() = default;
@@ -33,6 +35,10 @@ public:
 
     virtual std::vector<std::byte> TransformOutbound(std::span<const std::byte> data) {
         return {data.begin(), data.end()};
+    }
+
+    virtual bool ShouldLocalEcho(bool configured_local_echo) const noexcept {
+        return configured_local_echo;
     }
 
     virtual void OnResize(ht::TerminalSize) {}

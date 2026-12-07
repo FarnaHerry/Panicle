@@ -215,10 +215,16 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
     for (std::size_t i = 1; i < args.size(); ++i) {
         const auto a = args[i];
         if (a == "--json" || a == "-j") fmt = CliFormat::Json;
-        else if (a == "--hosts-file" && i + 1 < args.size()) hosts_file = std::filesystem::path(args[++i]);
-        else if (a == "--group" && i + 1 < args.size()) group = std::string(args[++i]);
-        else if (a == "--query" && i + 1 < args.size()) query = std::string(args[++i]);
-        else if (a.starts_with("-")) return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
+        else if (a == "--hosts-file") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --hosts-file");
+            hosts_file = mcpplibs::os::fs::from_utf8(args[++i]);
+        } else if (a == "--group") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --group");
+            group = std::string(args[++i]);
+        } else if (a == "--query") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --query");
+            query = std::string(args[++i]);
+        } else if (a.starts_with("-")) return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
         else pos.push_back(a);
     }
 
@@ -271,9 +277,13 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
     for (std::size_t i = 1; i < args.size(); ++i) {
         const auto a = args[i];
         if (a == "--json" || a == "-j") fmt = CliFormat::Json;
-        else if (a == "--ssh-dir" && i + 1 < args.size()) ssh_dir = std::filesystem::path(args[++i]);
-        else if (a == "--known-hosts" && i + 1 < args.size()) kh_path = std::filesystem::path(args[++i]);
-        else return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
+        else if (a == "--ssh-dir") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --ssh-dir");
+            ssh_dir = mcpplibs::os::fs::from_utf8(args[++i]);
+        } else if (a == "--known-hosts") {
+            if (i + 1 >= args.size()) return EmitError(io, fmt, "invalid_flag", "Missing value for --known-hosts");
+            kh_path = mcpplibs::os::fs::from_utf8(args[++i]);
+        } else return EmitError(io, fmt, "invalid_flag", "Unknown flag: " + std::string(a));
     }
 
     if (sub == "serial") {
@@ -342,6 +352,7 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
                 {"host_pattern", e.host_pattern},
                 {"key_type", e.key_type},
                 {"key_prefix", e.key_prefix},
+                {"sha256_fingerprint", e.sha256_fingerprint},
             });
             text += std::to_string(e.index) + "  " + e.host_pattern + "  " + e.key_type + "\n";
         }
@@ -350,6 +361,62 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
         return 0;
     }
     return EmitError(io, fmt, "invalid_args", "Unknown discover target: " + std::string(sub));
+}
+
+// 将任意原始字节清洗为合法 UTF-8，避免二进制响应导致 nlohmann::json::dump 抛异常
+std::string SanitizeUtf8ForJson(std::span<const std::byte> data) {
+    std::string out;
+    out.reserve(data.size());
+    std::size_t i = 0;
+    while (i < data.size()) {
+        const auto b0 = static_cast<unsigned char>(data[i]);
+        if (b0 <= 0x7FU) {
+            out.push_back(static_cast<char>(b0));
+            ++i;
+            continue;
+        }
+        auto is_cont = [&](std::size_t idx) noexcept -> bool {
+            return idx < data.size() && (static_cast<unsigned char>(data[idx]) & 0xC0U) == 0x80U;
+        };
+        if ((b0 & 0xE0U) == 0xC0U && is_cont(i + 1)) {
+            const auto b1 = static_cast<unsigned char>(data[i + 1]);
+            const std::uint32_t cp = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
+            if (cp >= 0x80U) {
+                out.push_back(static_cast<char>(b0));
+                out.push_back(static_cast<char>(b1));
+                i += 2;
+                continue;
+            }
+        } else if ((b0 & 0xF0U) == 0xE0U && is_cont(i + 1) && is_cont(i + 2)) {
+            const auto b1 = static_cast<unsigned char>(data[i + 1]);
+            const auto b2 = static_cast<unsigned char>(data[i + 2]);
+            const std::uint32_t cp = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
+            if (cp >= 0x800U && (cp < 0xD800U || cp > 0xDFFFU)) {
+                out.push_back(static_cast<char>(b0));
+                out.push_back(static_cast<char>(b1));
+                out.push_back(static_cast<char>(b2));
+                i += 3;
+                continue;
+            }
+        } else if ((b0 & 0xF8U) == 0xF0U && is_cont(i + 1) && is_cont(i + 2) && is_cont(i + 3)) {
+            const auto b1 = static_cast<unsigned char>(data[i + 1]);
+            const auto b2 = static_cast<unsigned char>(data[i + 2]);
+            const auto b3 = static_cast<unsigned char>(data[i + 3]);
+            const std::uint32_t cp =
+                ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U) | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
+            if (cp >= 0x10000U && cp <= 0x10FFFFU) {
+                out.push_back(static_cast<char>(b0));
+                out.push_back(static_cast<char>(b1));
+                out.push_back(static_cast<char>(b2));
+                out.push_back(static_cast<char>(b3));
+                i += 4;
+                continue;
+            }
+        }
+        out.append("\xEF\xBF\xBD");
+        ++i;
+    }
+    return out;
 }
 
 } // namespace paniterm::cli::detail

@@ -141,20 +141,22 @@ View PathCopyRow(
 export View SettingsDialogContent(
     DialogContext ctx,
     State<ps::AppSettings> settings_state,
-    std::function<void()> on_open_keys) {
+    std::function<void()> on_open_keys,
+    std::function<void()> on_close_notify = {}) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     const ApplicationHandle application = UseApplication();
+    const DialogHandle dialogs = UseDialog();
     const ToastHandle toast = UseToast();
     const bool tray_available = application.SystemTray().IsAvailable();
     const ps::AppSettings& cur = settings_state;
 
     const State<std::size_t> category = UseState(std::size_t{0});
-    const State<TextEditingValue> user_input = UseState(TextEditingValue{.text = cur.default_username});
+    const State<TextEditingValue> user_input = UseState(TextEditingValue::FromText(cur.default_username));
     const State<TextEditingValue> port_input =
-        UseState(TextEditingValue{.text = std::to_string(cur.default_port)});
-    const State<TextEditingValue> sftp_input = UseState(TextEditingValue{.text = cur.default_sftp_dir});
+        UseState(TextEditingValue::FromText(std::to_string(cur.default_port)));
+    const State<TextEditingValue> sftp_input = UseState(TextEditingValue::FromText(cur.default_sftp_dir));
 
     auto apply_defaults_reset = [settings_state, user_input, port_input, sftp_input, toast] {
         const ps::AppSettings defaults;
@@ -163,11 +165,25 @@ export View SettingsDialogContent(
             defaults.log_level,
             static_cast<std::uintmax_t>(defaults.log_max_file_mb) * 1024ULL * 1024ULL);
         (void)ps::SaveAppSettings(defaults);
-        user_input.Update([&defaults](TextEditingValue& v) { v.text = defaults.default_username; });
-        port_input.Update([&defaults](TextEditingValue& v) { v.text = std::to_string(defaults.default_port); });
-        sftp_input.Update([&defaults](TextEditingValue& v) { v.text = defaults.default_sftp_dir; });
+        user_input = TextEditingValue::FromText(defaults.default_username);
+        port_input = TextEditingValue::FromText(std::to_string(defaults.default_port));
+        sftp_input = TextEditingValue::FromText(defaults.default_sftp_dir);
         plog::LogInfo("settings", "Reset application settings to defaults");
         toast.Show(app::strings::toast_settings_reset);
+    };
+    auto request_defaults_reset = [dialogs, apply_defaults_reset] {
+        ShowConfirmDialog(
+            dialogs,
+            app::strings::confirm_reset_settings_title,
+            app::strings::confirm_reset_settings_body,
+            app::strings::settings_reset,
+            app::strings::action_cancel,
+            apply_defaults_reset,
+            true);
+    };
+    auto dismiss_dialog = [ctx, on_close_notify] {
+        (void)ctx.Dismiss();
+        if (on_close_notify) on_close_notify();
     };
 
     const std::size_t active_cat = category.Get();
@@ -253,9 +269,12 @@ export View SettingsDialogContent(
             SettingSectionGroup(app::strings::settings_tray_title, std::move(behavior_rows)),
         }.With(Spacing(16.0F), CrossAlign(CrossAxisAlignment::Stretch));
     } else if (active_cat == 1) {
-        const std::size_t timeout_idx = cur.connect_timeout_ms == 5000
+        const std::size_t timeout_idx = cur.connect_timeout_ms <= 5000
             ? 0U
-            : (cur.connect_timeout_ms == 15000 ? 2U : (cur.connect_timeout_ms == 30000 ? 3U : 1U));
+            : (cur.connect_timeout_ms <= 10000 ? 1U : (cur.connect_timeout_ms <= 15000 ? 2U : 3U));
+        const bool custom_timeout =
+            cur.connect_timeout_ms != 5000 && cur.connect_timeout_ms != 10000 &&
+            cur.connect_timeout_ms != 15000 && cur.connect_timeout_ms != 30000;
 
         std::vector<View> conn_rows;
         conn_rows.push_back(SettingRow(
@@ -283,13 +302,19 @@ export View SettingsDialogContent(
                 .With(is_compact ? Frame{} : Frame{.width = 120.0F})));
         conn_rows.push_back(SettingRow(
             app::strings::settings_connect_timeout,
-            SegmentedButton(
-                std::vector<StringVariant>{"5 s", "10 s", "15 s", "30 s"},
-                timeout_idx)
-                .OnChanged([settings_state](std::size_t idx) {
-                    const int ms = idx == 0U ? 5000 : (idx == 2U ? 15000 : (idx == 3U ? 30000 : 10000));
-                    UpdateAndSave(settings_state, [ms](ps::AppSettings& s) { s.connect_timeout_ms = ms; });
-                })));
+            Row {
+                custom_timeout
+                    ? View(Text(std::to_string(cur.connect_timeout_ms) + " ms")
+                               .Style({Font::Monospace(11.5F), colors.on_surface_variant}))
+                    : View{},
+                SegmentedButton(
+                    std::vector<StringVariant>{"5 s", "10 s", "15 s", "30 s"},
+                    timeout_idx)
+                    .OnChanged([settings_state](std::size_t idx) {
+                        const int ms = idx == 0U ? 5000 : (idx == 2U ? 15000 : (idx == 3U ? 30000 : 10000));
+                        UpdateAndSave(settings_state, [ms](ps::AppSettings& s) { s.connect_timeout_ms = ms; });
+                    }),
+            }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center))));
         conn_rows.push_back(SettingRow(
             app::strings::settings_default_sftp_dir,
             TextField(sftp_input.Get())
@@ -327,14 +352,17 @@ export View SettingsDialogContent(
         const std::size_t log_size_idx = cur.log_max_file_mb <= 2
             ? 0U
             : (cur.log_max_file_mb <= 5 ? 1U : (cur.log_max_file_mb <= 10 ? 2U : 3U));
+        const bool custom_log_size =
+            cur.log_max_file_mb != 2 && cur.log_max_file_mb != 5 &&
+            cur.log_max_file_mb != 10 && cur.log_max_file_mb != 50;
 
         std::vector<View> sec_rows;
         sec_rows.push_back(SettingRow(
             app::strings::settings_security_title,
             ActionButton(
                 app::strings::settings_open_keys_mgr,
-                [ctx, on_open_keys] {
-                    (void)ctx.Dismiss();
+                [dismiss_dialog, on_open_keys] {
+                    dismiss_dialog();
                     if (on_open_keys) on_open_keys();
                 },
                 ActionTone::Secondary)));
@@ -356,13 +384,19 @@ export View SettingsDialogContent(
                 })));
         log_rows.push_back(SettingRow(
             app::strings::settings_log_max_size,
-            SegmentedButton(
-                std::vector<StringVariant>{"2 MB", "5 MB", "10 MB", "50 MB"},
-                log_size_idx)
-                .OnChanged([settings_state](std::size_t idx) {
-                    const int mb = idx == 0U ? 2 : (idx == 2U ? 10 : (idx == 3U ? 50 : 5));
-                    UpdateAndSave(settings_state, [mb](ps::AppSettings& s) { s.log_max_file_mb = mb; });
-                })));
+            Row {
+                custom_log_size
+                    ? View(Text(std::to_string(cur.log_max_file_mb) + " MB")
+                               .Style({Font::Monospace(11.5F), colors.on_surface_variant}))
+                    : View{},
+                SegmentedButton(
+                    std::vector<StringVariant>{"2 MB", "5 MB", "10 MB", "50 MB"},
+                    log_size_idx)
+                    .OnChanged([settings_state](std::size_t idx) {
+                        const int mb = idx == 0U ? 2 : (idx == 2U ? 10 : (idx == 3U ? 50 : 5));
+                        UpdateAndSave(settings_state, [mb](ps::AppSettings& s) { s.log_max_file_mb = mb; });
+                    }),
+            }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center))));
 
         std::vector<View> path_rows;
         path_rows.push_back(PathCopyRow(app::strings::settings_path_logs, plog::DefaultLogsDirectory(), application, toast));
@@ -377,27 +411,29 @@ export View SettingsDialogContent(
             SettingSectionGroup(app::strings::settings_paths_title, std::move(path_rows)),
         }.With(Spacing(16.0F), CrossAlign(CrossAxisAlignment::Stretch));
     } else {
+        const std::string mod = mcpplibs::os::is_macos ? "Cmd" : "Ctrl";
+        const std::string jump_mod = mcpplibs::os::is_macos ? "Cmd" : "Alt";
         std::vector<View> shortcut_rows;
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_new_shell, "Ctrl+Shift+T"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_new_session, "Ctrl+Shift+N"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_close_tab, "Ctrl+Shift+W"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_switch_tab, "Ctrl+Tab / Alt+1..9"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_move_tab, "Ctrl+Shift+←/→"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_toggle_sftp, "Ctrl+Shift+E"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_dup_tab, "Ctrl+Shift+D"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_reconnect, "Ctrl+Shift+R"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_keys, "Ctrl+Shift+K"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_settings, "Ctrl+,"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_font_in, "Ctrl+="));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_font_out, "Ctrl+-"));
-        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_font_reset, "Ctrl+0"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_new_shell, mod + "+Shift+T"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_new_session, mod + "+Shift+N"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_close_tab, mod + "+Shift+W"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_switch_tab, "Ctrl+Tab / " + jump_mod + "+1..9"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_move_tab, mod + "+Shift+←/→"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_toggle_sftp, mod + "+Shift+E"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_dup_tab, mod + "+Shift+D"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_reconnect, mod + "+Shift+R"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_keys, mod + "+Shift+K"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_settings, mod + "+,"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_font_in, mod + "+="));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_font_out, mod + "+-"));
+        shortcut_rows.push_back(ShortcutItemRow(app::strings::settings_shortcuts_font_reset, mod + "+0"));
 
         std::vector<View> about_rows;
         about_rows.push_back(
             Column {
                 Text(app::strings::settings_about_body)
                     .Style({Font::System(13.0F), colors.on_surface}),
-                Text("libssh2 " + pssh::Libssh2Version())
+                Text("Paniterm v0.2.3  ·  libssh2 " + pssh::Libssh2Version())
                     .Style({Font::Monospace(12.0F), colors.on_surface_variant}),
             }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(4.0F),
                    CrossAlign(CrossAxisAlignment::Stretch)));
@@ -438,7 +474,7 @@ export View SettingsDialogContent(
             ScrollView(
                 Column {
                     right_content,
-                }.With(Padding(EdgeInsets{.left = 4.0F, .right = 4.0F}),
+                }.With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
                        CrossAlign(CrossAxisAlignment::Stretch)))
                 .With(Grow(1.0F), ScrollBar{}),
         }.With(Grow(1.0F), Spacing(14.0F), CrossAlign(CrossAxisAlignment::Stretch));
@@ -447,8 +483,8 @@ export View SettingsDialogContent(
     return DialogScaffold(
         DialogHeader(
             app::strings::settings_title,
-            [ctx] { (void)ctx.Dismiss(); },
-            ActionButton(app::strings::settings_reset, apply_defaults_reset, ActionTone::Secondary)),
+            dismiss_dialog,
+            ActionButton(app::strings::settings_reset, request_defaults_reset, ActionTone::Secondary)),
         std::move(body_view),
         {},
         DialogSize::Large,
@@ -460,17 +496,28 @@ export LayerId ShowSettingsDialog(
     State<ps::AppSettings> settings_state,
     std::function<void()> on_open_keys,
     std::function<void()> on_closed = {}) {
-    return dialogs.Show(
+    auto fired = std::make_shared<std::atomic<bool>>(false);
+    auto notify_once = [fired, on_closed = std::move(on_closed)] {
+        if (!fired->exchange(true, std::memory_order_acq_rel) && on_closed) {
+            on_closed();
+        }
+    };
+    auto layer_id = std::make_shared<LayerId>();
+    *layer_id = dialogs.Show(
         [settings_state,
          on_open_keys = std::move(on_open_keys),
-         on_closed](DialogContext ctx) -> View {
-            return SettingsDialogContent(ctx, settings_state, on_open_keys);
+         notify_once](DialogContext ctx) -> View {
+            return SettingsDialogContent(ctx, settings_state, on_open_keys, notify_once);
         },
         DialogOptions{
             .dismiss_on_outside_press = true,
             .dismiss_on_cancel = true,
-            .on_dismiss_request = {},
+            .on_dismiss_request = [dialogs, layer_id, notify_once] {
+                (void)dialogs.Dismiss(*layer_id);
+                notify_once();
+            },
         });
+    return *layer_id;
 }
 
 } // namespace paniterm::ui

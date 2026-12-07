@@ -26,6 +26,6 @@ description: 修改 Paniterm 构建配置、mcpp 依赖、模块图、平台入�
 
 - `tests/` 使用 `mcpplibs.mtest` 的 `UTest`，不写独立 `main()`。
 - 规范守卫：
-  - `rg -n "^#" src/ui/ src/session/ src/ssh/*.cppm`
-  - `rg -n "Use" build.mcpp src/session/ src/ssh/`
+  - `rg -n "^#" src/ui/ src/session/*.cppm src/ssh/*.cppm src/transport/*.cppm src/cli/*.cppm`
+  - `rg -n "Use" build.mcpp src/session/ src/ssh/ src/transport/ src/cli/*.cpp src/cli/cli.cppm`
   - 检查 `src/`、`tests/` 单文件均 ≤ 1,000 行。

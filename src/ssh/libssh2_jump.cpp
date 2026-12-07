@@ -66,6 +66,7 @@ private:
     void Pump() {
         if (closed_ || hop_session_ == nullptr || tunnel_channel_ == nullptr) return;
 
+        int hop_dirs = 0;
         bool progress = true;
         while (progress && !closed_) {
             progress = false;
@@ -80,7 +81,9 @@ private:
                         to_remote_off_ = 0;
                     }
                     progress = true;
-                } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+                } else if (rc == LIBSSH2_ERROR_EAGAIN) {
+                    hop_dirs |= libssh2_session_block_directions(hop_session_);
+                } else {
                     CloseSync();
                     return;
                 }
@@ -88,7 +91,9 @@ private:
                 const int rc = libssh2_channel_send_eof(tunnel_channel_);
                 if (rc == 0) {
                     remote_eof_sent_ = true;
-                } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+                } else if (rc == LIBSSH2_ERROR_EAGAIN) {
+                    hop_dirs |= libssh2_session_block_directions(hop_session_);
+                } else {
                     CloseSync();
                     return;
                 }
@@ -135,7 +140,9 @@ private:
                     to_local_.assign(tmp.data(), static_cast<std::size_t>(rc));
                     to_local_off_ = 0;
                     progress = true;
-                } else if (rc != LIBSSH2_ERROR_EAGAIN) {
+                } else if (rc == LIBSSH2_ERROR_EAGAIN) {
+                    hop_dirs |= libssh2_session_block_directions(hop_session_);
+                } else {
                     if (libssh2_channel_eof(tunnel_channel_) != 0 || rc == 0) {
                         chan_eof_ = true;
                         progress = true;
@@ -151,10 +158,10 @@ private:
             CloseSync();
             return;
         }
-        ArmWaits();
+        ArmWaits(hop_dirs);
     }
 
-    void ArmWaits() {
+    void ArmWaits(int extra_hop_dirs) {
         if (closed_ || hop_session_ == nullptr) return;
         auto self = shared_from_this();
 
@@ -175,7 +182,7 @@ private:
             });
         }
 
-        const int dirs = libssh2_session_block_directions(hop_session_);
+        const int dirs = extra_hop_dirs | libssh2_session_block_directions(hop_session_);
         const bool want_hop_read = (dirs & LIBSSH2_SESSION_BLOCK_INBOUND) != 0 || (!chan_eof_ && to_local_.empty());
         const bool want_hop_write = (dirs & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0;
 
@@ -230,8 +237,15 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
     while ((tunnel_ch = libssh2_channel_direct_tcpip_ex(
                 raw_session, next_host.c_str(), static_cast<int>(next_port), "127.0.0.1", 0)) == nullptr) {
         if (libssh2_session_last_errno(raw_session) == LIBSSH2_ERROR_EAGAIN) {
+            if (state->cancelled.load(std::memory_order_acquire)) {
+                co_return "Jump tunnel timed out";
+            }
             const auto wec = co_await WaitSessionIo(state->sock, state->session);
-            if (wec) co_return "Jump tunnel I/O error: " + wec.message();
+            if (wec) {
+                co_return state->cancelled.load(std::memory_order_acquire)
+                    ? "Jump tunnel timed out"
+                    : ("Jump tunnel I/O error: " + wec.message());
+            }
             continue;
         }
         co_return "Failed to open SSH jump tunnel to " + next_host + ":" + std::to_string(next_port) +
@@ -248,29 +262,68 @@ asio::awaitable<std::string> OpenJumpTunnelChannel(
         co_return "Failed to bind loopback jump bridge: " + ec.message();
     }
 
-    asio::ip::tcp::socket bridge_sock(state->io);
-    asio::ip::tcp::socket next_sock(state->io);
-    asio::error_code connect_ec;
-    asio::error_code accept_ec;
+    // 使用共享状态同步等待 connect 与 accept 双方完成，杜绝栈帧释放后写悬垂引用
+    struct BridgePair {
+        asio::ip::tcp::socket bridge_sock;
+        asio::ip::tcp::socket next_sock;
+        asio::steady_timer done_signal;
+        asio::error_code connect_ec;
+        asio::error_code accept_ec;
+        bool connect_done = false;
+        bool accept_done = false;
+        explicit BridgePair(asio::io_context& io)
+            : bridge_sock(io), next_sock(io), done_signal(io) {
+            done_signal.expires_at(asio::steady_timer::time_point::max());
+        }
+        void CheckDone() {
+            if (connect_done && accept_done) {
+                done_signal.cancel();
+            }
+        }
+    };
 
-    next_sock.async_connect(ep, [&](asio::error_code c_ec) { connect_ec = c_ec; });
-    co_await acceptor.async_accept(bridge_sock, asio::redirect_error(asio::use_awaitable, accept_ec));
+    auto pair = std::make_shared<BridgePair>(state->io);
+    pair->next_sock.async_connect(ep, [pair](asio::error_code c_ec) {
+        pair->connect_ec = c_ec;
+        pair->connect_done = true;
+        pair->CheckDone();
+    });
+    acceptor.async_accept(pair->bridge_sock, [pair](asio::error_code a_ec) {
+        pair->accept_ec = a_ec;
+        pair->accept_done = true;
+        pair->CheckDone();
+    });
+
+    asio::error_code wait_ec;
+    co_await pair->done_signal.async_wait(asio::redirect_error(asio::use_awaitable, wait_ec));
     acceptor.close(ec);
-    if (accept_ec || connect_ec) {
+
+    if (pair->accept_ec || pair->connect_ec) {
         (void)libssh2_channel_close(tunnel_ch);
         libssh2_channel_free(tunnel_ch);
         co_return "Loopback jump bridge failed";
     }
 
-    bridge_sock.non_blocking(true, ec);
-    next_sock.non_blocking(true, ec);
+    // 校验对端端口与本端发起连接的 socket 一致，防止同机其他进程抢占回环连接
+    asio::error_code ep_ec1;
+    asio::error_code ep_ec2;
+    const auto accepted_peer = pair->bridge_sock.remote_endpoint(ep_ec1);
+    const auto initiated_local = pair->next_sock.local_endpoint(ep_ec2);
+    if (ep_ec1 || ep_ec2 || accepted_peer != initiated_local) {
+        (void)libssh2_channel_close(tunnel_ch);
+        libssh2_channel_free(tunnel_ch);
+        co_return "Loopback jump bridge peer mismatch";
+    }
+
+    pair->bridge_sock.non_blocking(true, ec);
+    pair->next_sock.non_blocking(true, ec);
 
     asio::ip::tcp::socket old_hop_sock = std::move(state->sock);
-    state->sock = std::move(next_sock);
+    state->sock = std::move(pair->next_sock);
     state->session = nullptr;
 
     auto tunnel = std::make_shared<DirectTcpipTunnel>(
-        std::move(old_hop_sock), raw_session, tunnel_ch, std::move(bridge_sock));
+        std::move(old_hop_sock), raw_session, tunnel_ch, std::move(pair->bridge_sock));
     state->jump_tunnels.push_back(tunnel);
     tunnel->Start();
     co_return std::string();
