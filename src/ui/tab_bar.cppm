@@ -6,6 +6,9 @@ import huxerui;
 import huxerui.terminal;
 import app.resources;
 import paniterm.workspace;
+import paniterm.ui.icons;
+import paniterm.ui.kit;
+import paniterm.ui.palette;
 
 using namespace huxerui;
 namespace ht = huxerui::terminal;
@@ -25,34 +28,36 @@ export struct TabCallbacks {
     std::function<void(ps::TabId)> on_close_right;
 };
 
-Color WithAlpha(Color color, float alpha) {
-    color.alpha = alpha;
-    return color;
-}
-
-ImageVariant KindIcon(ps::SessionKind kind) {
+IconGlyph KindGlyph(ps::SessionKind kind) noexcept {
     switch (kind) {
-        case ps::SessionKind::Ssh: return app::images::icon_connect;
-        case ps::SessionKind::Sftp: return app::images::icon_sftp;
-        case ps::SessionKind::Serial: return app::images::icon_serial;
+        case ps::SessionKind::Ssh: return IconGlyph::Connect;
+        case ps::SessionKind::Sftp: return IconGlyph::Sftp;
+        case ps::SessionKind::Serial: return IconGlyph::Serial;
         case ps::SessionKind::Telnet:
-        case ps::SessionKind::RawTcp: return app::images::icon_network;
-        case ps::SessionKind::TlsTcp: return app::images::icon_lock;
-        case ps::SessionKind::UnixSocket: return app::images::icon_socket;
-        case ps::SessionKind::Container: return app::images::icon_container;
+        case ps::SessionKind::RawTcp: return IconGlyph::Network;
+        case ps::SessionKind::TlsTcp: return IconGlyph::Lock;
+        case ps::SessionKind::UnixSocket: return IconGlyph::Socket;
+        case ps::SessionKind::Container: return IconGlyph::Container;
         case ps::SessionKind::Wsl:
         case ps::SessionKind::LocalShell:
-        case ps::SessionKind::Console: return app::images::icon_terminal;
+        case ps::SessionKind::Console: return IconGlyph::Terminal;
     }
-    return app::images::icon_terminal;
+    return IconGlyph::Terminal;
 }
 
-Color TabStatusColor(const ps::SessionTab& tab, const ColorScheme& colors, bool active) {
+Color TabStatusColor(
+    const ps::SessionTab& tab,
+    const ColorScheme& colors,
+    const PanitermPalette& pal,
+    bool active) noexcept {
     if (!tab.error.empty()) return colors.error;
-    if (tab.connecting) return colors.on_tertiary_container;
+    if (tab.connecting) return pal.warning;
     if (tab.terminal) {
         const auto status = tab.terminal->Snapshot().status;
         if (status == ht::TerminalStatus::Failed) return colors.error;
+        if (status == ht::TerminalStatus::Exited || status == ht::TerminalStatus::Closed) {
+            return colors.on_surface_variant;
+        }
         if (status == ht::TerminalStatus::Open && active) return colors.primary;
     }
     return active ? colors.primary : colors.on_surface_variant;
@@ -188,6 +193,7 @@ export bool HandleTabKeyShortcut(
 export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     const MenuHandle menu = UseMenu();
     const ps::WorkspaceTabs& current = tabs;
@@ -203,40 +209,40 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
         const bool has_others = count > 1;
         const bool can_reconnect = CanReconnectTab(tab);
         const ps::TabId tab_id = tab.id;
-        const Color icon_color = TabStatusColor(tab, colors, active);
+        const Color icon_color = TabStatusColor(tab, colors, pal, active);
         const Color label_color = !tab.error.empty()
             ? colors.error
             : (active ? colors.on_surface : colors.on_surface_variant);
 
         View item = Row {
-            Image(KindIcon(tab.kind))
-                .Tint(icon_color)
-                .With(Frame{.width = 14.0F, .height = 14.0F}),
+            GlyphIcon(KindGlyph(tab.kind), 13.5F, icon_color),
             Text(tab.title)
                 .Style({Font::System(12.5F).WithWeight(active ? FontWeight::Medium : FontWeight::Regular),
                         label_color})
                 .LineLimit(1)
                 .With(Frame{.max_width = is_compact ? 140.0F : 200.0F}),
-            IconButton(app::images::icon_close, app::strings::tab_close)
-                .With(Tooltip(app::strings::tab_close))
-                .OnClick([on_close = callbacks.on_close, tab_id] {
+            IconActionButton(
+                IconGlyph::Close,
+                app::strings::tab_close,
+                [on_close = callbacks.on_close, tab_id] {
                     if (on_close) on_close(tab_id);
-                }),
+                },
+                IconButtonSize::Compact),
         }
             .With(
-                Frame{.min_height = 28.0F},
-                Padding(EdgeInsets{.top = 3.0F, .right = 5.0F, .bottom = 3.0F, .left = 10.0F}),
-                Spacing(6.0F),
+                Frame{.min_height = 30.0F},
+                Padding(EdgeInsets{.top = 3.0F, .right = 4.0F, .bottom = 3.0F, .left = 10.0F}),
+                Spacing(7.0F),
                 CrossAlign(CrossAxisAlignment::Center),
-                CornerRadius(6.0F),
-                Border{active ? WithAlpha(colors.outline, 0.36F) : Color::Transparent(), 1.0F},
-                Background(active ? colors.surface : Color::Transparent()),
+                CornerRadius(7.0F),
+                Border{active ? pal.border_default : Color::Transparent(), active ? 1.0F : 0.0F},
+                Background(active ? colors.surface_container_high : Color::Transparent()),
                 Indication{
                     .geometry = IndicationGeometry{
-                        .clip_corner_radii = CornerRadii{6.0F},
+                        .clip_corner_radii = CornerRadii{7.0F},
                     },
                     .hover = IndicationLayer{
-                        .fill = active ? Color::Transparent() : colors.surface_container_high,
+                        .fill = active ? Color::Transparent() : colors.surface_container,
                         .placement = IndicationPlacement::BehindContent,
                     },
                     .press = IndicationLayer{
@@ -254,13 +260,13 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
                     std::vector<MenuEntry> entries;
                     if (can_reconnect && callbacks.on_reconnect) {
                         entries.emplace_back(
-                            MenuItem(app::images::icon_reconnect, app::strings::tab_reconnect, [cb = callbacks.on_reconnect, tab_id] {
+                            MenuItem(app::strings::tab_reconnect, [cb = callbacks.on_reconnect, tab_id] {
                                 cb(tab_id);
                             }));
                     }
                     if (callbacks.on_duplicate) {
                         entries.emplace_back(
-                            MenuItem(app::images::icon_copy, app::strings::tab_duplicate, [cb = callbacks.on_duplicate, tab_id] {
+                            MenuItem(app::strings::tab_duplicate, [cb = callbacks.on_duplicate, tab_id] {
                                 cb(tab_id);
                             }));
                     }
@@ -275,7 +281,7 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
                         }).Enabled(can_move_right));
                     entries.emplace_back(MenuSection{});
                     entries.emplace_back(
-                        MenuItem(app::images::icon_close, app::strings::tab_close, [cb = callbacks.on_close, tab_id] {
+                        MenuItem(app::strings::tab_close, [cb = callbacks.on_close, tab_id] {
                             if (cb) cb(tab_id);
                         }));
                     entries.emplace_back(
@@ -293,35 +299,25 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
         tab_views.push_back(std::move(item));
     }
 
-    IconButtonStyle compact_icon = IconButtonStyle::Default();
-    compact_icon.foreground = colors.on_surface_variant;
-    compact_icon.disabled_foreground = WithAlpha(colors.on_surface_variant, 0.38F);
-    compact_icon.icon_size = 14.0F;
-    compact_icon.minimum_interactive_size = 24.0F;
-    compact_icon.state_layer_size = 22.0F;
-    compact_icon.corner_radius = 6.0F;
-
-    Environment tab_env;
-    tab_env.Set(compact_icon);
-
-    return ProvideEnvironment(
-        std::move(tab_env),
-        Row {
-            ScrollView(
-                Row(std::move(tab_views))
-                    .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center), Semantics{.role = SemanticRole::TabList}))
-                .ScrollAxis(Axis::Horizontal)
-                .With(Grow(1.0F), ScrollBar{}),
-            IconButton(app::images::icon_add, app::strings::tab_new)
-                .With(Tooltip(app::strings::tab_new))
-                .OnClick([on_new_shell = callbacks.on_new_shell] {
-                    if (on_new_shell) on_new_shell();
-                }),
-        }.With(
-            Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-            Spacing(6.0F),
-            CrossAlign(CrossAxisAlignment::Center),
-            Background(colors.surface_container)));
+    return Row {
+        HorizontalScrollPane(
+            Row(std::move(tab_views))
+                .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center), Semantics{.role = SemanticRole::TabList}),
+            320.0F)
+            .With(Grow(1.0F), Frame{.height = 30.0F}),
+        IconActionButton(
+            IconGlyph::Add,
+            app::strings::tab_new,
+            [on_new_shell = callbacks.on_new_shell] {
+                if (on_new_shell) on_new_shell();
+            },
+            IconButtonSize::Toolbar),
+    }.With(
+        Frame{.min_height = 38.0F},
+        Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background(colors.surface));
 }
 
 } // namespace paniterm::ui

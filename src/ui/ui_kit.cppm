@@ -3,6 +3,8 @@ export module paniterm.ui.kit;
 import std;
 import huxerui;
 import app.resources;
+import paniterm.ui.icons;
+import paniterm.ui.palette;
 
 using namespace huxerui;
 
@@ -19,6 +21,25 @@ export enum class ActionTone {
     Secondary,
     Primary,
     Danger,
+    Ghost,
+};
+
+export enum class IconButtonSize {
+    Compact,
+    Toolbar,
+    Field,
+};
+
+export struct GlyphSegmentItem {
+    std::optional<IconGlyph> icon;
+    StringVariant label;
+};
+
+export struct DropdownOption {
+    std::optional<IconGlyph> icon;
+    std::optional<Color> icon_color;
+    std::string label;
+    std::string key;
 };
 
 Color WithColorAlpha(Color c, float alpha) noexcept {
@@ -26,10 +47,415 @@ Color WithColorAlpha(Color c, float alpha) noexcept {
     return c;
 }
 
+// 用 VirtualList 替代 ScrollView，滚动偏移在布局阶段通过 node.offset 应用而不触发
+// children_transform，从而规避 HuxerUI Linux 端 gtk_snapshot_transform_matrix 在 GTK4 Cairo 下涂洋红的缺陷
+export View ScrollPane(View content, float estimated_extent = 480.0F) {
+    auto shared = std::make_shared<View>(std::move(content));
+    return VirtualList(std::size_t{1}, [shared](std::size_t) -> View {
+        View item = *shared;
+        return std::move(item).Key("scroll_body");
+    })
+        .EstimatedItemExtent(estimated_extent)
+        .CacheExtent(10000.0F)
+        .With(
+            CrossAlign(CrossAxisAlignment::Stretch),
+            ScrollBar{},
+            ScrollPhysics{.overscroll_enabled = false});
+}
+
+// 水平方向无 children_transform 滚动容器，供标签栏等横向滚动区域使用
+export View HorizontalScrollPane(View content, float estimated_extent = 480.0F) {
+    auto shared = std::make_shared<View>(std::move(content));
+    return VirtualList(std::size_t{1}, [shared](std::size_t) -> View {
+        View item = *shared;
+        return std::move(item).Key("hscroll_body");
+    })
+        .ScrollAxis(Axis::Horizontal)
+        .EstimatedItemExtent(estimated_extent)
+        .CacheExtent(10000.0F)
+        .With(
+            CrossAlign(CrossAxisAlignment::Center),
+            ScrollBar{},
+            ScrollPhysics{.overscroll_enabled = false});
+}
+
+// 统一的无外部 SVG 依赖图标按钮，覆盖紧凑行内、工具栏与表单附属三种规格
+[[huxerui::composable]]
+export View IconActionButton(
+    IconGlyph glyph,
+    StringResource label,
+    std::function<void()> on_click,
+    IconButtonSize size = IconButtonSize::Toolbar,
+    bool active = false,
+    bool enabled = true,
+    bool danger = false) {
+    const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
+    const std::string label_str = UseString(label);
+
+    float box_size = 30.0F;
+    float icon_size = 15.5F;
+    float radius = 6.0F;
+    if (size == IconButtonSize::Compact) {
+        box_size = 22.0F;
+        icon_size = 12.5F;
+        radius = 5.0F;
+    } else if (size == IconButtonSize::Field) {
+        box_size = 36.0F;
+        icon_size = 15.5F;
+        radius = theme.shapes.small;
+    }
+
+    Color fg = active ? colors.on_primary_container : colors.on_surface_variant;
+    if (!enabled) {
+        fg = WithColorAlpha(colors.on_surface_variant, 0.34F);
+    }
+
+    Color bg = Color::Transparent();
+    Color border_col = Color::Transparent();
+    if (active) {
+        bg = colors.primary_container;
+        border_col = WithColorAlpha(colors.primary, 0.38F);
+    } else if (size == IconButtonSize::Field) {
+        bg = colors.surface_container;
+        border_col = pal.border_default;
+    }
+
+    const Color hover_fill = danger
+        ? WithColorAlpha(colors.error, 0.16F)
+        : (active ? WithColorAlpha(colors.primary, 0.14F) : WithColorAlpha(colors.on_surface, 0.08F));
+    const Color press_fill = danger
+        ? WithColorAlpha(colors.error, 0.24F)
+        : WithColorAlpha(colors.on_surface, 0.14F);
+
+    return Row {
+        GlyphIcon(glyph, icon_size, fg),
+    }.With(
+        Frame{.width = box_size, .height = box_size},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        CornerRadius(radius),
+        Background(bg),
+        Border{border_col, border_col.alpha > 0.0F ? 1.0F : 0.0F},
+        Indication{
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{radius}},
+            .hover = IndicationLayer{
+                .fill = hover_fill,
+                .placement = IndicationPlacement::BehindContent,
+            },
+            .press = IndicationLayer{
+                .fill = press_fill,
+                .placement = IndicationPlacement::BehindContent,
+            },
+        },
+        Enabled(enabled),
+        Focusable(enabled),
+        Tooltip(label),
+        Semantics{.role = SemanticRole::Button, .label = label_str})
+     .OnClick(std::move(on_click));
+}
+
+// 标题栏图文主动作按钮，使高频操作直接可辨识
+[[huxerui::composable]]
+export View ToolbarPillButton(
+    IconGlyph glyph,
+    StringResource label,
+    std::function<void()> on_click,
+    bool accent = false,
+    bool active = false,
+    bool enabled = true) {
+    const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
+    const std::string label_str = UseString(label);
+
+    const bool highlighted = accent || active;
+    Color fg = highlighted ? colors.on_primary_container : colors.on_surface;
+    if (!enabled) {
+        fg = WithColorAlpha(colors.on_surface_variant, 0.38F);
+    }
+    const Color bg = highlighted ? colors.primary_container : colors.surface_container_high;
+    const Color border_col = highlighted ? WithColorAlpha(colors.primary, 0.40F) : pal.border_default;
+
+    return Row {
+        GlyphIcon(glyph, 14.0F, fg),
+        Text(label).Style({Font::System(12.5F).WithWeight(FontWeight::Medium), fg}),
+    }.With(
+        Frame{.min_height = 28.0F},
+        Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+        Spacing(6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        CornerRadius(theme.shapes.small),
+        Background(bg),
+        Border{border_col, 1.0F},
+        Indication{
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+            .hover = IndicationLayer{
+                .fill = highlighted ? WithColorAlpha(colors.primary, 0.14F) : WithColorAlpha(colors.on_surface, 0.07F),
+                .placement = IndicationPlacement::BehindContent,
+            },
+            .press = IndicationLayer{
+                .fill = WithColorAlpha(colors.on_surface, 0.14F),
+                .placement = IndicationPlacement::BehindContent,
+            },
+        },
+        Enabled(enabled),
+        Focusable(enabled),
+        Tooltip(label),
+        Semantics{.role = SemanticRole::Button, .label = label_str})
+     .OnClick(std::move(on_click));
+}
+
+[[huxerui::composable]]
+export View ToolbarActionButton(
+    IconGlyph glyph,
+    StringResource label,
+    std::function<void()> on_click,
+    bool active = false,
+    bool enabled = true) {
+    return IconActionButton(glyph, label, std::move(on_click), IconButtonSize::Toolbar, active, enabled, false);
+}
+
+// 内嵌轨道分段选择器，支持自绘矢量图标且样式与输入框高度协调
+[[huxerui::composable]]
+export View GlyphSegmentedBar(
+    std::vector<GlyphSegmentItem> items,
+    std::size_t selected_index,
+    std::function<void(std::size_t)> on_changed) {
+    const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
+    const bool dark = theme.brightness == ThemeBrightness::Dark;
+
+    std::vector<View> cells;
+    cells.reserve(items.size());
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const bool selected = i == selected_index;
+        const Color fg = selected ? colors.on_primary_container : colors.on_surface_variant;
+        const Color bg = selected ? colors.primary_container : Color::Transparent();
+        const Color border_col = selected
+            ? WithColorAlpha(colors.primary, dark ? 0.45F : 0.36F)
+            : Color::Transparent();
+        const std::string label_str = UseString(items[i].label);
+
+        std::vector<View> inner;
+        if (items[i].icon.has_value()) {
+            inner.push_back(GlyphIcon(*items[i].icon, 13.5F, fg));
+        }
+        inner.push_back(
+            Text(std::move(items[i].label))
+                .Style({Font::System(12.5F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular), fg})
+                .LineLimit(1));
+
+        cells.push_back(
+            Row(std::move(inner))
+                .With(
+                    Grow(1.0F),
+                    Frame{.min_height = 28.0F},
+                    Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+                    Spacing(6.0F),
+                    MainAlign(MainAxisAlignment::Center),
+                    CrossAlign(CrossAxisAlignment::Center),
+                    CornerRadius(5.5F),
+                    Background(bg),
+                    Border{border_col, selected ? 1.0F : 0.0F},
+                    Indication{
+                        .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{5.5F}},
+                        .hover = IndicationLayer{
+                            .fill = selected ? Color::Transparent() : WithColorAlpha(colors.on_surface, 0.06F),
+                            .placement = IndicationPlacement::BehindContent,
+                        },
+                        .press = IndicationLayer{
+                            .fill = WithColorAlpha(colors.on_surface, 0.12F),
+                            .placement = IndicationPlacement::BehindContent,
+                        },
+                    },
+                    Focusable(true),
+                    Semantics{.role = SemanticRole::Button, .label = label_str, .selected = selected})
+                .OnClick([on_changed, i] {
+                    if (on_changed) on_changed(i);
+                })
+                .Key(static_cast<int>(i)));
+    }
+
+    return Row(std::move(cells))
+        .With(
+            Padding(EdgeInsets::All(3.0F)),
+            Spacing(3.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            CornerRadius(theme.shapes.small + 1.0F),
+            Background(pal.input_bg),
+            Border{pal.border_default, 1.0F});
+}
+
+// 自定义下拉选择器，以 Popup + Canvas 箭头替代 HuxerUI Select 内置矢量箭头，避免 GTK4 Cairo 粉色回退
+[[huxerui::composable]]
+export View DropdownSelect(
+    std::vector<DropdownOption> options,
+    std::size_t selected_index,
+    std::function<void(std::size_t)> on_changed,
+    std::optional<StringResource> accessible_label = std::nullopt,
+    float popup_min_width = 220.0F) {
+    const ThemeSpec& theme = UseTheme();
+    const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
+    const bool dark = theme.brightness == ThemeBrightness::Dark;
+    const PopupHandle popup = UsePopup();
+    const ViewHandle anchor = UseViewHandle();
+
+    const std::size_t safe_idx =
+        options.empty() ? 0U : std::min(selected_index, options.size() - 1U);
+    const std::string current_label = options.empty() ? std::string{} : options[safe_idx].label;
+    const std::string semantics_label = accessible_label.has_value() ? UseString(*accessible_label) : current_label;
+
+    std::vector<View> trigger_children;
+    if (!options.empty() && options[safe_idx].icon.has_value()) {
+        const Color icon_col = options[safe_idx].icon_color.value_or(colors.primary);
+        trigger_children.push_back(GlyphIcon(*options[safe_idx].icon, 15.0F, icon_col));
+    }
+    trigger_children.push_back(
+        Text(current_label)
+            .Style({Font::System(13.0F).WithWeight(FontWeight::Medium), colors.on_surface})
+            .LineLimit(1)
+            .With(Grow(1.0F)));
+    trigger_children.push_back(GlyphIcon(IconGlyph::ChevronDown, 14.0F, colors.on_surface_variant));
+
+    return Row(std::move(trigger_children))
+        .With(
+            anchor,
+            Frame{.min_height = 36.0F},
+            Padding(EdgeInsets::Symmetric(11.0F, 7.0F)),
+            Spacing(8.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            CornerRadius(theme.shapes.small),
+            Background(pal.input_bg),
+            Border{pal.border_default, 1.0F},
+            Indication{
+                .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+                .hover = IndicationLayer{
+                    .fill = WithColorAlpha(colors.on_surface, 0.05F),
+                    .placement = IndicationPlacement::BehindContent,
+                },
+                .press = IndicationLayer{
+                    .fill = WithColorAlpha(colors.on_surface, 0.10F),
+                    .placement = IndicationPlacement::BehindContent,
+                },
+            },
+            Focusable(true),
+            Semantics{.role = SemanticRole::Button, .label = semantics_label})
+        .OnClick([popup, anchor, options = std::move(options), safe_idx, on_changed,
+                  colors, pal, dark, popup_min_width, radius = theme.shapes.medium]() {
+            if (options.empty()) return;
+            popup.Show(
+                anchor,
+                [options, safe_idx, on_changed, colors, pal, dark, popup_min_width, radius](
+                    PopupContext ctx) -> View {
+                    std::vector<View> rows;
+                    rows.reserve(options.size());
+                    for (std::size_t i = 0; i < options.size(); ++i) {
+                        const bool is_sel = i == safe_idx;
+                        const Color fg = is_sel ? colors.on_primary_container : colors.on_surface;
+                        std::vector<View> row_items;
+                        if (options[i].icon.has_value()) {
+                            const Color ic = is_sel
+                                ? colors.on_primary_container
+                                : options[i].icon_color.value_or(colors.on_surface_variant);
+                            row_items.push_back(GlyphIcon(*options[i].icon, 14.5F, ic));
+                        }
+                        row_items.push_back(
+                            Text(options[i].label)
+                                .Style({Font::System(13.0F).WithWeight(is_sel ? FontWeight::Medium : FontWeight::Regular), fg})
+                                .LineLimit(1)
+                                .With(Grow(1.0F)));
+                        if (is_sel) {
+                            row_items.push_back(GlyphIcon(IconGlyph::Check, 13.5F, colors.primary));
+                        }
+                        rows.push_back(
+                            Row(std::move(row_items))
+                                .With(
+                                    Frame{.min_height = 32.0F},
+                                    Padding(EdgeInsets::Symmetric(10.0F, 6.0F)),
+                                    Spacing(8.0F),
+                                    CrossAlign(CrossAxisAlignment::Center),
+                                    CornerRadius(6.0F),
+                                    Background(is_sel ? colors.primary_container : Color::Transparent()),
+                                    Indication{
+                                        .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.0F}},
+                                        .hover = IndicationLayer{
+                                            .fill = is_sel ? Color::Transparent() : WithColorAlpha(colors.on_surface, 0.07F),
+                                            .placement = IndicationPlacement::BehindContent,
+                                        },
+                                        .press = IndicationLayer{
+                                            .fill = WithColorAlpha(colors.on_surface, 0.13F),
+                                            .placement = IndicationPlacement::BehindContent,
+                                        },
+                                    },
+                                    Semantics{.role = SemanticRole::Button, .label = options[i].label, .selected = is_sel})
+                                .OnClick([ctx, on_changed, i] {
+                                    (void)ctx.Dismiss();
+                                    if (on_changed) on_changed(i);
+                                })
+                                .Key(options[i].key.empty() ? std::to_string(i) : options[i].key));
+                    }
+                    return Column {
+                        ScrollPane(
+                            Column(std::move(rows))
+                                .With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+                            240.0F)
+                            .With(Frame{.max_height = 280.0F}),
+                    }.With(
+                        Frame{.min_width = popup_min_width, .max_width = 420.0F},
+                        Padding(EdgeInsets::All(5.0F)),
+                        CrossAlign(CrossAxisAlignment::Stretch),
+                        CornerRadius(radius),
+                        Background(dark ? colors.surface_container_high : Color::White()),
+                        Border{pal.border_default, 1.0F},
+                        Shadow{Color::Rgb(0, 0, 0, dark ? 0.50F : 0.16F), {0.0F, 6.0F}, 22.0F, 0.0F},
+                        ClipChildren());
+                },
+                PopupOptions{
+                    .placement = AnchorPlacement{AnchorSide::Below, AnchorAlignment::Start},
+                    .gap = 4.0F,
+                    .dismiss_on_outside_press = true,
+                    .dismiss_on_cancel = true,
+                });
+        });
+}
+
+[[huxerui::composable]]
+export View FormFieldLabel(StringVariant label) {
+    const ThemeSpec& theme = UseTheme();
+    return Text(std::move(label))
+        .Style({Font::System(11.5F).WithWeight(FontWeight::Medium), theme.colors.on_surface_variant})
+        .With(Padding(EdgeInsets{.left = 2.0F}));
+}
+
+[[huxerui::composable]]
+export View FormSectionHeader(StringVariant title) {
+    const ThemeSpec& theme = UseTheme();
+    return Text(std::move(title))
+        .Style({Font::System(11.5F).WithWeight(FontWeight::SemiBold), theme.colors.on_surface_variant})
+        .With(Padding(EdgeInsets{.top = 6.0F, .bottom = 1.0F, .left = 2.0F}));
+}
+
+[[huxerui::composable]]
+export View ProtocolBadge(std::string text, Color fg, Color bg) {
+    return Row {
+        Text(std::move(text))
+            .Style({Font::Monospace(10.0F).WithWeight(FontWeight::SemiBold), fg})
+            .LineLimit(1),
+    }.With(
+        Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
+        CornerRadius(4.5F),
+        Background(bg));
+}
+
 [[huxerui::composable]]
 export View DialogCard(View content, std::optional<EdgeInsets> padding = std::nullopt) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const bool dark = theme.brightness == ThemeBrightness::Dark;
     View body = content;
     return Column {
@@ -39,8 +465,8 @@ export View DialogCard(View content, std::optional<EdgeInsets> padding = std::nu
         CrossAlign(CrossAxisAlignment::Stretch),
         Background(colors.surface_container_high),
         CornerRadius(theme.shapes.large),
-        Border{WithColorAlpha(colors.outline, dark ? 0.28F : 0.18F), 1.0F},
-        Shadow{Color::Rgb(0, 0, 0, dark ? 0.42F : 0.20F), {0.0F, 6.0F}, 24.0F, 0.0F},
+        Border{pal.border_default, 1.0F},
+        Shadow{Color::Rgb(0, 0, 0, dark ? 0.56F : 0.20F), {0.0F, 10.0F}, 32.0F, 0.0F},
         ClipChildren());
 }
 
@@ -48,22 +474,37 @@ export View DialogCard(View content, std::optional<EdgeInsets> padding = std::nu
 export View DialogHeader(
     StringVariant title,
     std::function<void()> on_close = {},
-    View extra_actions = {}) {
+    View extra_actions = {},
+    std::optional<IconGlyph> leading_icon = std::nullopt) {
     const ThemeSpec& theme = UseTheme();
-    return Row {
+    const ColorScheme& colors = theme.colors;
+    std::vector<View> row;
+    if (leading_icon.has_value()) {
+        row.push_back(
+            Row {
+                GlyphIcon(*leading_icon, 15.0F, colors.primary),
+            }.With(
+                Frame{.width = 28.0F, .height = 28.0F},
+                MainAlign(MainAxisAlignment::Center),
+                CrossAlign(CrossAxisAlignment::Center),
+                CornerRadius(7.0F),
+                Background(colors.primary_container)));
+    }
+    row.push_back(
         Text(std::move(title))
-            .Style({Font::System(17.5F).WithWeight(FontWeight::SemiBold), theme.colors.on_surface})
+            .Style({Font::System(16.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
             .LineLimit(1)
-            .With(Grow(1.0F)),
-        extra_actions ? View(extra_actions) : View{},
-        on_close
-            ? View(IconButton(app::images::icon_close, app::strings::action_close)
-                       .With(Tooltip(app::strings::action_close))
-                       .OnClick(std::move(on_close)))
-            : View{},
-    }.With(
-        Frame{.min_height = 36.0F},
-        Spacing(6.0F),
+            .With(Grow(1.0F)));
+    if (extra_actions) {
+        row.push_back(std::move(extra_actions));
+    }
+    if (on_close) {
+        row.push_back(
+            IconActionButton(IconGlyph::Close, app::strings::action_close, std::move(on_close), IconButtonSize::Toolbar));
+    }
+    return Row(std::move(row)).With(
+        Frame{.min_height = 32.0F},
+        Spacing(10.0F),
         CrossAlign(CrossAxisAlignment::Center));
 }
 
@@ -75,37 +516,53 @@ export View ActionButton(
     bool enabled = true) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
+    const bool dark = theme.brightness == ThemeBrightness::Dark;
     ButtonStyle style = UseEnvironment<ButtonStyle>();
     style.minimum_height = 34.0F;
     style.padding = EdgeInsets::Symmetric(14.0F, 7.0F);
     style.corner_radii = CornerRadii{theme.shapes.small};
 
+    Color border_col = Color::Transparent();
     if (tone == ActionTone::Primary) {
         style.background = colors.primary;
-        style.label_style = TextStyle{Font::System(13.5F).WithWeight(FontWeight::Medium), colors.on_primary};
-        style.disabled_background = WithColorAlpha(colors.primary, theme.interactions.disabled_opacity);
-        style.disabled_label = WithColorAlpha(colors.on_primary, theme.interactions.disabled_opacity);
-    } else if (tone == ActionTone::Danger) {
-        const Color on_err = theme.brightness == ThemeBrightness::Dark
-            ? Color::Rgb(42, 8, 8)
-            : Color::White();
-        style.background = colors.error;
-        style.label_style = TextStyle{Font::System(13.5F).WithWeight(FontWeight::Medium), on_err};
-        style.disabled_background = WithColorAlpha(colors.error, theme.interactions.disabled_opacity);
-        style.disabled_label = WithColorAlpha(on_err, theme.interactions.disabled_opacity);
-    } else {
-        style.background = Color::Transparent();
-        style.label_style = TextStyle{Font::System(13.5F), colors.on_surface};
-        style.disabled_background = Color::Transparent();
-        style.disabled_label = WithColorAlpha(colors.on_surface, theme.interactions.disabled_opacity);
+        style.label_style = TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_primary};
+        style.disabled_background = WithColorAlpha(colors.primary, 0.36F);
+        style.disabled_label = WithColorAlpha(colors.on_primary, 0.50F);
         style.indication = Indication{
-            .hover = IndicationLayer{.fill = WithColorAlpha(colors.on_surface, 0.06F)},
-            .press = IndicationLayer{.fill = WithColorAlpha(colors.on_surface, 0.12F)},
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+            .hover = IndicationLayer{.fill = WithColorAlpha(Color::White(), dark ? 0.14F : 0.12F)},
+            .press = IndicationLayer{.fill = WithColorAlpha(Color::Black(), 0.14F)},
         };
+    } else if (tone == ActionTone::Danger) {
+        const Color on_err = dark ? Color::Rgb(34, 8, 10) : Color::White();
+        style.background = colors.error;
+        style.label_style = TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), on_err};
+        style.disabled_background = WithColorAlpha(colors.error, 0.36F);
+        style.disabled_label = WithColorAlpha(on_err, 0.50F);
+    } else if (tone == ActionTone::Ghost) {
+        style.background = Color::Transparent();
+        style.label_style = TextStyle{Font::System(13.0F).WithWeight(FontWeight::Medium), colors.on_surface_variant};
+        style.disabled_background = Color::Transparent();
+        style.disabled_label = WithColorAlpha(colors.on_surface_variant, 0.38F);
+        style.indication = Indication{
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+            .hover = IndicationLayer{.fill = WithColorAlpha(colors.on_surface, 0.07F)},
+            .press = IndicationLayer{.fill = WithColorAlpha(colors.on_surface, 0.13F)},
+        };
+    } else {
+        style.background = dark ? colors.surface_container : colors.surface_container_low;
+        style.label_style = TextStyle{Font::System(13.0F).WithWeight(FontWeight::Medium), colors.on_surface};
+        style.disabled_background = WithColorAlpha(colors.on_surface, 0.04F);
+        style.disabled_label = WithColorAlpha(colors.on_surface, 0.36F);
+        style.indication = Indication{
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{theme.shapes.small}},
+            .hover = IndicationLayer{.fill = WithColorAlpha(colors.on_surface, 0.07F)},
+            .press = IndicationLayer{.fill = WithColorAlpha(colors.on_surface, 0.13F)},
+        };
+        border_col = enabled ? pal.border_default : pal.border_subtle;
     }
 
-    const bool outlined = tone == ActionTone::Secondary;
-    const Color outline = WithColorAlpha(colors.outline, enabled ? 0.42F : 0.20F);
     return ProvideEnvironment(
         style,
         Button(std::move(label))
@@ -113,7 +570,7 @@ export View ActionButton(
             .With(
                 Enabled(enabled),
                 CornerRadius(theme.shapes.small),
-                Border{outlined ? outline : Color::Transparent(), outlined ? 1.0F : 0.0F}));
+                Border{border_col, border_col.alpha > 0.0F ? 1.0F : 0.0F}));
 }
 
 [[huxerui::composable]]
@@ -132,20 +589,19 @@ export View DialogScaffold(
     View actions = {},
     DialogSize size = DialogSize::Form,
     std::optional<float> fixed_height = std::nullopt) {
-    const ThemeSpec& theme = UseTheme();
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
-    float target_width = 480.0F;
+    float target_width = 500.0F;
     switch (size) {
-        case DialogSize::Compact: target_width = 360.0F; break;
-        case DialogSize::Form:    target_width = 500.0F; break;
+        case DialogSize::Compact: target_width = 380.0F; break;
+        case DialogSize::Form:    target_width = 520.0F; break;
         case DialogSize::Wide:    target_width = 580.0F; break;
-        case DialogSize::Large:   target_width = 740.0F; break;
+        case DialogSize::Large:   target_width = 760.0F; break;
     }
     if (is_compact) {
-        target_width = 340.0F;
+        target_width = 344.0F;
     }
 
-    Frame frame{.width = target_width, .max_height = is_compact ? 540.0F : 640.0F};
+    Frame frame{.width = target_width, .max_height = is_compact ? 560.0F : 660.0F};
     if (fixed_height.has_value()) {
         frame.height = *fixed_height;
     }
@@ -153,6 +609,7 @@ export View DialogScaffold(
     std::vector<View> parts;
     if (header) {
         parts.push_back(header);
+        parts.push_back(Divider());
     }
     if (body) {
         parts.push_back(body);
@@ -166,7 +623,7 @@ export View DialogScaffold(
         Column(std::move(parts))
             .With(
                 frame,
-                Spacing(theme.spacing.small + 4.0F),
+                Spacing(12.0F),
                 CrossAlign(CrossAxisAlignment::Stretch)),
         EdgeInsets::All(is_compact ? 16.0F : 20.0F));
 }
@@ -182,10 +639,14 @@ View ConfirmDialogContent(
     bool danger) {
     const ThemeSpec& theme = UseTheme();
     return DialogScaffold(
-        DialogHeader(std::move(title), [ctx] { (void)ctx.Dismiss(); }),
-        Text(std::move(message)).Style({Font::System(13.5F), theme.colors.on_surface_variant}),
+        DialogHeader(
+            std::move(title),
+            [ctx] { (void)ctx.Dismiss(); },
+            {},
+            danger ? std::optional<IconGlyph>{IconGlyph::Shield} : std::nullopt),
+        Text(std::move(message)).Style({Font::System(13.0F), theme.colors.on_surface_variant}),
         DialogActionsBar({
-            ActionButton(std::move(cancel_label), [ctx] { (void)ctx.Dismiss(); }, ActionTone::Secondary),
+            ActionButton(std::move(cancel_label), [ctx] { (void)ctx.Dismiss(); }, ActionTone::Ghost),
             ActionButton(
                 std::move(confirm_label),
                 [ctx, on_confirm = std::move(on_confirm)] {
@@ -219,45 +680,13 @@ export void ShowConfirmDialog(
 }
 
 [[huxerui::composable]]
-export View ToolbarActionButton(
-    ImageVariant icon,
-    StringResource label,
-    std::function<void()> on_click,
-    bool active = false,
-    bool enabled = true) {
-    const ThemeSpec& theme = UseTheme();
-    IconButtonStyle style = UseEnvironment<IconButtonStyle>();
-    style.icon_size = 18.0F;
-    style.minimum_interactive_size = 32.0F;
-    style.state_layer_size = 28.0F;
-    style.corner_radius = theme.shapes.small;
-    style.foreground = active ? theme.colors.primary : theme.colors.on_surface_variant;
-    style.disabled_foreground = WithColorAlpha(theme.colors.on_surface_variant, 0.36F);
-
-    View btn = ProvideEnvironment(
-        style,
-        IconButton(std::move(icon), label)
-            .With(Enabled(enabled), Tooltip(label))
-            .OnClick(std::move(on_click)));
-
-    if (!active) {
-        return btn;
-    }
-    return Row {
-        btn,
-    }.With(
-        CornerRadius(theme.shapes.small),
-        Background(theme.colors.primary_container));
-}
-
-[[huxerui::composable]]
 export View SettingRow(StringVariant label, View control) {
     const ThemeSpec& theme = UseTheme();
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     if (is_compact) {
         return Column {
             Text(std::move(label))
-                .Style({Font::System(13.5F).WithWeight(FontWeight::Medium), theme.colors.on_surface}),
+                .Style({Font::System(13.0F).WithWeight(FontWeight::Medium), theme.colors.on_surface}),
             control,
         }.With(
             Padding(EdgeInsets::Symmetric(14.0F, 10.0F)),
@@ -266,7 +695,7 @@ export View SettingRow(StringVariant label, View control) {
     }
     return Row {
         Text(std::move(label))
-            .Style({Font::System(13.5F), theme.colors.on_surface})
+            .Style({Font::System(13.0F), theme.colors.on_surface})
             .With(Grow(1.0F)),
         control,
     }.With(
@@ -285,9 +714,9 @@ export View SettingSwitchRow(
     const ThemeSpec& theme = UseTheme();
     return Row {
         Text(std::move(label))
-            .Style({Font::System(13.5F),
+            .Style({Font::System(13.0F),
                     enabled ? theme.colors.on_surface
-                            : WithColorAlpha(theme.colors.on_surface, theme.interactions.disabled_opacity)})
+                            : WithColorAlpha(theme.colors.on_surface, 0.38F)})
             .With(Grow(1.0F)),
         Switch(checked)
             .With(Enabled(enabled))
@@ -302,6 +731,7 @@ export View SettingSwitchRow(
 [[huxerui::composable]]
 export View SettingSectionGroup(StringVariant title, std::vector<View> rows) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     std::vector<View> card_children;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (i > 0) {
@@ -311,13 +741,13 @@ export View SettingSectionGroup(StringVariant title, std::vector<View> rows) {
     }
     return Column {
         Text(std::move(title))
-            .Style({Font::System(12.0F).WithWeight(FontWeight::SemiBold), theme.colors.on_surface_variant})
+            .Style({Font::System(11.5F).WithWeight(FontWeight::SemiBold), theme.colors.on_surface_variant})
             .With(Padding(EdgeInsets{.left = 4.0F})),
         Column(std::move(card_children))
             .With(
                 CornerRadius(theme.shapes.medium),
-                Background(theme.colors.surface_container_low),
-                Border{WithColorAlpha(theme.colors.outline, 0.14F), 1.0F},
+                Background(theme.colors.surface_container),
+                Border{pal.border_subtle, 1.0F},
                 CrossAlign(CrossAxisAlignment::Stretch),
                 ClipChildren()),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
