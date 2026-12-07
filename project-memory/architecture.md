@@ -14,10 +14,10 @@
 | [src/ssh/session.cppm](../src/ssh/session.cppm)（`paniterm.ssh`） | SSH/SFTP/Jump/Tunnel 公共模型、`SftpClient` 与 `SshTunnelManager`（`-L`/`-D`）、密钥与 `known_hosts` 管理 API、`ConnectSshAsync`（支持纯 SFTP 模式） |
 | [src/ssh/state.cppm](../src/ssh/state.cppm)（`paniterm.ssh.state`） | 单会话单线程 `SshConnectionState`（终端/SFTP/跳板与端口转发隧道统一调度与不透明 libssh2 句柄） |
 | [src/ssh/libssh2_connect.cpp](../src/ssh/libssh2_connect.cpp) / [libssh2_jump.cpp](../src/ssh/libssh2_jump.cpp) / [libssh2_terminal.cpp](../src/ssh/libssh2_terminal.cpp) / [libssh2_sftp.cpp](../src/ssh/libssh2_sftp.cpp) / [libssh2_tunnel.cpp](../src/ssh/libssh2_tunnel.cpp) / [tunnel_codec.cpp](../src/ssh/tunnel_codec.cpp) / [libssh2_keys.cpp](../src/ssh/libssh2_keys.cpp) | `asio` + `libssh2` 非阻塞握手/`direct-tcpip` 跳板与 `-L`/`-D` SOCKS5 隧道/`known_hosts`/认证、`TerminalBackend`、SFTP 传输、`mbedtls` ECDSA P-256 密钥生成 |
-| [src/transport/transport.cppm](../src/transport/transport.cppm) / [stream_backend.cppm](../src/transport/stream_backend.cppm)（`paniterm.transport`） | 通用流传输适配器（串口 UART、Raw TCP、Telnet RFC 854、TLS Socket 指纹校验、Unix Domain Socket、Docker/Podman 与 WSL 本地发现） |
+| [src/transport/transport.cppm](../src/transport/transport.cppm) / [stream_backend.cppm](../src/transport/stream_backend.cppm) / [telnet_codec.cpp](../src/transport/telnet_codec.cpp)（`paniterm.transport`） | 通用流传输适配器（串口 UART、Raw TCP、Telnet RFC 854/1143、TLS 系统 CA/指纹校验、Unix Domain Socket、Docker/Podman 与 WSL 本地发现） |
 | [src/session/hosts.cppm](../src/session/hosts.cppm) / [hosts.cpp](../src/session/hosts.cpp)（`paniterm.hosts`） | `SavedHost`（SSH/SFTP/串口/TCP/Telnet/TLS/Unix/容器/WSL 及端口转发规则）持久化、筛选与跳板环路校验（不保存明文秘密） |
 | [src/session/settings.cppm](../src/session/settings.cppm) / [settings.cpp](../src/session/settings.cpp)（`paniterm.settings`） | `AppSettings` 主题模式、语言偏好、终端字号、日志级别与滚动阈值及默认 SSH/SFTP 参数持久化（`settings.json`） |
-| [src/session/log.cppm](../src/session/log.cppm) / [log.cpp](../src/session/log.cpp)（`paniterm.log`） | 线程安全文件日志系统：按本地日期切片（`logs/paniterm-YYYY-MM-DD.log`），单文件超限日内滚动（`.1.log` 等） |
+| [src/session/log.cppm](../src/session/log.cppm) / [log.cpp](../src/session/log.cpp)（`paniterm.log`） | 线程/跨进程安全文件日志系统：按本地日期切片（`logs/paniterm-YYYY-MM-DD.log`），单文件超限滚动与留存清理，`0600` 权限 |
 | [src/session/workspace.cppm](../src/session/workspace.cppm)（`paniterm.workspace`） | 多标签页会话列表（含纯 SFTP 与各类轻量传输会话）、连接态、SFTP/隧道句柄与批量关闭 |
 | [src/session/single_instance.cppm](../src/session/single_instance.cppm) / [single_instance.cpp](../src/session/single_instance.cpp)（`paniterm.single_instance`） | GUI 单例检测与窗口唤醒（`NDEBUG` 发布模式默认启用，Debug 构建或 `--debug` 允许运行多实例，OS 内核锁 + 本机唤醒端口） |
 | [src/ui/ui_kit.cppm](../src/ui/ui_kit.cppm)（`paniterm.ui.kit`） | 收束弹窗与表单基础原语（`DialogCard`/`DialogScaffold`/`ShowConfirmDialog`、`ActionButton`、`ToolbarActionButton`、设置行组件） |
@@ -27,10 +27,10 @@
 | [src/ui/keys_dialog.cppm](../src/ui/keys_dialog.cppm)（`paniterm.ui.keys`） | SSH 密钥与 `known_hosts` 管理（支持弹窗选择私钥与非模态独立窗口，ECDSA P-256 生成、复制 `.pub`、移除主机指纹） |
 | [src/ui/tunnel_dialog.cppm](../src/ui/tunnel_dialog.cppm)（`paniterm.ui.tunnel_dialog`） | SSH 会话内端口转发管理（支持模态弹窗与单标签非模态独立窗口，`-L` 本地转发与 `-D` 动态 SOCKS5 启停与连接计数） |
 | [src/ui/connect_panel.cppm](../src/ui/connect_panel.cppm) / [session_dialog.cppm](../src/ui/session_dialog.cppm) / [session_launcher.cppm](../src/ui/session_launcher.cppm) | 左侧紧凑可拖拽会话列表（全协议筛选与分组、删除确认弹窗）、多协议新建/编辑模态弹窗与各类会话异步启动器（含本地终端注入 PATH 与 Console 内部兜底） |
-| [src/ui/theme.cppm](../src/ui/theme.cppm)（`paniterm.ui.theme`） | Paniterm 统一“青穗 + 琥珀”浅/深色 `BuildPanitermThemeDefinition`（含 Toast/Dialog/Menu 分层令牌）、`TerminalStyle` 与响应式 `DrawerStyle` |
+| [src/ui/palette.cppm](../src/ui/palette.cppm) / [icons.cppm](../src/ui/icons.cppm) / [theme.cppm](../src/ui/theme.cppm)（`paniterm.ui.palette` / `icons` / `theme`） | 扩展语义色板、Linux Pango 字体优先级链、矢量 `IconGlyph` 图标系统、统一浅/深色 `BuildPanitermThemeDefinition`、`TerminalStyle` 与 `DrawerStyle` |
 | [src/ui/settings_page.cppm](../src/ui/settings_page.cppm)（`paniterm.ui.settings`） | `Large` 双栏分类设置模态弹窗（外观/连接/日志/路径与快捷键，支持 `Compact` 自适应切换） |
 | [src/ui/app.cppm](../src/ui/app.cppm)（`app`） | `WindowChromeMode::Custom`（左上角会话/终端/密钥/隧道动作组 + 右上角设置齿轮）、桌面 `SplitLayout` 可调宽侧栏与紧凑模式 `DrawerLayout`、全屏 SFTP 视图、`SystemTrayHandle` 托盘控制与全局快捷键 |
-| [src/cli/cli.cppm](../src/cli/cli.cppm) / [cli_runtime.cpp](../src/cli/cli_runtime.cpp) / [cli_local.cpp](../src/cli/cli_local.cpp) / [cli_commands.cpp](../src/cli/cli_commands.cpp)（`paniterm.cli`） | 无头 CLI 调度与 AI 友好输出（`--json` 结构化结果与 schema、环境变量凭据、`help`/`version`/`host`/`discover`/`exec`/`sftp`/`send`/`tunnel`） |
+| [src/cli/cli.cppm](../src/cli/cli.cppm) / [cli_task_runner.cppm](../src/cli/cli_task_runner.cppm) / [cli_local.cpp](../src/cli/cli_local.cpp) / [cli_commands.cpp](../src/cli/cli_commands.cpp)（`paniterm.cli` / `paniterm.cli.runner`） | 无头 CLI 协程调度器与 AI 友好输出（`--json` 结构化结果与 schema、环境变量凭据、`help`/`version`/`host`/`discover`/`exec`/`sftp`/`send`/`tunnel`） |
 | [platform/](../platform/) | Linux / Windows / macOS 平台进程入口（有子命令参数时走 `paniterm::cli::TryRunCli`，无参数或 `--gui` 调用 `huxerui::RunApplication()`） |
 | [resources/](../resources/) | 英文/中文文案、`tray_icon` 光栅 PNG 托盘图标与矢量 SVG 图标集，经 `hrc` 编译为 `app.resources` |
 
