@@ -1,16 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="bg" x1="24" y1="24" x2="232" y2="232" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#0f172a" />
-      <stop offset="1" stop-color="#1e293b" />
+    <linearGradient id="bg" x1="28" y1="18" x2="228" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#176b61" />
+      <stop offset="52%" stop-color="#114e47" />
+      <stop offset="100%" stop-color="#0b3632" />
     </linearGradient>
-    <linearGradient id="accent" x1="56" y1="64" x2="200" y2="192" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#38bdf8" />
-      <stop offset="1" stop-color="#22d3ee" />
+    <radialGradient id="glow" cx="72" cy="54" r="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.26" />
+      <stop offset="65%" stop-color="#10b981" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#064e3b" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rim" x1="24" y1="20" x2="232" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.88" />
+      <stop offset="50%" stop-color="#2dd4bf" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.65" />
+    </linearGradient>
+    <linearGradient id="gold" x1="68" y1="80" x2="192" y2="184" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef3c7" />
+      <stop offset="52%" stop-color="#fde68a" />
+      <stop offset="100%" stop-color="#f59e0b" />
     </linearGradient>
   </defs>
-  <rect width="256" height="256" rx="52" fill="url(#bg)" />
-  <rect x="28" y="38" width="200" height="180" rx="22" fill="none" stroke="url(#accent)" stroke-width="10" />
-  <path d="M68 98l44 30-44 30" fill="none" stroke="#f8fafc" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
-  <line x1="126" y1="158" x2="184" y2="158" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" />
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bg)" />
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#glow)" />
+  <rect x="14" y="14" width="228" height="228" rx="50" fill="none" stroke="url(#rim)" stroke-width="8" />
+  <path d="M74 86L118 122L74 158" fill="none" stroke="#052e2b" stroke-opacity="0.38" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" transform="translate(0,4)" />
+  <line x1="130" y1="162" x2="184" y2="162" stroke="#052e2b" stroke-opacity="0.38" stroke-width="22" stroke-linecap="round" transform="translate(0,4)" />
+  <path d="M74 86L118 122L74 158" fill="none" stroke="url(#gold)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="130" y1="162" x2="184" y2="162" stroke="url(#gold)" stroke-width="22" stroke-linecap="round" />
 </svg>

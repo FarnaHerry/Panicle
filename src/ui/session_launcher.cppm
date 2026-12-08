@@ -133,7 +133,7 @@ export void OpenConsoleTab(State<ps::WorkspaceTabs> tabs) {
     const ps::TabId id = next.AppendTab(ps::SessionKind::Console, "Terminal " + std::to_string(next.next_id));
     auto res = OpenConsoleSession();
     if (auto* tab = next.Find(id)) {
-        if (res.Succeeded()) tab->terminal = std::move(res).Value();
+        if (res.Succeeded()) tab->AttachTerminal(std::move(res).Value());
         else tab->error = std::move(res).Error().message;
     }
     tabs = std::move(next);
@@ -156,7 +156,7 @@ void LaunchCommandTab(
                 tab->kind = ps::SessionKind::Console;
                 tab->connecting = false;
                 tab->cancel_connect = {};
-                if (fallback.Succeeded()) tab->terminal = std::move(fallback).Value();
+                if (fallback.Succeeded()) tab->AttachTerminal(std::move(fallback).Value());
                 else tab->error = std::move(fallback).Error().message;
                 tabs = std::move(updated);
             } else if (fallback.Succeeded()) {
@@ -170,7 +170,7 @@ void LaunchCommandTab(
             tab->cancel_connect = {};
             if (res.Succeeded()) {
                 plog::LogInfo("terminal", "Opened local process tab #" + std::to_string(id));
-                tab->terminal = std::move(res).Value();
+                tab->AttachTerminal(std::move(res).Value());
             } else {
                 plog::LogError("terminal", "Failed to open local process tab #" + std::to_string(id) +
                                                ": " + res.Error().message);
@@ -300,7 +300,7 @@ void LaunchSshConnect(
                 tab->cancel_connect = {};
                 if (term_err.empty()) {
                     plog::LogInfo("ssh", "Connected to " + target_desc);
-                    if (term_session.has_value()) tab->terminal = std::move(*term_session);
+                    if (term_session.has_value()) tab->AttachTerminal(std::move(*term_session));
                     tab->sftp = std::move(conn.sftp);
                     tab->tunnels = std::move(conn.tunnels);
                     started_tunnels = tab->tunnels;
@@ -376,7 +376,7 @@ Task<void> AttachBackendToTabAsync(
         tab->cancel_connect = {};
         if (session_res.Succeeded()) {
             plog::LogInfo("transport", "Connected " + target_desc);
-            tab->terminal = std::move(session_res).Value();
+            tab->AttachTerminal(std::move(session_res).Value());
         } else {
             plog::LogError("transport", "OpenTransport failed for " + target_desc + ": " + session_res.Error().message);
             tab->error = std::move(session_res).Error().message;

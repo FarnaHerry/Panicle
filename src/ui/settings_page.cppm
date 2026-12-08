@@ -157,7 +157,9 @@ export View SettingsDialogContent(
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
-    const bool is_compact = UseViewportClass() == ViewportClass::Compact;
+    const ViewportClass viewport = UseViewportClass();
+    const bool is_compact = viewport == ViewportClass::Compact;
+    const bool use_top_nav = viewport != ViewportClass::Expanded;
     const ApplicationHandle application = UseApplication();
     const DialogHandle dialogs = UseDialog();
     const ToastHandle toast = UseToast();
@@ -587,18 +589,13 @@ export View SettingsDialogContent(
         std::vector<View> about_rows;
         about_rows.push_back(
             Row {
-                Row {
-                    GlyphIcon(IconGlyph::BrandMark, 20.0F, colors.primary),
-                }.With(
-                    Frame{.width = 38.0F, .height = 38.0F},
-                    MainAlign(MainAxisAlignment::Center),
-                    CrossAlign(CrossAxisAlignment::Center),
-                    CornerRadius(9.0F),
-                    Background(colors.primary_container)),
+                Image(app::images::app_icon)
+                    .Fit(ImageFit::Contain)
+                    .With(Frame{.width = 40.0F, .height = 40.0F}),
                 Column {
                     Text(app::strings::settings_about_body)
                         .Style({Font::System(13.0F), colors.on_surface}),
-                    Text("Paniterm v0.2.5  ·  libssh2 " + pssh::Libssh2Version())
+                    Text("Paniterm v0.2.6  ·  libssh2 " + pssh::Libssh2Version())
                         .Style({Font::Monospace(11.5F), colors.on_surface_variant}),
                 }.With(Grow(1.0F), Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)),
             }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(12.0F),
@@ -611,7 +608,7 @@ export View SettingsDialogContent(
     }
 
     View body_view;
-    if (is_compact) {
+    if (use_top_nav) {
         body_view = Column {
             GlyphSegmentedBar(
                 std::vector<GlyphSegmentItem>{

@@ -203,6 +203,9 @@ def macos_dmg_package(dist: Path, version: str, profile: str) -> Path:
                 info = plistlib.load(stream)
             if info.get("CFBundleExecutable") != "paniterm" or info.get("CFBundleIdentifier") != "io.github.paniterm.paniterm":
                 raise RuntimeError("Incorrect macOS bundle identity")
+            if info.get("CFBundleIconFile") not in ("AppIcon", "AppIcon.icns"):
+                raise RuntimeError(f"Missing or unexpected macOS CFBundleIconFile: {info.get('CFBundleIconFile')!r}")
+            require_file(app / "Contents" / "Resources" / "AppIcon.icns")
             resources = list((app / "Contents" / "Resources").rglob("resources.bin"))
             if len(resources) != 1:
                 raise RuntimeError(f"Expected one compiled HuxerUI resource package, found {resources}")
@@ -265,7 +268,17 @@ def main() -> None:
             destination = payload / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
-        refresh_metadata(payload, legal_files)
+        extra_metadata_files = list(legal_files)
+        if args.platform == "linux-x86_64":
+            for src_rel, dst_rel in (
+                ("platform/linux/package/paniterm.svg", "share/icons/hicolor/scalable/apps/paniterm.svg"),
+                ("resources/images/app_icon@2x.png", "share/icons/hicolor/256x256/apps/paniterm.png"),
+            ):
+                dst = payload / dst_rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(require_file(root / src_rel), dst)
+                extra_metadata_files.append(dst_rel)
+        refresh_metadata(payload, extra_metadata_files)
         verify_tree(payload)
         if extension == ".zip":
             with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:

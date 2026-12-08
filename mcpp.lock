@@ -5,6 +5,11 @@
 # file must not change depending on which command ran last.
 version = 2
 
+[package."huxerui.terminal"]
+version = "0427c26b19b3303711bc8d42ef44688b0f977963"
+source  = "git+https://github.com/HuxerUI/Lib-Terminal.git#rev=0427c26b19b3303711bc8d42ef44688b0f977963"
+hash    = "fnv1a:71c11eb567ff8055"
+
 [package."chriskohlhoff.asio"]
 namespace = "chriskohlhoff"
 version = "1.38.2"
@@ -35,12 +40,6 @@ version = "0.5.5"
 source  = "index+huxerui@0.5.5"
 hash    = "fnv1a:4af22d52e53dea37"
 
-[package."huxerui.terminal"]
-namespace = "huxerui"
-version = "0.1.0"
-source  = "index+huxerui@0.1.0"
-hash    = "fnv1a:e3dfe273919cf13a"
-
 [package."mcpp.plugins"]
 namespace = "mcpp"
 version = "0.26.1"
@@ -65,12 +64,12 @@ version = "0.4.9"
 source  = "index+mcpplibs@0.4.9"
 hash    = "fnv1a:c06e41a4f73f0fdc"
 
-[package."mcpplibs.os+b17058099cb8c"]
+[package."mcpplibs.os+b170fc299cb95"]
 namespace = "mcpplibs"
 version = "0.4.5"
 source  = "index+mcpplibs@0.4.5"
 hash    = "fnv1a:c06e45a4f73f16a8"
-programs = ["build:huxerui.huxerui@0.5.5", "build:paniterm@0.2.5"]
+programs = ["build:huxerui.huxerui@0.5.5", "build:paniterm@0.2.6"]
 
 [package."nlohmann.json"]
 namespace = "nlohmann"

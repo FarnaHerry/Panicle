@@ -172,20 +172,26 @@ View StatusBarAction(
     pui::IconGlyph icon,
     StringResource label,
     bool active,
-    std::function<void()> on_click) {
+    std::function<void()> on_click,
+    bool compact_icon_only = false) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const Color fg = active ? colors.on_primary_container : colors.on_surface_variant;
+    const std::string label_str = UseString(label);
     return Row {
         pui::GlyphIcon(icon, 12.5F, fg),
-        Text(label).Style({Font::System(11.5F).WithWeight(FontWeight::Medium), fg}),
+        compact_icon_only
+            ? View{}
+            : View(Text(label).Style({Font::System(11.5F).WithWeight(FontWeight::Medium), fg})),
     }.With(
-        Padding(EdgeInsets::Symmetric(8.0F, 2.5F)),
-        Spacing(5.0F),
+        Padding(compact_icon_only ? EdgeInsets::Symmetric(6.0F, 3.0F) : EdgeInsets::Symmetric(8.0F, 2.5F)),
+        Spacing(compact_icon_only ? 0.0F : 5.0F),
         CrossAlign(CrossAxisAlignment::Center),
         CornerRadius(5.5F),
         Background(active ? colors.primary_container : Color::Transparent()),
         Border{active ? StatusBarAlpha(colors.primary, 0.36F) : Color::Transparent(), active ? 1.0F : 0.0F},
+        Tooltip(label),
+        Semantics{.role = SemanticRole::Button, .label = label_str, .selected = active},
         Indication{
             .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{5.5F}},
             .hover = IndicationLayer{
@@ -217,11 +223,20 @@ View SessionPane(
     const TaskScope tasks = UseTaskScope();
     Lifecycle([focus, tasks] {
         tasks.Launch([focus]() -> Task<void> {
-            focus.RequestFocus();
-            co_return;
+            // 让当前挂载/点击事件及弹窗或抽屉退场动画先完成，再把焦点精确落入终端控件
+            co_await Delay(std::chrono::milliseconds(16));
+            bool focused = focus.RequestFocus(false);
+            for (int attempt = 0; attempt < 20 && !focused; ++attempt) {
+                co_await Delay(std::chrono::milliseconds(20));
+                focused = focus.RequestFocus(false);
+            }
+            if (focused) {
+                co_await Delay(std::chrono::milliseconds(32));
+                (void)focus.RequestFocus(false);
+            }
         });
         return [] {};
-    }, tab.id);
+    }, tab.id, tab.terminal_revision);
     const ht::TerminalSnapshot snap = session.Snapshot();
     const bool ended = snap.status == ht::TerminalStatus::Exited ||
                        snap.status == ht::TerminalStatus::Closed ||
@@ -231,9 +246,20 @@ View SessionPane(
     const std::string dims =
         std::to_string(snap.size.columns) + " \xC3\x97 " + std::to_string(snap.size.rows);
     return Column {
-        ht::Terminal(session, pui::BuildPanitermTerminalStyle(theme, terminal_font_size, terminal_font_family))
-            .Key(tab.id)
-            .With(Grow(1.0F), focus),
+        Column {
+            ht::Terminal(session, pui::BuildPanitermTerminalStyle(theme, terminal_font_size, terminal_font_family))
+                .Key(tab.id)
+                .With(Grow(1.0F), focus),
+        }
+            .With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch))
+            .On<ViewEvents::PointerIntercept>([focus](const PointerEvent& event) {
+                if (event.type == PointerEventType::Down &&
+                    (event.changed_button == PointerButton::Primary ||
+                     event.device_kind == PointerDeviceKind::Touch)) {
+                    (void)focus.RequestFocus(false);
+                }
+                return false;
+            }),
         Divider(),
         Row {
             pui::StatusDot(StatusIndicatorColor(snap, colors, pal), 7.0F),
@@ -243,18 +269,18 @@ View SessionPane(
                 .Key("status")
                 .With(Grow(1.0F)),
             (ended && can_reconnect && on_reconnect)
-                ? StatusBarAction(pui::IconGlyph::Reconnect, app::strings::tab_reconnect, false, on_reconnect)
+                ? StatusBarAction(pui::IconGlyph::Reconnect, app::strings::tab_reconnect, false, on_reconnect, compact)
                       .Key("reconnect")
                 : View{},
             (tab.tunnels && on_open_tunnels)
                 ? StatusBarAction(pui::IconGlyph::Network, app::strings::action_tunnels,
-                                  active_tunnels > 0, on_open_tunnels)
+                                  active_tunnels > 0, on_open_tunnels, compact)
                       .Key("tunnels_btn")
                 : View{},
             (tab.sftp && on_toggle_sftp)
                 ? StatusBarAction(pui::IconGlyph::Sftp,
                                   tab.sftp_open ? app::strings::action_hide_sftp : app::strings::action_sftp,
-                                  tab.sftp_open, on_toggle_sftp)
+                                  tab.sftp_open, on_toggle_sftp, compact)
                       .Key("sftp_toggle")
                 : View{},
             compact
@@ -267,8 +293,8 @@ View SessionPane(
                 .Key("dimensions"),
         }.Key("status_bar")
          .With(Frame{.min_height = 28.0F},
-               Padding(EdgeInsets::Symmetric(12.0F, 3.0F)),
-               Spacing(8.0F),
+               Padding(compact ? EdgeInsets::Symmetric(8.0F, 3.0F) : EdgeInsets::Symmetric(12.0F, 3.0F)),
+               Spacing(compact ? 5.0F : 8.0F),
                CrossAlign(CrossAxisAlignment::Center),
                Background(colors.surface)),
     }.Key("session_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
@@ -297,7 +323,7 @@ View StandaloneSftpPane(
                 .With(Grow(1.0F)),
             (tab.tunnels && on_open_tunnels)
                 ? StatusBarAction(pui::IconGlyph::Network, app::strings::action_tunnels,
-                                  active_tunnels > 0, on_open_tunnels)
+                                  active_tunnels > 0, on_open_tunnels, compact)
                       .Key("sftp_tunnels_btn")
                 : View{},
             compact
@@ -307,8 +333,8 @@ View StandaloneSftpPane(
                            .Key("ssh_version")),
         }.Key("sftp_status_bar")
          .With(Frame{.min_height = 28.0F},
-               Padding(EdgeInsets::Symmetric(12.0F, 3.0F)),
-               Spacing(8.0F),
+               Padding(compact ? EdgeInsets::Symmetric(8.0F, 3.0F) : EdgeInsets::Symmetric(12.0F, 3.0F)),
+               Spacing(compact ? 5.0F : 8.0F),
                CrossAlign(CrossAxisAlignment::Center),
                Background(colors.surface)),
     }.Key("sftp_only_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
@@ -328,8 +354,8 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const State<bool> compact_sidebar_open = UseState(false);
     const State<std::uint64_t> tunnel_revision = UseState(std::uint64_t{0});
     const State<std::vector<Frame>> split_frames = UseState(std::vector<Frame>{
-        {.width = 256.0F, .min_width = 200.0F, .max_width = 440.0F},
-        {.min_width = 320.0F},
+        {.width = 256.0F, .min_width = 180.0F, .max_width = 440.0F},
+        {.min_width = 280.0F},
     });
     const State<std::vector<Grow>> split_grows = UseState(std::vector<Grow>{Grow(0.0F), Grow(1.0F)});
     const TaskScope tasks = UseTaskScope();
@@ -475,7 +501,8 @@ View Workspace(State<ps::AppSettings> settings_state) {
     const pui::TabCallbacks tab_callbacks{
         .on_new_shell = [tabs, tasks] { OpenLocalShellTab(tabs, tasks); },
         .on_add_session = open_add_session,
-        .on_toggle_sftp = [tabs] {
+        .on_toggle_sftp = [tabs, compact_sidebar_open] {
+            compact_sidebar_open = false;
             tabs.Update([](ps::WorkspaceTabs& w) {
                 if (auto* t = w.active ? w.Find(*w.active) : nullptr; t != nullptr && t->sftp) {
                     t->sftp_open = !t->sftp_open;
@@ -630,39 +657,48 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 }));
     }
 
+    // 保持 DrawerLayout -> SplitLayout(workspace_host) 结构稳定，防止断点切换或开关 SFTP 时
+    // HuxerUI 同步挂载新终端视图导致同一 TerminalSession 抛出重复绑定异常
+    const std::vector<Frame> frames_cur = split_frames.Get();
+    const std::vector<Grow> grows_cur = split_grows.Get();
+    std::vector<View> split_panes;
+    if (!is_compact) {
+        split_panes.push_back(std::move(sidebar).With(frames_cur[0], grows_cur[0]).Key("hosts_sidebar"));
+        split_panes.push_back(std::move(workspace_pane).With(frames_cur[1], grows_cur[1]).Key("workspace_host"));
+    } else {
+        split_panes.push_back(std::move(workspace_pane).With(Frame{.min_width = 0.0F}, Grow(1.0F)).Key("workspace_host"));
+    }
+
+    View split_host = SplitLayout(std::move(split_panes))
+        .OnChanged([split_frames, split_grows, is_compact](const std::vector<SplitChange>& changes) {
+            if (is_compact) return;
+            std::vector<Frame> next_frames = split_frames.Get();
+            std::vector<Grow> next_grows = split_grows.Get();
+            for (const auto& change : changes) {
+                if (change.index < next_frames.size()) {
+                    next_frames[change.index] = change.frame;
+                    next_grows[change.index] = change.grow;
+                }
+            }
+            split_frames = std::move(next_frames);
+            split_grows = std::move(next_grows);
+        })
+        .With(Grow(1.0F));
+
     View body_layout;
     if (is_compact) {
         StartDrawer start_drawer = StartDrawer(std::move(sidebar))
             .Open(compact_sidebar_open.Get())
             .OnOpenChanged([compact_sidebar_open](bool next) { compact_sidebar_open = next; });
         body_layout = end_drawer
-            ? DrawerLayout(std::move(workspace_pane), std::move(start_drawer), std::move(*end_drawer))
+            ? DrawerLayout(std::move(split_host), std::move(start_drawer), std::move(*end_drawer))
                   .With(Grow(1.0F))
-            : DrawerLayout(std::move(workspace_pane), std::move(start_drawer))
+            : DrawerLayout(std::move(split_host), std::move(start_drawer))
                   .With(Grow(1.0F));
     } else {
-        View right_host = end_drawer
-            ? DrawerLayout(std::move(workspace_pane), std::move(*end_drawer)).With(Grow(1.0F))
-            : std::move(workspace_pane);
-        const std::vector<Frame> frames_cur = split_frames.Get();
-        const std::vector<Grow> grows_cur = split_grows.Get();
-        body_layout = SplitLayout {
-            std::move(sidebar).With(frames_cur[0], grows_cur[0]).Key("hosts_sidebar"),
-            std::move(right_host).With(frames_cur[1], grows_cur[1]).Key("workspace_host"),
-        }
-            .OnChanged([split_frames, split_grows](const std::vector<SplitChange>& changes) {
-                std::vector<Frame> next_frames = split_frames.Get();
-                std::vector<Grow> next_grows = split_grows.Get();
-                for (const auto& change : changes) {
-                    if (change.index < next_frames.size()) {
-                        next_frames[change.index] = change.frame;
-                        next_grows[change.index] = change.grow;
-                    }
-                }
-                split_frames = std::move(next_frames);
-                split_grows = std::move(next_grows);
-            })
-            .With(Grow(1.0F));
+        body_layout = end_drawer
+            ? DrawerLayout(std::move(split_host), std::move(*end_drawer)).With(Grow(1.0F))
+            : DrawerLayout(std::move(split_host)).With(Grow(1.0F));
     }
 
     Environment drawer_env;
@@ -673,19 +709,23 @@ View Workspace(State<ps::AppSettings> settings_state) {
         has_tunnels ? active->tunnels->ListActiveTunnels().size() : 0;
 
     View brand_anchor = Row {
-        pui::GlyphIcon(pui::IconGlyph::BrandMark, 18.0F, colors.primary),
+        Image(app::images::app_icon)
+            .Fit(ImageFit::Contain)
+            .With(Frame{.width = 20.0F, .height = 20.0F}),
         is_compact
             ? View{}
             : View(Text(app::strings::app_title)
                        .Style({Font::System(13.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})),
     }.With(
-        Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
-        Spacing(7.0F),
+        Padding(is_compact ? EdgeInsets::Symmetric(2.0F, 0.0F) : EdgeInsets::Symmetric(4.0F, 0.0F)),
+        Spacing(is_compact ? 0.0F : 7.0F),
         CrossAlign(CrossAxisAlignment::Center));
 
-    View title_sep = Row {}.With(
-        Frame{.width = 1.0F, .height = 18.0F},
-        Background(pal.border_default));
+    View title_sep = is_compact
+        ? View{}
+        : View(Row {}.With(
+              Frame{.width = 1.0F, .height = 18.0F},
+              Background(pal.border_default)));
 
     View left_action_group = Row {
         std::move(brand_anchor),
@@ -694,7 +734,17 @@ View Workspace(State<ps::AppSettings> settings_state) {
             ? pui::ToolbarActionButton(
                   pui::IconGlyph::Hosts,
                   app::strings::action_toggle_sidebar,
-                  [compact_sidebar_open] { compact_sidebar_open = !compact_sidebar_open.Get(); },
+                  [compact_sidebar_open, tabs] {
+                      const bool next = !compact_sidebar_open.Get();
+                      compact_sidebar_open = next;
+                      if (next) {
+                          tabs.Update([](ps::WorkspaceTabs& w) {
+                              if (auto* t = w.active ? w.Find(*w.active) : nullptr) {
+                                  t->sftp_open = false;
+                              }
+                          });
+                      }
+                  },
                   compact_sidebar_open.Get())
                   .Key("title_sidebar")
             : View{},
@@ -704,13 +754,13 @@ View Workspace(State<ps::AppSettings> settings_state) {
                   app::strings::action_add_session,
                   open_add_session,
                   true)
-                  .Key("title_add_session")
+                  .Key("title_add_session_compact")
             : pui::ToolbarPillButton(
                   pui::IconGlyph::Add,
                   app::strings::action_add_session,
                   open_add_session,
                   true)
-                  .Key("title_add_session"),
+                  .Key("title_add_session_pill"),
         pui::ToolbarActionButton(
             pui::IconGlyph::Terminal,
             app::strings::action_local_shell,
@@ -733,7 +783,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
             has_tunnels)
             .Key("title_tunnels"),
     }.Key("title_action_group")
-     .With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+     .With(Spacing(is_compact ? 4.0F : 6.0F), CrossAlign(CrossAxisAlignment::Center));
 
     return ProvideEnvironment(
         std::move(drawer_env),
@@ -747,8 +797,8 @@ View Workspace(State<ps::AppSettings> settings_state) {
                     open_settings_dialog)
                     .Key("title_settings"),
             }.With(
-                Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
-                Spacing(6.0F),
+                Padding(is_compact ? EdgeInsets::Symmetric(8.0F, 5.0F) : EdgeInsets::Symmetric(10.0F, 5.0F)),
+                Spacing(is_compact ? 4.0F : 6.0F),
                 Background(colors.surface_container)),
             Divider(),
             std::move(body_layout).With(SafeAreaPadding{.top = false}),

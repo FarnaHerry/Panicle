@@ -132,6 +132,8 @@ class DistributionBoundaries(unittest.TestCase):
             for token in ("@BASE_URL@", "@REPOSITORY@", "@FINGERPRINT@", "@LATEST_VERSION@", "@VERSION_TAG@"):
                 self.assertNotIn(token, script)
                 self.assertNotIn(token, index)
+            for asset in ("icon.svg", "favicon.ico", "icon-256.png"):
+                self.assertTrue((output / asset).is_file() and (output / asset).stat().st_size > 0, asset)
 
 
 class NativePackageBoundaries(unittest.TestCase):

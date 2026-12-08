@@ -227,6 +227,7 @@ export View GlyphSegmentedBar(
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const bool dark = theme.brightness == ThemeBrightness::Dark;
+    const bool is_compact = UseViewportClass() == ViewportClass::Compact;
 
     std::vector<View> cells;
     cells.reserve(items.size());
@@ -245,7 +246,9 @@ export View GlyphSegmentedBar(
         }
         inner.push_back(
             Text(std::move(items[i].label))
-                .Style({Font::System(12.5F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular), fg})
+                .Style({Font::System(is_compact ? 11.5F : 12.5F)
+                            .WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular),
+                        fg})
                 .LineLimit(1));
 
         cells.push_back(
@@ -253,8 +256,8 @@ export View GlyphSegmentedBar(
                 .With(
                     Grow(1.0F),
                     Frame{.min_height = 28.0F},
-                    Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-                    Spacing(6.0F),
+                    Padding(is_compact ? EdgeInsets::Symmetric(4.0F, 4.0F) : EdgeInsets::Symmetric(8.0F, 4.0F)),
+                    Spacing(is_compact ? 4.0F : 6.0F),
                     MainAlign(MainAxisAlignment::Center),
                     CrossAlign(CrossAxisAlignment::Center),
                     CornerRadius(5.5F),
@@ -589,19 +592,33 @@ export View DialogScaffold(
     View actions = {},
     DialogSize size = DialogSize::Form,
     std::optional<float> fixed_height = std::nullopt) {
-    const bool is_compact = UseViewportClass() == ViewportClass::Compact;
+    const ViewportClass viewport = UseViewportClass();
+    const bool is_compact = viewport == ViewportClass::Compact;
     float target_width = 500.0F;
-    switch (size) {
-        case DialogSize::Compact: target_width = 380.0F; break;
-        case DialogSize::Form:    target_width = 520.0F; break;
-        case DialogSize::Wide:    target_width = 580.0F; break;
-        case DialogSize::Large:   target_width = 760.0F; break;
-    }
     if (is_compact) {
-        target_width = 344.0F;
+        switch (size) {
+            case DialogSize::Compact: target_width = 360.0F; break;
+            case DialogSize::Form:    target_width = 400.0F; break;
+            case DialogSize::Wide:    target_width = 460.0F; break;
+            case DialogSize::Large:   target_width = 480.0F; break;
+        }
+    } else if (viewport == ViewportClass::Medium) {
+        switch (size) {
+            case DialogSize::Compact: target_width = 380.0F; break;
+            case DialogSize::Form:    target_width = 480.0F; break;
+            case DialogSize::Wide:    target_width = 520.0F; break;
+            case DialogSize::Large:   target_width = 620.0F; break;
+        }
+    } else {
+        switch (size) {
+            case DialogSize::Compact: target_width = 380.0F; break;
+            case DialogSize::Form:    target_width = 520.0F; break;
+            case DialogSize::Wide:    target_width = 580.0F; break;
+            case DialogSize::Large:   target_width = 760.0F; break;
+        }
     }
 
-    Frame frame{.width = target_width, .max_height = is_compact ? 560.0F : 660.0F};
+    Frame frame{.width = target_width, .max_height = is_compact ? 540.0F : 660.0F};
     if (fixed_height.has_value()) {
         frame.height = *fixed_height;
     }

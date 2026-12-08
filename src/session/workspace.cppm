@@ -39,10 +39,16 @@ export struct SessionTab {
     std::optional<paniterm::transport::ContainerConfig> container_config;
     std::optional<paniterm::transport::WslConfig> wsl_config;
     std::optional<huxerui::terminal::TerminalSession> terminal;
+    std::uint64_t terminal_revision = 0;
     std::shared_ptr<paniterm::ssh::SftpClient> sftp;
     std::shared_ptr<paniterm::ssh::SshTunnelManager> tunnels;
     std::function<void()> cancel_connect;
     std::string error;
+
+    void AttachTerminal(huxerui::terminal::TerminalSession session) {
+        terminal = std::move(session);
+        ++terminal_revision;
+    }
 };
 
 export struct RemovedTabEntry {

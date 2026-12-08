@@ -1,6 +1,6 @@
 [package]
 name        = "paniterm"
-version     = "0.2.5"
+version     = "0.2.6"
 standard    = "c++23"
 description = "A cross-platform SSH client built with HuxerUI, Lib-Terminal, and mcpp"
 license     = "Apache-2.0"
@@ -14,7 +14,7 @@ id   = "io.github.paniterm.paniterm"
 
 [dependencies]
 huxerui.huxerui    = "0.5.5"
-huxerui.terminal   = "0.1.0"
+huxerui.terminal   = { git = "https://github.com/HuxerUI/Lib-Terminal.git", rev = "0427c26b19b3303711bc8d42ef44688b0f977963" }
 compat.libssh2     = { version = "1.11.1", default-features = false }
 chriskohlhoff.asio = "1.38.2"
 mcpplibs.os        = "0.4.9"
@@ -43,6 +43,9 @@ main = "platform/macos/main.cpp"
 
 [build]
 sources = []
+
+[resources]
+icon = "assets/app.ico"
 
 [profile]
 release-size        = { opt = "s", debug = false, ndebug = true, trim_paths = true }

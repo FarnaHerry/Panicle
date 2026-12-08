@@ -155,6 +155,7 @@ UTest workspace_local_extensions{"WorkspaceTabs tracks UnixSocket, Container, an
     expect(ws.Find(sftp_id)->ssh_config.has_value());
     expect(!ws.Find(sftp_id)->ssh_config->open_terminal_channel);
     expect(eq(ws.ActiveTab()->id, sftp_id));
+    expect(eq(ws.Find(w_id)->terminal_revision, std::uint64_t{0}));
 }};
 
 UTest workspace_cancel_hooks_on_removal{"WorkspaceTabs carries cancel callbacks and tab IDs in RemovedSessions", [] {

@@ -31,8 +31,8 @@
 | [src/ui/settings_page.cppm](../src/ui/settings_page.cppm)（`paniterm.ui.settings`） | `Large` 双栏分类设置模态弹窗（外观/连接/日志/路径与快捷键，支持 `Compact` 自适应切换） |
 | [src/ui/app.cppm](../src/ui/app.cppm)（`app`） | `WindowChromeMode::Custom`（左上角会话/终端/密钥/隧道动作组 + 右上角设置齿轮）、桌面 `SplitLayout` 可调宽侧栏与紧凑模式 `DrawerLayout`、全屏 SFTP 视图、`SystemTrayHandle` 托盘控制与全局快捷键 |
 | [src/cli/cli.cppm](../src/cli/cli.cppm) / [cli_task_runner.cppm](../src/cli/cli_task_runner.cppm) / [cli_local.cpp](../src/cli/cli_local.cpp) / [cli_commands.cpp](../src/cli/cli_commands.cpp)（`paniterm.cli` / `paniterm.cli.runner`） | 无头 CLI 协程调度器与 AI 友好输出（`--json` 结构化结果与 schema、环境变量凭据、`help`/`version`/`host`/`discover`/`exec`/`sftp`/`send`/`tunnel`） |
-| [platform/](../platform/) | Linux / Windows / macOS 平台进程入口（有子命令参数时走 `paniterm::cli::TryRunCli`，无参数或 `--gui` 调用 `huxerui::RunApplication()`） |
-| [resources/](../resources/) | 英文/中文文案、`tray_icon` 光栅 PNG 托盘图标与矢量 SVG 图标集，经 `hrc` 编译为 `app.resources` |
+| [platform/](../platform/) / [assets/](../assets/) | Linux / Windows / macOS 平台进程入口（含 Windows `WM_SETICON` 任务栏/标题栏图标、Linux `XDG_DATA_DIRS` 与 macOS `Info.plist.in`）、以及统一衍生的多平台图标资产（`app.ico` / `AppIcon.icns` / `paniterm.svg`） |
+| [resources/](../resources/) | 英文/中文文案、统一品牌 `app_icon`（1x/2x）与 `tray_icon`（1x/2x）光栅图标，经 `hrc` 编译为 `app.resources` |
 
 ## 当前阶段与能力边界
 

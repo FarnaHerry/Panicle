@@ -82,6 +82,21 @@ def prepare_stage(root: Path, stage: Path) -> None:
     verify_tree(stage)
 
 
+def stage_linux_theme_icons(root: Path, stage: Path) -> list[str]:
+    icons = [
+        ("platform/linux/package/paniterm.svg", "share/icons/hicolor/scalable/apps/paniterm.svg"),
+        ("resources/images/app_icon@2x.png", "share/icons/hicolor/256x256/apps/paniterm.png"),
+    ]
+    staged: list[str] = []
+    for src_rel, dst_rel in icons:
+        src = require_file(root / src_rel)
+        dst = stage / dst_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        staged.append(dst_rel)
+    return staged
+
+
 def prepare_appimage_stage(root: Path, stage: Path) -> None:
     """Prepare `mcpp pack --mode self-contained` stage tree for AppImage bundling."""
     if not stage.is_dir():
@@ -99,8 +114,9 @@ def prepare_appimage_stage(root: Path, stage: Path) -> None:
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(source.read_bytes())
+    staged_icons = stage_linux_theme_icons(root, stage)
     require_file(stage / "bin/paniterm.resources/huxerui/resources.bin")
-    refresh_metadata(stage, legal_files)
+    refresh_metadata(stage, [*legal_files, *staged_icons])
     verify_tree(stage)
 
 
@@ -131,6 +147,8 @@ def validate_appimage(path: Path, version: str) -> None:
             "paniterm",
             "bin/paniterm",
             "bin/paniterm.resources/huxerui/resources.bin",
+            "share/icons/hicolor/scalable/apps/paniterm.svg",
+            "share/icons/hicolor/256x256/apps/paniterm.png",
             "lib/ld-linux-x86-64.so.2",
             "lib/libgtk-4.so.1",
             "LICENSE",

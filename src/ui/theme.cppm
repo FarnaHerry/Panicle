@@ -457,9 +457,9 @@ export DrawerStyle BuildPanitermDrawerStyle(const ThemeSpec& theme, ViewportClas
     DrawerStyle style = DrawerStyle::Default();
     style.background = theme.colors.surface_container_low;
     style.scrim = theme.colors.scrim;
-    style.preferred_width = viewport == ViewportClass::Expanded ? 320.0F : 292.0F;
-    style.minimum_width = 250.0F;
-    style.minimum_content_width = 360.0F;
+    style.preferred_width = viewport == ViewportClass::Expanded ? 320.0F : 280.0F;
+    style.minimum_width = 240.0F;
+    style.minimum_content_width = 340.0F;
     style.corner_radius = theme.shapes.medium;
     style.motion = std::nullopt;
     return style;
