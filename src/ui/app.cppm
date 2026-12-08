@@ -10,9 +10,11 @@ import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.settings;
 import paniterm.single_instance;
+import paniterm.system_ssh;
 import paniterm.transport;
 import paniterm.workspace;
 import paniterm.ui.connect;
+import paniterm.ui.connect_types;
 import paniterm.ui.icons;
 import paniterm.ui.kit;
 import paniterm.ui.palette;
@@ -22,6 +24,7 @@ import paniterm.ui.keys;
 import paniterm.ui.settings;
 import paniterm.ui.tabs;
 import paniterm.ui.sftp;
+import paniterm.ui.system_ssh;
 import paniterm.ui.tunnel_dialog;
 import paniterm.ui.theme;
 import paniterm.ui.windows;
@@ -351,6 +354,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
 
     const State<ps::WorkspaceTabs> tabs = UseState(ps::WorkspaceTabs{});
     const State<std::vector<ps::SavedHost>> saved_hosts = UseState(std::vector<ps::SavedHost>{});
+    const State<ps::SystemSshDiscovery> system_ssh = UseState(ps::SystemSshDiscovery{});
+    const State<std::uint64_t> system_ssh_revision = UseState(std::uint64_t{0});
+    const State<TextEditingValue> sidebar_search = UseState(TextEditingValue{});
     const State<bool> compact_sidebar_open = UseState(false);
     const State<std::uint64_t> tunnel_revision = UseState(std::uint64_t{0});
     const State<std::vector<Frame>> split_frames = UseState(std::vector<Frame>{
@@ -430,6 +436,15 @@ View Workspace(State<ps::AppSettings> settings_state) {
     auto bump_tunnel_revision = [tunnel_revision] {
         tunnel_revision.Update([](std::uint64_t& n) { ++n; });
     };
+    auto bump_system_ssh = [system_ssh_revision] {
+        system_ssh_revision.Update([](std::uint64_t& n) { ++n; });
+    };
+    Lifecycle([tasks, system_ssh] {
+        tasks.Launch([system_ssh]() -> Task<void> {
+            system_ssh = co_await RunWorker([] { return ps::DiscoverSystemSshHosts(); });
+        });
+        return [] {};
+    }, system_ssh_revision.Get());
     auto cleanup_removed_tab_id = [tool_windows, sftp_stores, bump_tunnel_revision](ps::TabId rid) {
         if (tool_windows) tool_windows->Close("tunnels:" + std::to_string(rid));
         if (sftp_stores) sftp_stores->Remove(rid);
@@ -444,11 +459,12 @@ View Workspace(State<ps::AppSettings> settings_state) {
         if (!entries.empty()) bump_tunnel_revision();
     };
 
-    auto on_connect = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state,
+    auto on_connect = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, bump_system_ssh, settings_state,
                        compact_sidebar_open](pui::ConnectRequest req) {
         compact_sidebar_open = false;
         OpenSshRequestTab(
-            tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), std::move(req));
+            tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), std::move(req),
+            bump_system_ssh);
     };
     auto on_save_host = [saved_hosts](ps::SavedHost host) {
         saved_hosts.Update([host](std::vector<ps::SavedHost>& list) {
@@ -458,16 +474,28 @@ View Workspace(State<ps::AppSettings> settings_state) {
         });
         (void)ps::SaveHostsToFile(saved_hosts.Get());
     };
-    auto on_pick_key = [dialogs](std::function<void(std::string)> on_pick) {
-        pui::ShowKeyManagerDialog(dialogs, std::move(on_pick));
+    auto on_pick_key = [dialogs, bump_system_ssh](std::function<void(std::string)> on_pick) {
+        pui::ShowKeyManagerDialog(dialogs, std::move(on_pick), bump_system_ssh);
     };
     const std::string tunnels_win_title = UseString(app::strings::tunnels_title);
 
-    auto open_keys_dialog = [dialogs] {
-        pui::ShowKeyManagerDialog(dialogs, {});
+    auto open_keys_dialog = [dialogs, bump_system_ssh] {
+        pui::ShowKeyManagerDialog(dialogs, {}, bump_system_ssh);
     };
     auto open_settings_dialog = [dialogs, settings_state, open_keys_dialog] {
         (void)pui::ShowSettingsDialog(dialogs, settings_state, open_keys_dialog);
+    };
+    auto open_edit_system_host = [dialogs, saved_hosts, on_connect, on_save_host, on_pick_key,
+                                  compact_sidebar_open](pui::QuickConnectForm form) {
+        compact_sidebar_open = false;
+        pui::ShowSessionDialog(
+            dialogs,
+            std::move(form),
+            false,
+            saved_hosts,
+            on_connect,
+            on_save_host,
+            on_pick_key);
     };
     auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key,
                              compact_sidebar_open] {
@@ -626,6 +654,16 @@ View Workspace(State<ps::AppSettings> settings_state) {
                     Background(pal.terminal_bg)));
     }();
 
+    View system_ssh_view = pui::SystemSshSection(
+        system_ssh.Get(),
+        sidebar_search.Get().text,
+        settings.default_username,
+        on_connect,
+        on_save_host,
+        open_edit_system_host,
+        open_keys_dialog,
+        bump_system_ssh);
+
     View sidebar = pui::ConnectSidebar(
         saved_hosts,
         on_connect,
@@ -636,7 +674,9 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 std::erase_if(list, [&id](const ps::SavedHost& item) { return item.id == id; });
             });
             (void)ps::SaveHostsToFile(saved_hosts.Get());
-        })
+        },
+        sidebar_search,
+        std::move(system_ssh_view))
         .Key("hosts_sidebar");
 
     View workspace_pane = Column {

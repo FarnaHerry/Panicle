@@ -9,6 +9,7 @@ import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.transport;
 import paniterm.ui.connect;
+import paniterm.ui.connect_types;
 import paniterm.ui.icons;
 import paniterm.ui.kit;
 import paniterm.ui.palette;

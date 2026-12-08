@@ -4,6 +4,7 @@ import paniterm.hosts;
 import paniterm.log;
 import paniterm.settings;
 import paniterm.ssh;
+import paniterm.system_ssh;
 import paniterm.transport;
 
 using namespace mcpplibs::mtest;
@@ -146,6 +147,88 @@ UTest hosts_round_trip{"SavedHost round-trips via temp JSON file without storing
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     expect(raw.find("password") == std::string::npos);
     expect(raw.find("passphrase") == std::string::npos);
+
+    std::filesystem::remove_all(dir, ec);
+}};
+
+UTest system_ssh_discovery_and_trust{"DiscoverSystemSshHosts parses config, ProxyJump, and known_hosts safely", [] {
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_system_ssh";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    const auto ssh_dir = dir / ".ssh";
+    const auto conf_d = ssh_dir / "conf.d";
+    std::filesystem::create_directories(conf_d, ec);
+
+    {
+        std::ofstream id_file(ssh_dir / "id_custom");
+        id_file << "dummy-key";
+    }
+    {
+        std::ofstream inc(conf_d / "prod.conf");
+        inc << "Host prod-db\n"
+            << "    HostName 10.20.0.8\n"
+            << "    Port 2202\n"
+            << "    ProxyJump bastion\n";
+    }
+    {
+        std::ofstream cfg(ssh_dir / "config");
+        cfg << "Include conf.d/*.conf\n\n"
+            << "Host bastion\n"
+            << "    HostName 203.0.113.10\n"
+            << "    User ops\n"
+            << "    Port 2222\n"
+            << "    IdentityFile ~/.ssh/id_custom\n\n"
+            << "Host web-* !web-skip\n"
+            << "    User www\n\n"
+            << "Host *\n"
+            << "    User defaultuser\n";
+    }
+    {
+        std::ofstream kh(ssh_dir / "known_hosts");
+        kh << "[203.0.113.10]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+           << "192.168.50.9 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+           << "|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n";
+    }
+
+    const auto discovered = ps::DiscoverSystemSshHosts(ssh_dir, ssh_dir / "known_hosts", dir);
+    expect(eq(discovered.hashed_known_hosts_count, std::size_t{1}));
+    expect(eq(discovered.hosts.size(), std::size_t{3}));
+
+    const ps::SystemSshHost* db = nullptr;
+    const ps::SystemSshHost* bastion = nullptr;
+    const ps::SystemSshHost* legacy = nullptr;
+    for (const auto& item : discovered.hosts) {
+        if (item.alias == "prod-db") db = &item;
+        else if (item.alias == "bastion") bastion = &item;
+        else if (item.host == "192.168.50.9") legacy = &item;
+    }
+    expect(db != nullptr && bastion != nullptr && legacy != nullptr);
+
+    expect(db->from_config && !db->from_known_hosts && !db->trusted);
+    expect(eq(db->host, std::string("10.20.0.8")));
+    expect(eq(db->port, std::uint16_t{2202}));
+    expect(eq(db->username, std::string("defaultuser")));
+    expect(eq(db->proxy_jump, std::string("bastion")));
+    expect(eq(db->jump_hops.size(), std::size_t{1}));
+    expect(eq(db->jump_hops[0].host, std::string("203.0.113.10")));
+    expect(eq(db->jump_hops[0].port, std::uint16_t{2222}));
+    expect(eq(db->jump_hops[0].username, std::string("ops")));
+
+    expect(bastion->from_config && bastion->from_known_hosts && bastion->trusted);
+    expect(eq(bastion->username, std::string("ops")));
+    expect(bastion->private_key_path.find("id_custom") != std::string::npos);
+    expect(!bastion->sha256_fingerprint.empty());
+
+    expect(!legacy->from_config && legacy->from_known_hosts && legacy->trusted);
+    expect(eq(legacy->port, std::uint16_t{22}));
+
+    expect(ps::SystemSshHostMatchesFilter(*db, "BASTION"));
+    expect(!ps::SystemSshHostMatchesFilter(*legacy, "bastion"));
+
+    expect(ps::RemoveTrustedSystemSshHost(*legacy, ssh_dir / "known_hosts"));
+    const auto after_remove = ps::DiscoverSystemSshHosts(ssh_dir, ssh_dir / "known_hosts", dir);
+    expect(eq(after_remove.hosts.size(), std::size_t{2}));
+    expect(eq(after_remove.hashed_known_hosts_count, std::size_t{1}));
 
     std::filesystem::remove_all(dir, ec);
 }};

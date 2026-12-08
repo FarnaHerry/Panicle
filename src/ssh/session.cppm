@@ -25,6 +25,8 @@ export struct JumpHopConfig {
     bool strict_host_key = true;
     bool persist_trusted_host_key = true;
     int connect_timeout_ms = 10'000;
+
+    bool operator==(const JumpHopConfig&) const = default;
 };
 
 export enum class TunnelKind {

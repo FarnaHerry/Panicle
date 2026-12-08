@@ -595,7 +595,7 @@ export View SettingsDialogContent(
                 Column {
                     Text(app::strings::settings_about_body)
                         .Style({Font::System(13.0F), colors.on_surface}),
-                    Text("Paniterm v0.2.6  ·  libssh2 " + pssh::Libssh2Version())
+                    Text("Paniterm v0.2.7  ·  libssh2 " + pssh::Libssh2Version())
                         .Style({Font::Monospace(11.5F), colors.on_surface_variant}),
                 }.With(Grow(1.0F), Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)),
             }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(12.0F),

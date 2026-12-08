@@ -23,7 +23,8 @@ namespace {
 [[huxerui::composable]]
 View KeyManagerBody(
     std::function<void()> on_close,
-    std::function<void(std::string)> on_select_private_key) {
+    std::function<void(std::string)> on_select_private_key,
+    std::function<void()> on_known_hosts_changed) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
@@ -147,7 +148,7 @@ View KeyManagerBody(
                     IconActionButton(
                         IconGlyph::Delete,
                         app::strings::known_hosts_remove,
-                        [dialogs, tasks, reload_known_hosts, toast,
+                        [dialogs, tasks, reload_known_hosts, toast, on_known_hosts_changed,
                          pattern = kh.host_pattern,
                          key_type = kh.key_type,
                          fp = kh.sha256_fingerprint] {
@@ -157,14 +158,16 @@ View KeyManagerBody(
                                 StringVariant::Format(app::strings::confirm_remove_known_host_body, pattern),
                                 app::strings::known_hosts_remove,
                                 app::strings::action_cancel,
-                                [tasks, reload_known_hosts, toast, pattern, key_type, fp] {
-                                    tasks.Launch([reload_known_hosts, toast, pattern, key_type, fp]() -> Task<void> {
+                                [tasks, reload_known_hosts, toast, pattern, key_type, fp, on_known_hosts_changed] {
+                                    tasks.Launch([reload_known_hosts, toast, pattern, key_type, fp,
+                                                  on_known_hosts_changed]() -> Task<void> {
                                         const bool ok = co_await RunWorker([pattern, key_type, fp] {
                                             return pssh::RemoveKnownHostEntryMatching(pattern, key_type, fp);
                                         });
                                         if (ok) {
                                             plog::LogInfo("keys", "Removed known_hosts entry: " + pattern);
                                             reload_known_hosts();
+                                            if (on_known_hosts_changed) on_known_hosts_changed();
                                             toast.Show(app::strings::toast_known_host_removed);
                                         } else {
                                             plog::LogError("keys", "Failed to remove known_hosts entry: " + pattern);
@@ -278,12 +281,17 @@ View KeyManagerBody(
 
 export void ShowKeyManagerDialog(
     const DialogHandle& dialogs,
-    std::function<void(std::string)> on_select_private_key) {
+    std::function<void(std::string)> on_select_private_key,
+    std::function<void()> on_known_hosts_changed = {}) {
     dialogs.Show(
-        [on_select_private_key = std::move(on_select_private_key)](DialogContext ctx) -> View {
+        [on_select_private_key = std::move(on_select_private_key),
+         on_known_hosts_changed = std::move(on_known_hosts_changed)](DialogContext ctx) -> View {
             return DialogScaffold(
                 DialogHeader(app::strings::keys_title, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Key),
-                KeyManagerBody([ctx] { (void)ctx.Dismiss(); }, on_select_private_key),
+                KeyManagerBody(
+                    [ctx] { (void)ctx.Dismiss(); },
+                    on_select_private_key,
+                    on_known_hosts_changed),
                 {},
                 DialogSize::Wide,
                 510.0F);

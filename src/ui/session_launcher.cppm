@@ -12,6 +12,7 @@ import paniterm.settings;
 import paniterm.transport;
 import paniterm.workspace;
 import paniterm.ui.connect;
+import paniterm.ui.connect_types;
 
 using namespace huxerui;
 namespace ht = huxerui::terminal;
@@ -251,23 +252,31 @@ void LaunchSshConnect(
     ToastHandle toast,
     std::function<void()> on_tunnels_changed,
     ps::TabId id,
-    pssh::HostConfig config) {
+    pssh::HostConfig config,
+    std::function<void()> on_known_hosts_changed = {}) {
     const std::string target_desc = config.username + "@" + config.host + ":" + std::to_string(config.port);
     const std::vector<pssh::SshTunnelRule> auto_tunnels = config.tunnels;
     plog::LogInfo("ssh", "Connecting to " + target_desc +
                              (config.open_terminal_channel ? " (SSH)" : " (SFTP-only)"));
     TaskHandle handle = tasks.Launch(
         [tabs, app_tasks, dialogs, toast, on_tunnels_changed = std::move(on_tunnels_changed),
+         on_known_hosts_changed = std::move(on_known_hosts_changed),
          id, target_desc, config = std::move(config), auto_tunnels]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
+        auto trusted_host_key = std::make_shared<std::atomic<bool>>(false);
         auto conn_res = co_await pssh::ConnectSshAsync({
             .config = std::move(config),
             .initial_size = initial_size,
-            .on_host_key = [tabs, dialogs, id](pssh::HostKeyChallenge challenge) -> Task<bool> {
+            .on_host_key = [tabs, dialogs, id, trusted_host_key](pssh::HostKeyChallenge challenge) -> Task<bool> {
                 if (tabs.Get().Find(id) == nullptr) co_return false;
-                co_return co_await ConfirmHostKeyAsync(dialogs, std::move(challenge));
+                const bool accepted = co_await ConfirmHostKeyAsync(dialogs, std::move(challenge));
+                if (accepted) trusted_host_key->store(true, std::memory_order_release);
+                co_return accepted;
             },
         });
+        if (trusted_host_key->load(std::memory_order_acquire) && on_known_hosts_changed) {
+            on_known_hosts_changed();
+        }
         if (!conn_res.Succeeded()) {
             plog::LogError("ssh", "Connection failed for " + target_desc + ": " + conn_res.Error().message);
             ps::WorkspaceTabs updated = tabs;
@@ -484,7 +493,8 @@ export void OpenSshRequestTab(
     ToastHandle toast,
     std::function<void()> on_tunnels_changed,
     const ps::AppSettings& settings,
-    ConnectRequest req) {
+    ConnectRequest req,
+    std::function<void()> on_known_hosts_changed = {}) {
     if (req.protocol == ps::SessionProtocol::Serial) {
         const std::string label = req.serial_config.port_name.empty()
             ? std::string("Serial")
@@ -589,7 +599,8 @@ export void OpenSshRequestTab(
     }
     tabs = std::move(next);
     LaunchSshConnect(
-        tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(req.config));
+        tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(req.config),
+        std::move(on_known_hosts_changed));
 }
 
 export std::vector<ps::RemovedTabEntry> CloseTab(State<ps::WorkspaceTabs> tabs, const TaskScope& app_tasks, ps::TabId id) {

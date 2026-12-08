@@ -11,6 +11,7 @@ import paniterm.transport;
 import paniterm.ui.icons;
 import paniterm.ui.kit;
 import paniterm.ui.palette;
+import paniterm.ui.connect_types;
 
 using namespace huxerui;
 namespace pssh = paniterm::ssh;
@@ -19,57 +20,6 @@ namespace pt = paniterm::transport;
 namespace plog = paniterm::log;
 
 namespace paniterm::ui {
-
-export struct QuickConnectForm {
-    std::string editing_host_id;
-    ps::SessionProtocol protocol = ps::SessionProtocol::Ssh;
-    TextEditingValue name;
-    TextEditingValue group;
-    TextEditingValue host = TextEditingValue::FromText("127.0.0.1");
-    TextEditingValue port = TextEditingValue::FromText("22");
-    TextEditingValue username = TextEditingValue::FromText("root");
-    pssh::AuthMethod auth = pssh::AuthMethod::Auto;
-    TextEditingValue private_key_path;
-    TextEditingValue passphrase;
-    TextEditingValue password;
-    TextEditingValue default_remote_dir;
-    std::string jump_host_id;
-    std::vector<pssh::SshTunnelRule> tunnels;
-    TextEditingValue serial_port;
-    std::uint32_t serial_baud = 115200;
-    TextEditingValue serial_baud_input = TextEditingValue::FromText("115200");
-    std::uint8_t serial_data_bits = 8;
-    pt::SerialParity serial_parity = pt::SerialParity::None;
-    pt::SerialStopBits serial_stop_bits = pt::SerialStopBits::One;
-    pt::SerialFlowControl serial_flow = pt::SerialFlowControl::None;
-    bool serial_local_echo = false;
-    bool serial_crlf = false;
-    TextEditingValue tcp_host = TextEditingValue::FromText("127.0.0.1");
-    TextEditingValue tcp_port = TextEditingValue::FromText("23");
-    bool tcp_local_echo = false;
-    bool tcp_crlf = true;
-    bool tcp_strict_tls = true;
-    TextEditingValue unix_socket_path = TextEditingValue::FromText("/run/docker.sock");
-    bool unix_local_echo = false;
-    bool unix_crlf = true;
-    pt::ContainerRuntime container_runtime = pt::ContainerRuntime::Docker;
-    TextEditingValue container_name;
-    TextEditingValue container_shell = TextEditingValue::FromText("/bin/sh");
-    TextEditingValue wsl_distro;
-    TextEditingValue wsl_user;
-};
-
-export struct ConnectRequest {
-    ps::SessionProtocol protocol = ps::SessionProtocol::Ssh;
-    pssh::HostConfig config;
-    std::string default_remote_dir;
-    std::string jump_error;
-    pt::SerialConfig serial_config;
-    pt::TcpConfig tcp_config;
-    pt::UnixSocketConfig unix_socket_config;
-    pt::ContainerConfig container_config;
-    pt::WslConfig wsl_config;
-};
 
 export std::uint16_t ParsePortOrDefault(std::string_view text, std::uint16_t fallback = 22) {
     if (text.empty()) return fallback;
@@ -631,14 +581,17 @@ export View ConnectSidebar(
     std::function<void(ConnectRequest)> on_connect,
     std::function<void()> on_add_session,
     std::function<void(ps::SavedHost)> on_edit_host,
-    std::function<void(std::string)> on_delete_host) {
+    std::function<void(std::string)> on_delete_host,
+    std::optional<State<TextEditingValue>> shared_search = std::nullopt,
+    View extra_section = {}) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const DialogHandle dialogs = UseDialog();
     const ToastHandle toast = UseToast();
     const MenuHandle menu = UseMenu();
-    const State<TextEditingValue> search_input = UseState(TextEditingValue{});
+    const State<TextEditingValue> local_search_input = UseState(TextEditingValue{});
+    const State<TextEditingValue>& search_input = shared_search ? *shared_search : local_search_input;
     const State<std::string> group_filter = UseState(std::string{});
 
     const std::vector<ps::SavedHost>& hosts = saved_hosts;
@@ -691,38 +644,29 @@ export View ConnectSidebar(
             on_connect(BuildConnectRequestFromSaved(h, QuickConnectForm{}, saved_hosts.Get()));
         };
 
+        const std::string tip = h.group.empty()
+            ? summary.subtitle
+            : ("[" + h.group + "] " + summary.subtitle);
+
         host_rows.push_back(
             Row {
                 Row {
-                    Row {
-                        GlyphIcon(summary.icon, 14.0F, summary.accent),
-                    }.With(
-                        Frame{.width = 28.0F, .height = 28.0F},
-                        MainAlign(MainAxisAlignment::Center),
-                        CrossAlign(CrossAxisAlignment::Center),
-                        CornerRadius(7.0F),
-                        Background(SidebarAlpha(summary.accent, 0.14F))),
-                    Column {
-                        Row {
-                            Text(summary.title)
-                                .Style({Font::System(13.0F).WithWeight(FontWeight::Medium), colors.on_surface})
-                                .LineLimit(1)
-                                .With(Grow(1.0F)),
-                            ProtocolBadge(summary.badge, summary.accent, SidebarAlpha(summary.accent, 0.13F)),
-                        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
-                        Text(h.group.empty() ? summary.subtitle : ("[" + h.group + "] " + summary.subtitle))
-                            .Style({Font::Monospace(10.5F), colors.on_surface_variant})
-                            .LineLimit(1),
-                    }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+                    GlyphIcon(summary.icon, 13.5F, summary.accent),
+                    Text(summary.title)
+                        .Style({Font::System(12.5F).WithWeight(FontWeight::Medium), colors.on_surface})
+                        .LineLimit(1)
+                        .With(Grow(1.0F)),
+                    ProtocolBadge(summary.badge, summary.accent, SidebarAlpha(summary.accent, 0.13F)),
                 }
                     .With(
                         Grow(1.0F),
-                        Padding(EdgeInsets::Symmetric(6.0F, 5.0F)),
-                        Spacing(9.0F),
+                        Padding(EdgeInsets::Symmetric(6.0F, 3.0F)),
+                        Spacing(7.0F),
                         CrossAlign(CrossAxisAlignment::Center),
-                        CornerRadius(7.0F),
+                        CornerRadius(6.0F),
+                        Tooltip(tip),
                         Indication{
-                            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{7.0F}},
+                            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.0F}},
                             .hover = IndicationLayer{
                                 .fill = SidebarAlpha(colors.on_surface, 0.05F),
                                 .placement = IndicationPlacement::BehindContent,
@@ -733,7 +677,7 @@ export View ConnectSidebar(
                             },
                         })
                     .OnClick(launch_host),
-                Column {
+                Row {
                     IconActionButton(
                         IconGlyph::Edit,
                         app::strings::action_edit,
@@ -754,10 +698,10 @@ export View ConnectSidebar(
                 }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
             }
                 .With(
-                    Padding(EdgeInsets{.top = 4.0F, .right = 6.0F, .bottom = 4.0F, .left = 4.0F}),
-                    Spacing(4.0F),
+                    Padding(EdgeInsets{.top = 3.0F, .right = 4.0F, .bottom = 3.0F, .left = 2.0F}),
+                    Spacing(2.0F),
                     CrossAlign(CrossAxisAlignment::Center),
-                    CornerRadius(9.0F),
+                    CornerRadius(7.0F),
                     Background(colors.surface_container),
                     Border{pal.border_subtle, 1.0F})
                 .On<ViewEvents::ContextMenuRequested>(
@@ -779,32 +723,52 @@ export View ConnectSidebar(
                 .Key(h.id));
     }
 
+    const bool show_extra = active_group.empty() && static_cast<bool>(extra_section);
+    std::vector<View> scroll_items;
     if (host_rows.empty()) {
-        host_rows.push_back(
-            Column {
-                Row {
-                    GlyphIcon(IconGlyph::Terminal, 20.0F, colors.primary),
+        if (show_extra) {
+            scroll_items.push_back(
+                Text(app::strings::empty_saved_hosts)
+                    .Style({Font::System(11.5F), colors.on_surface_variant})
+                    .With(Padding(EdgeInsets{.top = 4.0F, .right = 6.0F, .bottom = 4.0F, .left = 14.0F})));
+        } else {
+            scroll_items.push_back(
+                Column {
+                    Row {
+                        GlyphIcon(IconGlyph::Terminal, 20.0F, colors.primary),
+                    }.With(
+                        Frame{.width = 40.0F, .height = 40.0F},
+                        MainAlign(MainAxisAlignment::Center),
+                        CrossAlign(CrossAxisAlignment::Center),
+                        CornerRadius(10.0F),
+                        Background(colors.primary_container)),
+                    Text(app::strings::empty_saved_hosts)
+                        .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface}),
+                    Text(app::strings::empty_saved_hosts_hint)
+                        .Style({Font::System(11.5F), colors.on_surface_variant})
+                        .Align(TextAlign::Center),
+                    on_add_session
+                        ? View(ActionButton(app::strings::action_add_session, on_add_session, ActionTone::Primary))
+                        : View{},
                 }.With(
-                    Frame{.width = 40.0F, .height = 40.0F},
-                    MainAlign(MainAxisAlignment::Center),
+                    Padding(EdgeInsets::Symmetric(16.0F, 22.0F)),
+                    Spacing(10.0F),
                     CrossAlign(CrossAxisAlignment::Center),
                     CornerRadius(10.0F),
-                    Background(colors.primary_container)),
-                Text(app::strings::empty_saved_hosts)
-                    .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface}),
-                Text(app::strings::empty_saved_hosts_hint)
-                    .Style({Font::System(11.5F), colors.on_surface_variant})
-                    .Align(TextAlign::Center),
-                on_add_session
-                    ? View(ActionButton(app::strings::action_add_session, on_add_session, ActionTone::Primary))
-                    : View{},
-            }.With(
-                Padding(EdgeInsets::Symmetric(16.0F, 22.0F)),
-                Spacing(10.0F),
-                CrossAlign(CrossAxisAlignment::Center),
-                CornerRadius(10.0F),
-                Background(colors.surface_container),
-                Border{pal.border_subtle, 1.0F}));
+                    Background(colors.surface_container),
+                    Border{pal.border_subtle, 1.0F}));
+        }
+    } else {
+        scroll_items.push_back(
+            Column(std::move(host_rows))
+                .With(
+                    Padding(EdgeInsets{.left = 14.0F}),
+                    Spacing(4.0F),
+                    CrossAlign(CrossAxisAlignment::Stretch)));
+    }
+
+    if (show_extra) {
+        scroll_items.push_back(std::move(extra_section));
     }
 
     return Column {
@@ -829,7 +793,7 @@ export View ConnectSidebar(
             ? Flow(std::move(group_chips)).With(Spacing(5.0F))
             : View{},
         ScrollPane(
-            Column(std::move(host_rows)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            Column(std::move(scroll_items)).With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
             420.0F)
             .With(Grow(1.0F)),
     }.With(

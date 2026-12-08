@@ -36,6 +36,7 @@ export enum class IconGlyph {
     Up,
     Reconnect,
     ChevronDown,
+    ChevronRight,
     Check,
     Sun,
     Moon,
@@ -264,6 +265,9 @@ void PaintGlyph(IconGlyph glyph, PaintContext& paint, Size size, Color color, fl
             break;
         case IconGlyph::ChevronDown:
             ic.Poly({{6.5F, 9.5F}, {12.0F, 15.0F}, {17.5F, 9.5F}});
+            break;
+        case IconGlyph::ChevronRight:
+            ic.Poly({{9.5F, 6.5F}, {15.0F, 12.0F}, {9.5F, 17.5F}});
             break;
         case IconGlyph::Check:
             ic.Poly({{5.2F, 12.4F}, {9.8F, 17.0F}, {18.8F, 7.6F}});
