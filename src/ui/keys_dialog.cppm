@@ -10,7 +10,6 @@ import paniterm.ssh;
 import paniterm.ui.icons;
 import paniterm.ui.kit;
 import paniterm.ui.palette;
-import paniterm.ui.windows;
 
 using namespace huxerui;
 namespace pssh = paniterm::ssh;
@@ -24,8 +23,7 @@ namespace {
 [[huxerui::composable]]
 View KeyManagerBody(
     std::function<void()> on_close,
-    std::function<void(std::string)> on_select_private_key,
-    bool standalone_window) {
+    std::function<void(std::string)> on_select_private_key) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
@@ -243,21 +241,6 @@ View KeyManagerBody(
     }
 
     return Column {
-        standalone_window
-            ? Row {
-                  Row {
-                      GlyphIcon(IconGlyph::Key, 15.0F, colors.primary),
-                  }.With(
-                      Frame{.width = 28.0F, .height = 28.0F},
-                      MainAlign(MainAxisAlignment::Center),
-                      CrossAlign(CrossAxisAlignment::Center),
-                      CornerRadius(7.0F),
-                      Background(colors.primary_container)),
-                  Text(app::strings::keys_title)
-                      .Style({Font::System(16.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
-                      .With(Grow(1.0F)),
-              }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center))
-            : View{},
         Row {
             GlyphSegmentedBar(
                 std::vector<GlyphSegmentItem>{
@@ -287,7 +270,6 @@ View KeyManagerBody(
             .With(Grow(1.0F)),
     }.With(
         Grow(1.0F),
-        standalone_window ? Padding(EdgeInsets::All(20.0F)) : Padding(EdgeInsets::All(0.0F)),
         Spacing(12.0F),
         CrossAlign(CrossAxisAlignment::Stretch));
 }
@@ -297,37 +279,18 @@ View KeyManagerBody(
 export void ShowKeyManagerDialog(
     const DialogHandle& dialogs,
     std::function<void(std::string)> on_select_private_key) {
-    dialogs.Show([on_select_private_key = std::move(on_select_private_key)](DialogContext ctx) -> View {
-        return DialogScaffold(
-            DialogHeader(app::strings::keys_title, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Key),
-            KeyManagerBody([ctx] { (void)ctx.Dismiss(); }, on_select_private_key, false),
-            {},
-            DialogSize::Wide,
-            510.0F);
-    });
-}
-
-export void OpenKeyManagerWindow(
-    const ApplicationHandle& application,
-    const DialogHandle& fallback_dialogs,
-    const std::shared_ptr<ToolWindowRegistry>& registry,
-    State<ps::AppSettings> settings_state,
-    std::string window_title) {
-    if (!application.SupportsMultipleWindows() || !registry) {
-        ShowKeyManagerDialog(fallback_dialogs, {});
-        return;
-    }
-    registry->OpenOrFocus(
-        application,
-        "keys",
-        settings_state,
-        WindowOptions{
-            .title = window_title.empty() ? std::string("SSH Keys & Known Hosts") : std::move(window_title),
-            .initial_size = {600.0F, 540.0F},
-            .minimum_size = Size{420.0F, 400.0F},
+    dialogs.Show(
+        [on_select_private_key = std::move(on_select_private_key)](DialogContext ctx) -> View {
+            return DialogScaffold(
+                DialogHeader(app::strings::keys_title, [ctx] { (void)ctx.Dismiss(); }, {}, IconGlyph::Key),
+                KeyManagerBody([ctx] { (void)ctx.Dismiss(); }, on_select_private_key),
+                {},
+                DialogSize::Wide,
+                510.0F);
         },
-        [](WindowHandle win) -> View {
-            return KeyManagerBody([win] { win.Close(); }, {}, true);
+        DialogOptions{
+            .dismiss_on_outside_press = true,
+            .dismiss_on_cancel = true,
         });
 }
 

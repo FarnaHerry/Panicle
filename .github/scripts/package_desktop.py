@@ -154,7 +154,29 @@ def windows_runtime(tree: Path) -> None:
             raise RuntimeError(f"Windows package is missing redistributable {name}")
 
 
-def macos_bundle(work: Path, payload: Path, profile: str) -> None:
+def windows_setup_installer(dist: Path, version: str, profile: str) -> Path:
+    result = subprocess.run(
+        ["mcpp", "pack", "paniterm", "--profile", profile, "--pkg-format", "setup", "--message-format", "json"],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    artifacts = json.loads(result.stdout)["data"]["artifacts"]
+    exes = [Path(item["path"]) for item in artifacts if Path(item["path"]).suffix.lower() == ".exe"]
+    if len(exes) != 1:
+        raise RuntimeError(f"Expected one Windows setup installer .exe, found {artifacts}")
+    source = require_file(exes[0])
+    if source.stat().st_size < 100_000:
+        raise RuntimeError(f"Windows setup installer is implausibly small: {source} ({source.stat().st_size} bytes)")
+    with source.open("rb") as stream:
+        if stream.read(2) != b"MZ":
+            raise RuntimeError(f"Windows setup installer is not a PE executable: {source}")
+    output = dist / f"paniterm-{version}-windows-x86_64.exe"
+    shutil.copy2(source, output)
+    return require_file(output)
+
+
+def macos_dmg_package(dist: Path, version: str, profile: str) -> Path:
     result = subprocess.run(
         ["mcpp", "pack", "paniterm", "--profile", profile, "--pkg-format", "dmg", "--message-format", "json"],
         check=True,
@@ -165,29 +187,32 @@ def macos_bundle(work: Path, payload: Path, profile: str) -> None:
     if len(packed) != 1:
         raise RuntimeError(f"Expected one macOS disk image, found {packed}")
     image = require_file(Path(packed[0]["path"]))
-    mount = work / "mount"
-    mount.mkdir()
-    subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", str(mount), str(image)], check=True)
-    try:
-        apps = list(mount.glob("*.app"))
-        if len(apps) != 1:
-            raise RuntimeError(f"Expected one .app bundle in {mount}, found {apps}")
-        app_src = apps[0]
-        require_file(app_src / "Contents" / "MacOS" / "paniterm")
-        shutil.copytree(app_src, payload / app_src.name, symlinks=True)
-    finally:
-        subprocess.run(["hdiutil", "detach", str(mount)], check=True)
-    app = next(payload.glob("*.app"))
-    require_file(app / "Contents" / "Info.plist")
-    with (app / "Contents" / "Info.plist").open("rb") as stream:
-        info = plistlib.load(stream)
-    if info.get("CFBundleExecutable") != "paniterm" or info.get("CFBundleIdentifier") != "io.github.paniterm.paniterm":
-        raise RuntimeError("Incorrect macOS bundle identity")
-    resources = list((app / "Contents" / "Resources").rglob("resources.bin"))
-    if len(resources) != 1:
-        raise RuntimeError(f"Expected one compiled HuxerUI resource package, found {resources}")
-    require_file(resources[0])
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+    subprocess.run(["hdiutil", "verify", str(image)], check=True)
+    with tempfile.TemporaryDirectory(prefix="paniterm-dmg-verify-") as temporary:
+        mount = Path(temporary) / "mount"
+        mount.mkdir()
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", str(mount), str(image)], check=True)
+        try:
+            apps = list(mount.glob("*.app"))
+            if len(apps) != 1:
+                raise RuntimeError(f"Expected one .app bundle in {mount}, found {apps}")
+            app = apps[0]
+            require_file(app / "Contents" / "MacOS" / "paniterm")
+            require_file(app / "Contents" / "Info.plist")
+            with (app / "Contents" / "Info.plist").open("rb") as stream:
+                info = plistlib.load(stream)
+            if info.get("CFBundleExecutable") != "paniterm" or info.get("CFBundleIdentifier") != "io.github.paniterm.paniterm":
+                raise RuntimeError("Incorrect macOS bundle identity")
+            resources = list((app / "Contents" / "Resources").rglob("resources.bin"))
+            if len(resources) != 1:
+                raise RuntimeError(f"Expected one compiled HuxerUI resource package, found {resources}")
+            require_file(resources[0])
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", str(mount)], check=True)
+    output = dist / f"paniterm-{version}-macos-arm64.dmg"
+    shutil.copy2(image, output)
+    return require_file(output)
 
 
 def main() -> None:
@@ -200,36 +225,36 @@ def main() -> None:
     version = manifest["package"]["version"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
         raise RuntimeError(f"Unsafe package version: {version!r}")
-    extension = ".zip" if args.platform == "windows-x86_64" else ".tar.gz"
-    stem = f"paniterm-{version}-{args.platform}"
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
+    if args.platform == "macos-arm64":
+        dmg_output = macos_dmg_package(dist, version, args.profile)
+        print(dmg_output)
+        return
+    extension = ".zip" if args.platform == "windows-x86_64" else ".tar.gz"
+    stem = f"paniterm-{version}-{args.platform}"
     output = dist / f"{stem}{extension}"
     with tempfile.TemporaryDirectory(prefix="paniterm-package-") as temporary:
         work = Path(temporary)
         payload = work / stem
-        if args.platform == "macos-arm64":
-            payload.mkdir()
-            macos_bundle(work, payload, args.profile)
+        command = [
+            "mcpp", "pack", "paniterm", "--profile", args.profile, "--pkg-format", "dir",
+            "--message-format", "json",
+        ]
+        if args.platform == "linux-x86_64":
+            command += ["--mode", "self-contained"]
+        result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+        packed = json.loads(result.stdout)["data"]["artifacts"]
+        if len(packed) != 1:
+            raise RuntimeError(f"Expected one native package tree, found {packed}")
+        staged = Path(packed[0]["path"])
+        if not staged.is_dir():
+            raise RuntimeError(f"mcpp did not report a package directory: {staged}")
+        shutil.copytree(staged, payload, symlinks=True)
+        if args.platform == "linux-x86_64":
+            linux_runtime(payload)
         else:
-            command = [
-                "mcpp", "pack", "paniterm", "--profile", args.profile, "--pkg-format", "dir",
-                "--message-format", "json",
-            ]
-            if args.platform == "linux-x86_64":
-                command += ["--mode", "self-contained"]
-            result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
-            packed = json.loads(result.stdout)["data"]["artifacts"]
-            if len(packed) != 1:
-                raise RuntimeError(f"Expected one native package tree, found {packed}")
-            staged = Path(packed[0]["path"])
-            if not staged.is_dir():
-                raise RuntimeError(f"mcpp did not report a package directory: {staged}")
-            shutil.copytree(staged, payload, symlinks=True)
-            if args.platform == "linux-x86_64":
-                linux_runtime(payload)
-            else:
-                windows_runtime(payload)
+            windows_runtime(payload)
         legal_files = ["LICENSE", "NOTICE"] + sorted(
             path.relative_to(root).as_posix()
             for path in (root / "licenses").glob("*.txt")
@@ -240,8 +265,7 @@ def main() -> None:
             destination = payload / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
-        if args.platform != "macos-arm64":
-            refresh_metadata(payload, legal_files)
+        refresh_metadata(payload, legal_files)
         verify_tree(payload)
         if extension == ".zip":
             with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -250,6 +274,8 @@ def main() -> None:
             with zipfile.ZipFile(output) as archive:
                 if archive.testzip() is not None:
                     raise RuntimeError("Corrupt Windows ZIP archive")
+            setup_output = windows_setup_installer(dist, version, args.profile)
+            print(setup_output)
         else:
             with tarfile.open(output, "w:gz") as archive:
                 archive.add(payload, arcname=stem)

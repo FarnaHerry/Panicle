@@ -396,11 +396,14 @@ export ThemeDefinition BuildPanitermThemeDefinition(ThemeBrightness brightness) 
     return def;
 }
 
-export ht::TerminalStyle BuildPanitermTerminalStyle(const ThemeSpec& theme, int font_size) {
+export ht::TerminalStyle BuildPanitermTerminalStyle(
+    const ThemeSpec& theme,
+    int font_size,
+    std::string_view font_family = {}) {
     const float clamped = static_cast<float>(std::clamp(font_size, 10, 24));
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     ht::TerminalStyle style{
-        .font = PanitermMonospaceFont(clamped),
+        .font = PanitermMonospaceFont(clamped, font_family),
         .line_height_scale = 1.25F,
         .foreground = theme.colors.on_surface,
         .background = pal.terminal_bg,

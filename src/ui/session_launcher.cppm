@@ -440,6 +440,21 @@ void LaunchUnixSocketConnect(
     StoreTabCancelHandle(tabs, id, std::move(handle));
 }
 
+void LaunchWslConnect(
+    State<ps::WorkspaceTabs> tabs,
+    const TaskScope& tasks,
+    ps::TabId id,
+    pt::WslConfig config) {
+    const std::string desc = "wsl:" + config.distro;
+    plog::LogInfo("transport", "Connecting " + desc);
+    TaskHandle handle = tasks.Launch([tabs, id, desc, config = std::move(config)]() mutable -> Task<void> {
+        const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
+        auto conn_res = co_await pt::ConnectWslAsync(std::move(config), initial_size);
+        co_await AttachBackendToTabAsync(tabs, id, desc, std::move(conn_res), initial_size);
+    });
+    StoreTabCancelHandle(tabs, id, std::move(handle));
+}
+
 ps::SessionKind SessionKindForProtocol(ps::SessionProtocol proto) noexcept {
     switch (proto) {
         case ps::SessionProtocol::Serial: return ps::SessionKind::Serial;
@@ -525,13 +540,13 @@ export void OpenSshRequestTab(
         const std::string label = req.wsl_config.distro.empty()
             ? std::string("WSL")
             : ("WSL:" + req.wsl_config.distro);
-        const auto spec = pt::BuildWslLaunchSpec(req.wsl_config);
+        pt::WslConfig wsl_cfg = req.wsl_config;
         ps::WorkspaceTabs next = tabs;
         const ps::TabId id = next.AppendTab(
             ps::SessionKind::Wsl, label, true, std::nullopt, {},
             std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::move(req.wsl_config));
         tabs = std::move(next);
-        LaunchCommandTab(tabs, tasks, id, spec);
+        LaunchWslConnect(tabs, tasks, id, std::move(wsl_cfg));
         return;
     }
 
@@ -797,7 +812,7 @@ export void ReconnectTab(
     } else if (container_cfg.has_value()) {
         LaunchCommandTab(tabs, tasks, id, pt::BuildContainerExecSpec(*container_cfg));
     } else if (wsl_cfg.has_value()) {
-        LaunchCommandTab(tabs, tasks, id, pt::BuildWslLaunchSpec(*wsl_cfg));
+        LaunchWslConnect(tabs, tasks, id, std::move(*wsl_cfg));
     }
 }
 

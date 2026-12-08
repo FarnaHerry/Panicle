@@ -28,11 +28,32 @@ std::string NormalizeLanguage(std::string_view lang) {
     return {};
 }
 
+std::string NormalizeFontFamily(std::string_view family) {
+    while (!family.empty() &&
+           (family.front() == ' ' || family.front() == '\t' ||
+            family.front() == '\r' || family.front() == '\n')) {
+        family.remove_prefix(1);
+    }
+    while (!family.empty() &&
+           (family.back() == ' ' || family.back() == '\t' ||
+            family.back() == '\r' || family.back() == '\n')) {
+        family.remove_suffix(1);
+    }
+    std::string clean;
+    clean.reserve(family.size());
+    for (const char ch : family) {
+        if (ch == '\0' || ch == '\r' || ch == '\n') continue;
+        clean.push_back(ch);
+    }
+    return clean;
+}
+
 } // namespace
 
 AppSettings NormalizeAppSettings(AppSettings settings) {
     settings.language = NormalizeLanguage(settings.language);
     settings.terminal_font_size = std::clamp(settings.terminal_font_size, 10, 24);
+    settings.terminal_font_family = NormalizeFontFamily(settings.terminal_font_family);
     if (settings.default_username.empty()) settings.default_username = "root";
     if (settings.default_port == 0) settings.default_port = 22;
     settings.connect_timeout_ms = std::clamp(settings.connect_timeout_ms, 2000, 60'000);
@@ -70,6 +91,9 @@ AppSettings LoadAppSettings(const std::filesystem::path& path) {
     if (doc.contains("terminal_font_size") && doc["terminal_font_size"].is_number_integer()) {
         out.terminal_font_size = doc["terminal_font_size"].get<int>();
     }
+    if (doc.contains("terminal_font_family") && doc["terminal_font_family"].is_string()) {
+        out.terminal_font_family = doc["terminal_font_family"].get<std::string>();
+    }
     if (doc.contains("default_username") && doc["default_username"].is_string()) {
         out.default_username = doc["default_username"].get<std::string>();
     }
@@ -102,6 +126,7 @@ bool SaveAppSettings(const AppSettings& settings, const std::filesystem::path& p
     root["theme"] = std::string(ThemeToString(clean.theme));
     root["language"] = clean.language;
     root["terminal_font_size"] = clean.terminal_font_size;
+    root["terminal_font_family"] = clean.terminal_font_family;
     root["default_username"] = clean.default_username;
     root["default_port"] = clean.default_port;
     root["connect_timeout_ms"] = clean.connect_timeout_ms;

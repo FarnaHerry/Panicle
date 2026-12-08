@@ -205,6 +205,7 @@ View SessionPane(
     ht::TerminalSession session,
     const ps::SessionTab& tab,
     int terminal_font_size,
+    const std::string& terminal_font_family,
     std::function<void()> on_reconnect,
     std::function<void()> on_toggle_sftp,
     std::function<void()> on_open_tunnels) {
@@ -230,7 +231,7 @@ View SessionPane(
     const std::string dims =
         std::to_string(snap.size.columns) + " \xC3\x97 " + std::to_string(snap.size.rows);
     return Column {
-        ht::Terminal(session, pui::BuildPanitermTerminalStyle(theme, terminal_font_size))
+        ht::Terminal(session, pui::BuildPanitermTerminalStyle(theme, terminal_font_size, terminal_font_family))
             .Key(tab.id)
             .With(Grow(1.0F), focus),
         Divider(),
@@ -434,14 +435,13 @@ View Workspace(State<ps::AppSettings> settings_state) {
     auto on_pick_key = [dialogs](std::function<void(std::string)> on_pick) {
         pui::ShowKeyManagerDialog(dialogs, std::move(on_pick));
     };
-    const std::string keys_win_title = UseString(app::strings::keys_title);
     const std::string tunnels_win_title = UseString(app::strings::tunnels_title);
 
-    auto open_keys_window = [application, dialogs, tool_windows, settings_state, keys_win_title] {
-        pui::OpenKeyManagerWindow(application, dialogs, tool_windows, settings_state, keys_win_title);
+    auto open_keys_dialog = [dialogs] {
+        pui::ShowKeyManagerDialog(dialogs, {});
     };
-    auto open_settings_dialog = [dialogs, settings_state, open_keys_window] {
-        (void)pui::ShowSettingsDialog(dialogs, settings_state, open_keys_window);
+    auto open_settings_dialog = [dialogs, settings_state, open_keys_dialog] {
+        (void)pui::ShowSettingsDialog(dialogs, settings_state, open_keys_dialog);
     };
     auto open_add_session = [dialogs, settings_state, saved_hosts, on_connect, on_save_host, on_pick_key,
                              compact_sidebar_open] {
@@ -482,7 +482,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 }
             });
         },
-        .on_open_keys = open_keys_window,
+        .on_open_keys = open_keys_dialog,
         .on_duplicate = [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state](ps::TabId id) {
             DuplicateTab(
                 tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), id);
@@ -554,6 +554,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
                 *active->terminal,
                 *active,
                 settings.terminal_font_size,
+                settings.terminal_font_family,
                 [tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, cleanup_removed_tab_id, id = active->id] {
                     cleanup_removed_tab_id(id);
                     ReconnectTab(tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, id);
@@ -718,7 +719,7 @@ View Workspace(State<ps::AppSettings> settings_state) {
         pui::ToolbarActionButton(
             pui::IconGlyph::Key,
             app::strings::action_keys,
-            open_keys_window)
+            open_keys_dialog)
             .Key("title_keys"),
         pui::ToolbarActionButton(
             pui::IconGlyph::Network,

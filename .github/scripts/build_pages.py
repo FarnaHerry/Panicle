@@ -15,11 +15,14 @@ from urllib.parse import quote
 
 STABLE_VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LABELS = {
+    "linux-x86_64.AppImage": "Linux x86_64 · AppImage",
     "linux-x86_64.tar.gz": "Linux x86_64 · 便携归档",
     "linux-amd64.deb": "Debian / Ubuntu amd64 · deb",
     "linux-x86_64.rpm": "Fedora / RPM x86_64 · rpm",
-    "windows-x86_64.zip": "Windows x86_64 · zip",
-    "macos-arm64.tar.gz": "macOS arm64 · 未公证归档",
+    "windows-x86_64.exe": "Windows x86_64 · exe 安装包",
+    "windows-x86_64.zip": "Windows x86_64 · 便携 zip",
+    "macos-arm64.dmg": "macOS arm64 · dmg 镜像（未公证）",
+    "macos-arm64.tar.gz": "macOS arm64 · 便携归档（未公证）",
 }
 
 

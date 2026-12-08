@@ -105,10 +105,12 @@ class DistributionBoundaries(unittest.TestCase):
                 "v0.2.2",
                 assets=[
                     "paniterm-0.2.2-linux-x86_64.tar.gz",
+                    "paniterm-0.2.2-linux-x86_64.AppImage",
                     "paniterm-0.2.2-linux-amd64.deb",
                     "paniterm-0.2.2-linux-x86_64.rpm",
                     "paniterm-0.2.2-windows-x86_64.zip",
-                    "paniterm-0.2.2-macos-arm64.tar.gz",
+                    "paniterm-0.2.2-windows-x86_64.exe",
+                    "paniterm-0.2.2-macos-arm64.dmg",
                     "SHA256SUMS",
                 ],
             )
@@ -179,6 +181,18 @@ class NativePackageBoundaries(unittest.TestCase):
             by_path = {entry["path"]: entry["sha256"] for entry in updated["files"]}
             self.assertEqual(by_path["lib/libdemo.so.1"], hashlib.sha256(b"stripped-shared-lib").hexdigest())
             self.assertEqual(by_path["LICENSE"], hashlib.sha256(b"Apache-2.0\n").hexdigest())
+
+    def test_pages_labels_cover_all_desktop_and_installer_formats(self):
+        for suffix in (
+            "linux-x86_64.AppImage",
+            "linux-x86_64.tar.gz",
+            "linux-amd64.deb",
+            "linux-x86_64.rpm",
+            "windows-x86_64.exe",
+            "windows-x86_64.zip",
+            "macos-arm64.dmg",
+        ):
+            self.assertIn(suffix, PAGES.LABELS)
 
 
 if __name__ == "__main__":

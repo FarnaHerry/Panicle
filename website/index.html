@@ -119,11 +119,12 @@ sudo zypper refresh paniterm &amp;&amp; sudo zypper install -y paniterm</code></
 
             <div role="tabpanel" id="panel-portable" aria-labelledby="tab-portable" hidden="until-found">
               <div class="panel-card">
-                <p class="panel-desc" data-i18n="descPortable">无需管理员权限，从 GitHub Releases 下载并校验 SHA256SUMS 后解压运行自包含 Linux x86_64 归档：</p>
+                <p class="panel-desc" data-i18n="descPortable">无需管理员权限，从 GitHub Releases 下载 AppImage 或自包含 Linux x86_64 归档即可运行：</p>
                 <div class="copyable">
-                  <pre tabindex="0"><code id="cmd-portable">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-linux-x86_64.tar.gz
-tar -xzf paniterm-@LATEST_VERSION@-linux-x86_64.tar.gz
-./paniterm-@LATEST_VERSION@-linux-x86_64/paniterm</code></pre>
+                  <pre tabindex="0"><code id="cmd-portable"># AppImage
+curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-linux-x86_64.AppImage
+chmod +x paniterm-@LATEST_VERSION@-linux-x86_64.AppImage
+./paniterm-@LATEST_VERSION@-linux-x86_64.AppImage</code></pre>
                   <span class="copy">
                     <button type="button" class="copy-button" command="--copy" commandfor="cmd-portable" aria-label="复制 Linux 便携包命令">
                       <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -132,18 +133,18 @@ tar -xzf paniterm-@LATEST_VERSION@-linux-x86_64.tar.gz
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <p class="meta-row" data-i18n="portableChecksum">所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./paniterm --help --json</code>）。</p>
+                <p class="meta-row" data-i18n="portableChecksum">亦提供 <code>.tar.gz</code> 归档；所有发行文件均随附 <code>SHA256SUMS</code>，建议校验后运行。同一二进制支持无头 CLI（<code>--help --json</code>）。</p>
               </div>
             </div>
 
             <div role="tabpanel" id="panel-macos" aria-labelledby="tab-macos" hidden="until-found">
               <div class="panel-card">
-                <p class="panel-desc" data-i18n="descMacos">支持 Apple Silicon (arm64)，从 GitHub Releases 下载便携归档；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：</p>
+                <p class="panel-desc" data-i18n="descMacos">支持 Apple Silicon (arm64)，直接下载并打开 .dmg 镜像将 Paniterm.app 拖入「应用程序」；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：</p>
                 <div class="copyable">
-                  <pre tabindex="0"><code id="cmd-macos">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-macos-arm64.tar.gz
-tar -xzf paniterm-@LATEST_VERSION@-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine paniterm-@LATEST_VERSION@-macos-arm64/Paniterm.app
-open paniterm-@LATEST_VERSION@-macos-arm64/Paniterm.app</code></pre>
+                  <pre tabindex="0"><code id="cmd-macos">curl -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-macos-arm64.dmg
+hdiutil attach paniterm-@LATEST_VERSION@-macos-arm64.dmg
+cp -R /Volumes/Paniterm*/Paniterm.app /Applications/
+xattr -dr com.apple.quarantine /Applications/Paniterm.app</code></pre>
                   <span class="copy">
                     <button type="button" class="copy-button" command="--copy" commandfor="cmd-macos" aria-label="复制 macOS 安装命令">
                       <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -152,16 +153,16 @@ open paniterm-@LATEST_VERSION@-macos-arm64/Paniterm.app</code></pre>
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <p class="meta-row" data-i18n="macosExtras">包内 CLI 入口位于 <code>Paniterm.app/Contents/MacOS/paniterm</code>，可直接加入 PATH 或软链使用。</p>
+                <p class="meta-row" data-i18n="macosExtras">包内 CLI 入口位于 <code>/Applications/Paniterm.app/Contents/MacOS/paniterm</code>，可直接加入 PATH 或软链使用。</p>
               </div>
             </div>
 
             <div role="tabpanel" id="panel-win" aria-labelledby="tab-win" hidden="until-found">
               <div class="panel-card">
-                <p class="panel-desc" data-i18n="descWin">提供自包含 Windows x86_64 便携归档（内含 MSVC 运行库），支持原生终端与 WSL 自动发现：</p>
+                <p class="panel-desc" data-i18n="descWin">提供 Windows x86_64 安装程序（.exe）与自包含便携归档（.zip，内含 MSVC 运行库），支持原生终端与 WSL 自动发现：</p>
                 <div class="copyable">
-                  <pre tabindex="0"><code id="cmd-win">curl.exe -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-windows-x86_64.zip
-Expand-Archive paniterm-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</code></pre>
+                  <pre tabindex="0"><code id="cmd-win">curl.exe -fsSLO https://github.com/@REPOSITORY@/releases/download/v@LATEST_VERSION@/paniterm-@LATEST_VERSION@-windows-x86_64.exe
+.\paniterm-@LATEST_VERSION@-windows-x86_64.exe</code></pre>
                   <span class="copy">
                     <button type="button" class="copy-button" command="--copy" commandfor="cmd-win" aria-label="复制 Windows 下载命令">
                       <svg class="icon-copy" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1H8v1H2V6h1V5H2z"/></svg>
@@ -250,12 +251,12 @@ Expand-Archive paniterm-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</
           gpgLabel: 'GPG 公钥指纹：',
           repoOptions: '仅配置源加 <code>--repo-only</code>，移除加 <code>--uninstall</code>',
           manualRepoSummary: '查看手动配置 Debian/Ubuntu (apt)、Fedora/RHEL (dnf) 与 openSUSE (zypper) 命令',
-          descPortable: '无需管理员权限，从 GitHub Releases 下载并校验 SHA256SUMS 后解压运行自包含 Linux x86_64 归档：',
-          portableChecksum: '所有发行文件均随附 <code>SHA256SUMS</code>，建议下载后执行 <code>sha256sum -c --ignore-missing SHA256SUMS</code>。同一二进制亦支持无头 CLI（如 <code>./paniterm --help --json</code>）。',
-          descMacos: '支持 Apple Silicon (arm64)，从 GitHub Releases 下载便携归档；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：',
-          macosExtras: '包内 CLI 入口位于 <code>Paniterm.app/Contents/MacOS/paniterm</code>，可直接加入 PATH 或软链使用。',
-          descWin: '提供自包含 Windows x86_64 便携归档（内含 MSVC 运行库），支持原生终端与 WSL 自动发现：',
-          winExtras: '解压后直接运行其中的 <code>paniterm.exe</code>；命令行传入子命令（如 <code>paniterm.exe --help --json</code>）将附着控制台输出。',
+          descPortable: '无需管理员权限，从 GitHub Releases 下载 AppImage 或自包含 Linux x86_64 归档即可运行：',
+          portableChecksum: '亦提供 <code>.tar.gz</code> 归档；所有发行文件均随附 <code>SHA256SUMS</code>，建议校验后运行。同一二进制支持无头 CLI（<code>--help --json</code>）。',
+          descMacos: '支持 Apple Silicon (arm64)，直接下载并打开 .dmg 镜像将 Paniterm.app 拖入「应用程序」；因当前未使用 Developer ID 公证，首次打开前请清除隔离属性：',
+          macosExtras: '包内 CLI 入口位于 <code>/Applications/Paniterm.app/Contents/MacOS/paniterm</code>，可直接加入 PATH 或软链使用。',
+          descWin: '提供 Windows x86_64 安装程序（.exe）与自包含便携归档（.zip，内含 MSVC 运行库），支持原生终端与 WSL 自动发现：',
+          winExtras: '亦提供便携 <code>.zip</code> 归档；命令行传入子命令（如 <code>paniterm.exe --help --json</code>）将附着控制台输出。',
           downloadsHeading: '发行资产与校验',
           allReleases: '全部版本与发行说明',
           ciStatus: '查看 CI 构建结果',
@@ -292,12 +293,12 @@ Expand-Archive paniterm-@LATEST_VERSION@-windows-x86_64.zip -DestinationPath .</
           gpgLabel: 'GPG Fingerprint:',
           repoOptions: 'Pass <code>--repo-only</code> to configure without installing, or <code>--uninstall</code> to remove the repo',
           manualRepoSummary: 'View manual commands for Debian/Ubuntu (apt), Fedora/RHEL (dnf), and openSUSE (zypper)',
-          descPortable: 'No root required. Download and unpack the self-contained Linux x86_64 archive from GitHub Releases:',
-          portableChecksum: 'Verify packages against <code>SHA256SUMS</code> with <code>sha256sum -c --ignore-missing SHA256SUMS</code>. The same binary also provides a headless CLI (<code>./paniterm --help --json</code>).',
-          descMacos: 'Supports Apple Silicon (arm64). Because the archive is unsigned and unnotarized, clear quarantine attributes before launching:',
-          macosExtras: 'The CLI binary lives at <code>Paniterm.app/Contents/MacOS/paniterm</code>.',
-          descWin: 'Self-contained Windows x86_64 portable archive with bundled MSVC runtime and automatic WSL discovery:',
-          winExtras: 'Launch <code>paniterm.exe</code> for the desktop app, or pass CLI subcommands such as <code>paniterm.exe --help --json</code>.',
+          descPortable: 'No root required. Run the standalone AppImage or unpack the self-contained Linux x86_64 archive from GitHub Releases:',
+          portableChecksum: 'Also shipped as <code>.tar.gz</code> with <code>SHA256SUMS</code>. The same binary also provides a headless CLI (<code>--help --json</code>).',
+          descMacos: 'Supports Apple Silicon (arm64) via .dmg disk image. Drag Paniterm.app to Applications, then clear quarantine attributes before first launch:',
+          macosExtras: 'The CLI binary lives at <code>/Applications/Paniterm.app/Contents/MacOS/paniterm</code>.',
+          descWin: 'Available as a Windows x86_64 installer (.exe) and self-contained portable archive (.zip) with bundled MSVC runtime and automatic WSL discovery:',
+          winExtras: 'Also available as a portable <code>.zip</code>; pass CLI subcommands such as <code>paniterm.exe --help --json</code> for console automation.',
           downloadsHeading: 'Release Assets & Checksums',
           allReleases: 'All releases & release notes',
           ciStatus: 'Inspect CI workflows',

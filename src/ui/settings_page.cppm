@@ -161,6 +161,7 @@ export View SettingsDialogContent(
     const ApplicationHandle application = UseApplication();
     const DialogHandle dialogs = UseDialog();
     const ToastHandle toast = UseToast();
+    const TaskScope tasks = UseTaskScope();
     const bool tray_available = application.SystemTray().IsAvailable();
     const ps::AppSettings& cur = settings_state;
 
@@ -169,8 +170,27 @@ export View SettingsDialogContent(
     const State<TextEditingValue> port_input =
         UseState(TextEditingValue::FromText(std::to_string(cur.default_port)));
     const State<TextEditingValue> sftp_input = UseState(TextEditingValue::FromText(cur.default_sftp_dir));
+    const State<TextEditingValue> font_input = UseState(TextEditingValue::FromText(cur.terminal_font_family));
+    const State<bool> custom_font_open = UseState(false);
+    const State<std::vector<ps::TerminalFontChoice>> font_choices =
+        UseState(std::vector<ps::TerminalFontChoice>{});
+    const State<std::string> auto_font_family = UseState(std::string{});
 
-    auto apply_defaults_reset = [settings_state, user_input, port_input, sftp_input, toast] {
+    Lifecycle([tasks, font_choices, auto_font_family] {
+        tasks.Launch([font_choices, auto_font_family]() -> Task<void> {
+            auto discovered = co_await RunWorker([] {
+                return std::pair{
+                    ps::DiscoverTerminalFonts(),
+                    ps::ResolveAutoTerminalFontFamily(),
+                };
+            });
+            font_choices = std::move(discovered.first);
+            auto_font_family = std::move(discovered.second);
+        });
+        return [] {};
+    }, true);
+
+    auto apply_defaults_reset = [settings_state, user_input, port_input, sftp_input, font_input, custom_font_open, toast] {
         const ps::AppSettings defaults;
         settings_state = defaults;
         plog::ConfigureLogging(
@@ -180,6 +200,8 @@ export View SettingsDialogContent(
         user_input = TextEditingValue::FromText(defaults.default_username);
         port_input = TextEditingValue::FromText(std::to_string(defaults.default_port));
         sftp_input = TextEditingValue::FromText(defaults.default_sftp_dir);
+        font_input = TextEditingValue::FromText(defaults.terminal_font_family);
+        custom_font_open = false;
         plog::LogInfo("settings", "Reset application settings to defaults");
         toast.Show(app::strings::toast_settings_reset);
     };
@@ -248,17 +270,118 @@ export View SettingsDialogContent(
                     },
                     IconButtonSize::Toolbar),
             }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center))));
+        const std::vector<ps::TerminalFontChoice>& discovered_fonts = font_choices.Get();
+        const std::string& resolved_auto = auto_font_family.Get();
+        const std::string auto_label = (!resolved_auto.empty() && resolved_auto.find(',') == std::string::npos)
+            ? UseString(StringVariant::Format(app::strings::settings_font_auto_fmt, resolved_auto))
+            : UseString(app::strings::settings_font_auto);
+        const std::string nerd_badge = UseString(app::strings::settings_font_nerd_badge);
+        const std::string custom_font_label = UseString(app::strings::settings_font_custom);
+
+        std::vector<DropdownOption> font_dropdown_options;
+        font_dropdown_options.reserve(discovered_fonts.size() + 2U);
+        font_dropdown_options.push_back(DropdownOption{
+            .key = "font:__auto",
+            .label = auto_label,
+            .icon = IconGlyph::Terminal,
+            .icon_color = !resolved_auto.empty() ? pal.success : colors.on_surface_variant,
+        });
+        std::optional<std::size_t> matched_font_idx;
+        for (std::size_t i = 0; i < discovered_fonts.size(); ++i) {
+            const auto& fc = discovered_fonts[i];
+            if (!cur.terminal_font_family.empty() && cur.terminal_font_family == fc.family) {
+                matched_font_idx = 1U + i;
+            }
+            font_dropdown_options.push_back(DropdownOption{
+                .key = "font:" + fc.family,
+                .label = fc.has_powerline_glyphs ? (fc.family + " · " + nerd_badge) : fc.family,
+                .icon = IconGlyph::Terminal,
+                .icon_color = fc.has_powerline_glyphs ? pal.success : colors.on_surface_variant,
+            });
+        }
+        const std::size_t custom_idx = font_dropdown_options.size();
+        font_dropdown_options.push_back(DropdownOption{
+            .key = "font:__custom",
+            .label = custom_font_label,
+            .icon = IconGlyph::Edit,
+            .icon_color = colors.on_surface_variant,
+        });
+        const std::size_t selected_font_idx = custom_font_open.Get()
+            ? custom_idx
+            : (cur.terminal_font_family.empty() ? 0U : matched_font_idx.value_or(custom_idx));
+        const bool show_custom_font_row =
+            custom_font_open.Get() || (!cur.terminal_font_family.empty() && !matched_font_idx.has_value());
+        const bool active_has_powerline = cur.terminal_font_family.empty()
+            ? !resolved_auto.empty()
+            : (matched_font_idx.has_value() && discovered_fonts[*matched_font_idx - 1U].has_powerline_glyphs);
+
+        appearance_rows.push_back(SettingRow(
+            app::strings::settings_terminal_font_family,
+            DropdownSelect(
+                std::move(font_dropdown_options),
+                selected_font_idx,
+                [settings_state, font_choices, font_input, custom_font_open](std::size_t idx) {
+                    const auto& list = font_choices.Get();
+                    if (idx == 0U) {
+                        custom_font_open = false;
+                        font_input = TextEditingValue::FromText("");
+                        UpdateAndSave(settings_state, [](ps::AppSettings& s) { s.terminal_font_family.clear(); });
+                    } else if (idx <= list.size()) {
+                        const std::string chosen = list[idx - 1U].family;
+                        custom_font_open = false;
+                        font_input = TextEditingValue::FromText(chosen);
+                        UpdateAndSave(settings_state, [chosen](ps::AppSettings& s) { s.terminal_font_family = chosen; });
+                    } else {
+                        custom_font_open = true;
+                    }
+                },
+                app::strings::settings_terminal_font_family,
+                280.0F)
+                .With(is_compact ? Frame{} : Frame{.width = 270.0F})));
+        if (show_custom_font_row) {
+            auto apply_custom_font = [settings_state, font_input, custom_font_open] {
+                const std::string value = font_input.Get().text;
+                UpdateAndSave(settings_state, [value](ps::AppSettings& s) { s.terminal_font_family = value; });
+                custom_font_open = false;
+            };
+            appearance_rows.push_back(
+                Row {
+                    TextField(font_input.Get())
+                        .Variant(TextFieldVariant::Outlined)
+                        .Placeholder(app::strings::settings_font_custom_placeholder)
+                        .OnChanged([font_input](const TextEditingValue& v) {
+                            font_input.Update([&v](TextEditingValue& sv) { sv = v; });
+                        })
+                        .OnSubmitted(apply_custom_font)
+                        .With(Grow(1.0F)),
+                    ActionButton(app::strings::settings_font_apply, apply_custom_font, ActionTone::Secondary),
+                }.With(
+                    Padding(EdgeInsets::Symmetric(14.0F, 8.0F)),
+                    Spacing(8.0F),
+                    CrossAlign(CrossAxisAlignment::Center)));
+        }
         appearance_rows.push_back(
-            Row {
-                StatusDot(pal.success, 7.0F),
-                Text(app::strings::settings_terminal_preview)
-                    .Style({PanitermMonospaceFont(static_cast<float>(cur.terminal_font_size)), colors.on_surface})
-                    .LineLimit(1)
-                    .With(Grow(1.0F)),
+            Column {
+                Row {
+                    StatusDot(pal.success, 7.0F),
+                    Text(app::strings::settings_terminal_preview)
+                        .Style({PanitermMonospaceFont(static_cast<float>(cur.terminal_font_size), cur.terminal_font_family),
+                                colors.on_surface})
+                        .LineLimit(1)
+                        .With(Grow(1.0F)),
+                }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+                Text("\xEE\x82\xB6 user@host \xEE\x82\xB0 ~/paniterm \xEE\x82\xB4")
+                    .Style({PanitermMonospaceFont(static_cast<float>(cur.terminal_font_size), cur.terminal_font_family),
+                            colors.primary})
+                    .LineLimit(1),
+                !active_has_powerline
+                    ? View(Text(app::strings::settings_font_nerd_hint)
+                               .Style({Font::System(11.5F), pal.warning}))
+                    : View{},
             }.With(
                 Padding(EdgeInsets::Symmetric(14.0F, 12.0F)),
-                Spacing(8.0F),
-                CrossAlign(CrossAxisAlignment::Center),
+                Spacing(6.0F),
+                CrossAlign(CrossAxisAlignment::Stretch),
                 Background(pal.terminal_bg)));
 
         std::vector<View> behavior_rows;
@@ -475,7 +598,7 @@ export View SettingsDialogContent(
                 Column {
                     Text(app::strings::settings_about_body)
                         .Style({Font::System(13.0F), colors.on_surface}),
-                    Text("Paniterm v0.2.4  ·  libssh2 " + pssh::Libssh2Version())
+                    Text("Paniterm v0.2.5  ·  libssh2 " + pssh::Libssh2Version())
                         .Style({Font::Monospace(11.5F), colors.on_surface_variant}),
                 }.With(Grow(1.0F), Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)),
             }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(12.0F),

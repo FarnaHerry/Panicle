@@ -87,7 +87,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y binutils dpkg-dev rpm rpm2cpio cpio
 
-      - name: Package and verify deb and rpm
+      - name: Package and verify deb, rpm and AppImage
         if: runner.os == 'Linux'
         run: python3 .github/scripts/package_linux.py --profile release-size
 
@@ -98,6 +98,7 @@ jobs:
           path: |
             dist/paniterm-*-linux-amd64.deb
             dist/paniterm-*-linux-x86_64.rpm
+            dist/paniterm-*-linux-x86_64.AppImage
           if-no-files-found: error
           compression-level: 0
 
@@ -107,5 +108,7 @@ jobs:
           path: |
             dist/paniterm-*-${{ matrix.slug }}.tar.gz
             dist/paniterm-*-${{ matrix.slug }}.zip
+            dist/paniterm-*-${{ matrix.slug }}.exe
+            dist/paniterm-*-${{ matrix.slug }}.dmg
           if-no-files-found: error
           compression-level: 0

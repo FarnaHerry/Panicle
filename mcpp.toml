@@ -1,6 +1,6 @@
 [package]
 name        = "paniterm"
-version     = "0.2.4"
+version     = "0.2.5"
 standard    = "c++23"
 description = "A cross-platform SSH client built with HuxerUI, Lib-Terminal, and mcpp"
 license     = "Apache-2.0"
@@ -21,7 +21,7 @@ mcpplibs.os        = "0.4.9"
 nlohmann.json      = "3.12.0"
 
 [build-dependencies]
-mcpp.plugins = { version = "0.26.1", host-module = true, features = ["dist-deb", "dist-rpm"] }
+mcpp.plugins = { version = "0.26.1", host-module = true, features = ["dist-appimage", "dist-deb", "dist-rpm", "dist-wix"] }
 
 [dev-dependencies]
 mcpplibs.mtest = "0.11.3"

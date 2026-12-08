@@ -3,6 +3,7 @@ export module paniterm.ui.palette;
 import std;
 import mcpplibs.os;
 import huxerui;
+import paniterm.settings;
 
 using namespace huxerui;
 
@@ -24,15 +25,12 @@ export struct PanitermPalette {
     Color accent_violet;
 };
 
-// Linux 上 Pango 支持逗号分隔的字体优先级列表，避免内置 fontconfig 把 monospace 误落入无图标的 CJK 字体
-export Font PanitermMonospaceFont(float size) {
-    if constexpr (mcpplibs::os::is_linux) {
-        return Font::FromFamily(
-            FontFamily::Named(
-                "JetBrainsMono Nerd Font Mono, JetBrainsMono Nerd Font, "
-                "FiraCode Nerd Font Mono, Hack Nerd Font Mono, MesloLGS NF, "
-                "JetBrains Mono, Adwaita Mono, DejaVu Sans Mono, monospace"),
-            size);
+// 根据平台与用户配置解析终端等宽字体：自动模式优先匹配支持 Nerd Font / Powerline 的字体
+export Font PanitermMonospaceFont(float size, std::string_view configured_family = {}) {
+    const std::string resolved =
+        paniterm::session::ResolveTerminalFontFamily(configured_family);
+    if (!resolved.empty()) {
+        return Font::FromFamily(FontFamily::Named(resolved), size);
     }
     return Font::Monospace(size);
 }

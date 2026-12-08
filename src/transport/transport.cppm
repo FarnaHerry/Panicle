@@ -174,6 +174,7 @@ export std::vector<ContainerInfo> DiscoverContainers();
 export std::vector<std::string> DiscoverWslDistros();
 export CommandLaunchSpec BuildContainerExecSpec(const ContainerConfig& config);
 export CommandLaunchSpec BuildWslLaunchSpec(const WslConfig& config);
+export std::string FormatWslCommandLine(const WslConfig& config);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectSerialAsync(SerialConfig config);
@@ -183,5 +184,10 @@ ConnectTcpAsync(TcpConnectOptions options);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectUnixSocketAsync(UnixSocketConfig config);
+
+export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
+ConnectWslAsync(
+    WslConfig config,
+    huxerui::terminal::TerminalSize initial_size = {.columns = 80, .rows = 24});
 
 } // namespace paniterm::transport

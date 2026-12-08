@@ -230,6 +230,7 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
         .theme = ps::ThemePreference::Dark,
         .language = "zh",
         .terminal_font_size = 16,
+        .terminal_font_family = "JetBrainsMono Nerd Font Mono",
         .default_username = "deploy",
         .default_port = 2222,
         .connect_timeout_ms = 15'000,
@@ -244,6 +245,7 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
     const ps::AppSettings clamped = ps::NormalizeAppSettings(ps::AppSettings{
         .language = "fr",
         .terminal_font_size = 4,
+        .terminal_font_family = "  MesloLGS NF \n",
         .default_username = "",
         .default_port = 0,
         .connect_timeout_ms = 500,
@@ -252,11 +254,18 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
     });
     expect(clamped.language.empty());
     expect(eq(clamped.terminal_font_size, 10));
+    expect(eq(clamped.terminal_font_family, std::string("MesloLGS NF")));
     expect(eq(clamped.default_username, std::string("root")));
     expect(eq(clamped.default_port, std::uint16_t{22}));
     expect(eq(clamped.connect_timeout_ms, 2000));
     expect(eq(clamped.default_sftp_dir, std::string(".")));
     expect(eq(clamped.log_max_file_mb, 100));
+
+    expect(eq(ps::ResolveTerminalFontFamily("  Cascadia Code NF "), std::string("Cascadia Code NF")));
+    expect(!ps::DiscoverTerminalFonts().empty());
+#if defined(__linux__)
+    expect(!ps::ResolveTerminalFontFamily("").empty());
+#endif
 
     std::filesystem::remove_all(dir, ec);
 }};

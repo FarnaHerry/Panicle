@@ -463,6 +463,16 @@ UTest container_and_wsl_discovery_parsers{
         });
         expect(eq(wsl_spec.executable, std::string("wsl.exe")));
         expect(wsl_spec.arguments == std::vector<std::string>{"-d", "Ubuntu-24.04", "-u", "farna"});
+
+        expect(eq(
+            pt::FormatWslCommandLine({.distro = "fedora45"}),
+            std::string("wsl.exe -d fedora45")));
+        expect(eq(
+            pt::FormatWslCommandLine({.distro = "Ubuntu-24.04", .login_account = "farna"}),
+            std::string("wsl.exe -d Ubuntu-24.04 -u farna")));
+        expect(eq(
+            pt::FormatWslCommandLine({.distro = "My Distro", .login_account = "dev"}),
+            std::string("wsl.exe -d \"My Distro\" -u dev")));
     }};
 
 UTest unix_socket_config_and_loopback{
@@ -733,5 +743,30 @@ UTest stream_local_echo_and_peer_disconnect_write{
         asio::error_code close_ec;
         acceptor.close(close_ec);
         srv_thread.join();
+        expect(eq(err, std::string{}));
+    }};
+
+UTest wsl_connect_validation_and_platform{
+    "ConnectWslAsync validates config and reports platform support", [] {
+        const std::string err = RunAsyncInHeadlessApp([]() -> huxerui::Task<std::string> {
+            auto empty_res = co_await pt::ConnectWslAsync({.distro = ""});
+            if (empty_res.Succeeded() ||
+                empty_res.Error().code != ht::TerminalErrorCode::InvalidConfiguration) {
+                co_return "expected InvalidConfiguration for empty distro";
+            }
+            auto ctrl_res = co_await pt::ConnectWslAsync({.distro = "fedora45\nwhoami"});
+            if (ctrl_res.Succeeded() ||
+                ctrl_res.Error().code != ht::TerminalErrorCode::InvalidConfiguration) {
+                co_return "expected InvalidConfiguration for control char";
+            }
+#if !defined(_WIN32)
+            auto non_win = co_await pt::ConnectWslAsync({.distro = "fedora45"});
+            if (non_win.Succeeded() ||
+                non_win.Error().code != ht::TerminalErrorCode::Unsupported) {
+                co_return "expected Unsupported on non-Windows";
+            }
+#endif
+            co_return "";
+        });
         expect(eq(err, std::string{}));
     }};

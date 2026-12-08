@@ -6,6 +6,7 @@
 import std;
 import mcpp;
 import huxerui.rules;
+import mcpp.dist.appimage;
 import mcpp.dist.deb;
 import mcpp.dist.rpm;
 
@@ -147,6 +148,23 @@ int main() {
             }
         }
         return mcpp::dist::linux_package::submit(plan) ? 0 : 1;
+    }
+    if (format == "appimage") {
+        const char* stage = mcpp::pack_stage_dir();
+        if (stage == nullptr || *stage == '\0') return 0;
+        if (::setenv("MCPP_PACK_FORMAT", "", 1) != 0) return 1;
+        const bool configured = huxerui::rules::configure({ .resources = "resources" });
+        if (::setenv("MCPP_PACK_FORMAT", format.c_str(), 1) != 0 || !configured) return 1;
+        (void)std::fflush(nullptr);
+        if (std::system("cd \"$MCPP_MANIFEST_DIR\" && python3 .github/scripts/package_linux.py --prepare-appimage-stage") != 0)
+            return 1;
+        mcpp::dist::appimage::options image;
+        image.target     = "paniterm";
+        image.app_name   = "Paniterm";
+        image.categories = {"Network", "System", "TerminalEmulator"};
+        image.terminal   = false;
+        image.icon       = std::string(mcpp::manifest_dir()) + "/platform/linux/package/paniterm.svg";
+        return mcpp::dist::appimage::generate(image) ? 0 : 1;
     }
 #endif
 #if defined(__APPLE__)

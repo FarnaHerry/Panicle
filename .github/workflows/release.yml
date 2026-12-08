@@ -88,10 +88,12 @@ jobs:
           version = os.environ['RELEASE_VERSION']
           expected = {
               f'paniterm-{version}-linux-x86_64.tar.gz',
+              f'paniterm-{version}-linux-x86_64.AppImage',
               f'paniterm-{version}-linux-amd64.deb',
               f'paniterm-{version}-linux-x86_64.rpm',
               f'paniterm-{version}-windows-x86_64.zip',
-              f'paniterm-{version}-macos-arm64.tar.gz',
+              f'paniterm-{version}-windows-x86_64.exe',
+              f'paniterm-{version}-macos-arm64.dmg',
           }
           directory = Path('dist')
           actual = {path.name for path in directory.iterdir()}
