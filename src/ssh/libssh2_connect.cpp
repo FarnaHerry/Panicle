@@ -47,30 +47,17 @@ JumpHopConfig ToHopConfig(const HostConfig& cfg) {
     };
 }
 
+// 仅收集握手及主机密钥校验所需字段，避免把认证秘密复制到异步握手任务
 JumpHopConfig StripHopSecretsForHandshake(const JumpHopConfig& cfg) {
-    JumpHopConfig copy = cfg;
-    copy.password.clear();
-    copy.passphrase.clear();
-    return copy;
+    return {.host = cfg.host, .port = cfg.port, .username = cfg.username,
+            .known_hosts_path = cfg.known_hosts_path, .strict_host_key = cfg.strict_host_key,
+            .persist_trusted_host_key = cfg.persist_trusted_host_key, .connect_timeout_ms = cfg.connect_timeout_ms};
 }
 
 void ClearHopSecrets(JumpHopConfig& cfg) noexcept {
     SecureClearString(cfg.password);
     SecureClearString(cfg.passphrase);
 }
-
-void ClearHostSecrets(HostConfig& cfg) noexcept {
-    SecureClearString(cfg.password);
-    SecureClearString(cfg.passphrase);
-    for (auto& hop : cfg.jump_hosts) {
-        ClearHopSecrets(hop);
-    }
-}
-
-struct HostSecretGuard {
-    HostConfig& ref;
-    ~HostSecretGuard() { ClearHostSecrets(ref); }
-};
 
 ValidationResult ValidateEndpointFields(
     std::string_view host, std::uint16_t port, std::string_view username, std::string_view label) {
@@ -838,6 +825,13 @@ EstablishAuthenticatedStateAsync(HostConfig config, HostKeyConfirmFn on_host_key
 
 } // namespace detail
 
+// 清除一次 SSH 连接中所有认证字段，保留可供标签页重用的端点配置
+void ClearHostSecrets(HostConfig& cfg) noexcept {
+    SecureClearString(cfg.password);
+    SecureClearString(cfg.passphrase);
+    for (auto& hop : cfg.jump_hosts) detail::ClearHopSecrets(hop);
+}
+
 ValidationResult ValidateHostConfig(const HostConfig& config) {
     if (const auto res = detail::ValidateEndpointFields(config.host, config.port, config.username, {}); !res.ok) {
         return res;
@@ -854,7 +848,7 @@ ValidationResult ValidateHostConfig(const HostConfig& config) {
 huxerui::Task<huxerui::terminal::TerminalResult<ConnectResult>>
 ConnectSshAsync(ConnectOptions options) {
     using Return = huxerui::terminal::TerminalResult<ConnectResult>;
-    detail::HostSecretGuard secret_guard{options.config};
+    HostSecretGuard secret_guard{options.config};
 
     HostConfig handshake_cfg = options.config;
     // 握手阶段不需要目标机密码/口令，仅保留跳板机凭据，避免冗余拷贝
@@ -911,7 +905,7 @@ ConnectSshAsync(ConnectOptions options) {
 huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
 ExecSshCommandAsync(SshExecOptions options) {
     using Return = huxerui::terminal::TerminalResult<SshExecResult>;
-    detail::HostSecretGuard secret_guard{options.config};
+    HostSecretGuard secret_guard{options.config};
 
     if (options.command.empty()) {
         co_return Return::Failure({
@@ -941,7 +935,7 @@ ExecSshCommandAsync(SshExecOptions options) {
                 [state, cfg = std::move(cfg), cmd = std::move(cmd), persist_hk, timeout_ms,
                  done = std::move(done)]() mutable -> asio::awaitable<void> {
                     auto hop = detail::ToHopConfig(cfg);
-                    detail::ClearHostSecrets(cfg);
+                    ClearHostSecrets(cfg);
                     if (std::string auth_err = co_await detail::AuthenticateCurrentSession(
                             state, std::move(hop), persist_hk);
                         !auth_err.empty()) {

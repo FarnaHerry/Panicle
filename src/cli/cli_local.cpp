@@ -5,6 +5,7 @@ import nlohmann.json;
 import mcpplibs.os;
 import paniterm.ssh;
 import paniterm.hosts;
+import paniterm.credentials;
 import paniterm.transport;
 
 namespace paniterm::cli::detail {
@@ -62,16 +63,6 @@ int EmitError(
         WriteErr(io, std::string("error [") + std::string(code) + "]: " + std::string(message) + "\n");
     }
     return 1;
-}
-
-const ps::SavedHost* FindSavedHost(const std::vector<ps::SavedHost>& hosts, std::string_view key) {
-    if (const auto it = std::ranges::find(hosts, key, &ps::SavedHost::id); it != hosts.end()) {
-        return &*it;
-    }
-    for (const auto& h : hosts) {
-        if (h.name == key) return &h;
-    }
-    return nullptr;
 }
 
 nlohmann::json HostToJson(const ps::SavedHost& h) {
@@ -204,6 +195,7 @@ int HandleVersionCommand(const CliIo& io, CliFormat fmt) {
     return 0;
 }
 
+// 管理会话元数据，先保存移除会话后的清单，再删凭据，删密失败时尝试恢复原清单
 int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, CliFormat fmt) {
     if (args.empty()) return EmitError(io, fmt, "invalid_args", "Usage: paniterm host <list|show|remove>");
     const std::string_view sub = args[0];
@@ -262,10 +254,8 @@ int HandleHostCommand(std::span<const std::string_view> args, const CliIo& io, C
         const auto* h = FindSavedHost(hosts, pos[0]);
         if (!h) return EmitError(io, fmt, "not_found", "Host not found: " + std::string(pos[0]));
         const std::string removed_id = h->id;
-        std::erase_if(hosts, [&](const ps::SavedHost& item) { return item.id == removed_id; });
-        if (!ps::SaveHostsToFile(hosts, hosts_file)) {
-            return EmitError(io, fmt, "io_error", "Failed to save hosts file");
-        }
+        auto remaining = ps::RemoveSavedHost(hosts, removed_id, hosts_file);
+        if (!remaining) return EmitError(io, fmt, "io_error", remaining.error());
         if (fmt == CliFormat::Json) return EmitJsonOk(io, {{"removed_id", removed_id}});
         WriteOut(io, "Removed " + removed_id + "\n");
         return 0;

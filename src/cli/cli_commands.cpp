@@ -97,141 +97,6 @@ int EmitError(
     return exit_code;
 }
 
-const ps::SavedHost* FindSavedHost(const std::vector<ps::SavedHost>& hosts, std::string_view key) {
-    if (const auto it = std::ranges::find(hosts, key, &ps::SavedHost::id); it != hosts.end()) {
-        return &*it;
-    }
-    for (const auto& h : hosts) {
-        if (h.name == key) return &h;
-    }
-    return nullptr;
-}
-
-struct CommonSshFlags {
-    CliFormat fmt = CliFormat::Text;
-    std::optional<std::filesystem::path> hosts_file;
-    std::optional<std::filesystem::path> known_hosts;
-    std::optional<std::string> user;
-    std::optional<std::uint16_t> port;
-    std::optional<std::string> key_path;
-    std::optional<std::string> password_env;
-    std::optional<std::string> passphrase_env;
-    std::optional<std::string> jump_host_id;
-    std::optional<int> timeout_ms;
-    HostKeyPolicy host_key_policy = HostKeyPolicy::Strict;
-    std::optional<std::string> trust_fingerprint;
-};
-
-struct SshTargetResolution {
-    bool ok = false;
-    std::string error_code = "invalid_args";
-    std::string error_message;
-    pssh::HostConfig config;
-};
-
-SshTargetResolution ResolveSshConfig(
-    std::string_view target,
-    const CommonSshFlags& flags,
-    const ps::AppSettings& settings) {
-    SshTargetResolution res;
-    const auto hpath = flags.hosts_file.value_or(ps::DefaultHostsFilePath());
-    const auto all_hosts = ps::LoadSavedHosts(hpath);
-    const ParsedTarget parsed = ParseTargetSpec(target);
-
-    pssh::HostConfig cfg;
-    cfg.connect_timeout_ms = flags.timeout_ms.value_or(settings.connect_timeout_ms);
-    // --host-key accept 为临时放行，不写入 known_hosts 防止篡改或污染本机信任库
-    cfg.persist_trusted_host_key = (flags.host_key_policy != HostKeyPolicy::Accept);
-    if (flags.known_hosts.has_value()) cfg.known_hosts_path = *flags.known_hosts;
-
-    std::string self_id;
-    std::string jump_id = flags.jump_host_id.value_or(std::string{});
-
-    if (parsed.scheme == TargetScheme::Ssh) {
-        cfg.host = parsed.host;
-        cfg.port = parsed.port == 0 ? settings.default_port : parsed.port;
-        cfg.username = parsed.user.empty() ? settings.default_username : parsed.user;
-    } else if (parsed.scheme == TargetScheme::SavedOrHost) {
-        if (const ps::SavedHost* saved = FindSavedHost(all_hosts, target)) {
-            if (saved->protocol != ps::SessionProtocol::Ssh && saved->protocol != ps::SessionProtocol::Sftp) {
-                res.error_code = "protocol_mismatch";
-                res.error_message = "Saved session '" + std::string(target) + "' is not an SSH/SFTP host";
-                return res;
-            }
-            self_id = saved->id;
-            cfg.host = saved->host;
-            cfg.port = saved->port;
-            cfg.username = saved->username;
-            cfg.auth = saved->auth;
-            cfg.private_key_path = saved->private_key_path;
-            if (jump_id.empty()) jump_id = saved->jump_host_id;
-        } else {
-            cfg.host = std::string(target);
-            cfg.port = settings.default_port;
-            cfg.username = settings.default_username;
-        }
-    } else {
-        res.error_code = "invalid_target";
-        res.error_message = "Expected SSH target (saved host, user@host[:port], or ssh://...)";
-        return res;
-    }
-
-    if (flags.user.has_value()) cfg.username = *flags.user;
-    if (flags.port.has_value()) cfg.port = *flags.port;
-    if (flags.key_path.has_value()) {
-        cfg.private_key_path = *flags.key_path;
-        cfg.auth = pssh::AuthMethod::PublicKey;
-    }
-    if (flags.password_env.has_value()) {
-        const auto pw = ReadEnvVar(*flags.password_env);
-        if (!pw.has_value()) {
-            res.error_code = "missing_env";
-            res.error_message = "Environment variable not set: " + *flags.password_env;
-            return res;
-        }
-        cfg.password = *pw;
-    }
-    if (flags.passphrase_env.has_value()) {
-        const auto pp = ReadEnvVar(*flags.passphrase_env);
-        if (!pp.has_value()) {
-            res.error_code = "missing_env";
-            res.error_message = "Environment variable not set: " + *flags.passphrase_env;
-            return res;
-        }
-        cfg.passphrase = *pp;
-    }
-
-    if (!jump_id.empty()) {
-        const auto jres = ps::ResolveJumpChain(all_hosts, jump_id, self_id);
-        if (!jres.ok) {
-            res.error_code = "invalid_jump_host";
-            res.error_message = jres.error;
-            return res;
-        }
-        for (const auto& hop : jres.hops) {
-            cfg.jump_hosts.push_back(pssh::JumpHopConfig{
-                .host = hop.host,
-                .port = hop.port,
-                .username = hop.username,
-                .auth = hop.auth,
-                .private_key_path = hop.private_key_path,
-                .known_hosts_path = cfg.known_hosts_path,
-                .persist_trusted_host_key = cfg.persist_trusted_host_key,
-                .connect_timeout_ms = cfg.connect_timeout_ms,
-            });
-        }
-    }
-
-    if (const auto valid = pssh::ValidateHostConfig(cfg); !valid.ok) {
-        res.error_code = "invalid_config";
-        res.error_message = valid.error;
-        return res;
-    }
-    res.ok = true;
-    res.config = std::move(cfg);
-    return res;
-}
-
 struct HostKeyAudit {
     std::optional<pssh::HostKeyChallenge> rejected_challenge;
 };
@@ -317,7 +182,7 @@ bool ConsumeCommonSshFlag(
         }
         return true;
     }
-    if ((allow_short_flags && a == "-i") || a == "--key") {
+    if ((allow_short_flags && a == "-i") || a == "--key" || a == "--key-path") {
         if (const auto v = need_next(a)) flags.key_path = std::string(*v);
         return true;
     }
@@ -381,7 +246,8 @@ int HandleExecCommand(std::span<const std::string_view> args, const CliIo& io, C
         return EmitError(io, flags.fmt, "invalid_args", "Usage: paniterm exec <target> <command>");
     }
     const auto settings = ps::LoadAppSettings();
-    const auto target = ResolveSshConfig(pos[0], flags, settings);
+    auto target = ResolveSshConfig(pos[0], flags, settings);
+    pssh::HostSecretGuard cleanup{target.config};
     if (!target.ok) return EmitError(io, flags.fmt, target.error_code, target.error_message);
 
     std::string cmd;
@@ -391,7 +257,7 @@ int HandleExecCommand(std::span<const std::string_view> args, const CliIo& io, C
     }
 
     auto audit = std::make_shared<HostKeyAudit>();
-    return RunCliTaskSync([&, cfg = target.config, cmd = std::move(cmd)](const huxerui::TaskScope&) mutable -> huxerui::Task<int> {
+    return RunCliTaskSync([&, cfg = std::move(target.config), cmd = std::move(cmd)](const huxerui::TaskScope&) mutable -> huxerui::Task<int> {
         auto res = co_await pssh::ExecSshCommandAsync({
             .config = std::move(cfg),
             .command = std::move(cmd),
@@ -452,6 +318,7 @@ int HandleSftpCommand(std::span<const std::string_view> args, const CliIo& io, C
 
     const auto settings = ps::LoadAppSettings();
     auto target = ResolveSshConfig(pos[0], flags, settings);
+    pssh::HostSecretGuard cleanup{target.config};
     if (!target.ok) return EmitError(io, flags.fmt, target.error_code, target.error_message);
     target.config.open_terminal_channel = false;
 
@@ -848,6 +715,7 @@ int HandleTunnelCommand(std::span<const std::string_view> args, const CliIo& io,
 
     const auto settings = ps::LoadAppSettings();
     auto target = ResolveSshConfig(pos[0], flags, settings);
+    pssh::HostSecretGuard cleanup{target.config};
     if (!target.ok) return EmitError(io, flags.fmt, target.error_code, target.error_message);
     target.config.open_terminal_channel = false;
 

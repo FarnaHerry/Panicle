@@ -398,6 +398,15 @@ void Logger::SetMaxFileBytes(std::uintmax_t max_bytes) noexcept {
     impl_->max_file_bytes.store(max_bytes, std::memory_order_release);
 }
 
+// 取得包含动态级别和轮转阈值的完整快照，便于恢复临时日志设置
+LogConfig Logger::Configuration() const {
+    std::lock_guard lock(impl_->mutex);
+    auto config = impl_->config;
+    config.min_level = MinLevel();
+    config.max_file_bytes = MaxFileBytes();
+    return config;
+}
+
 LogLevel Logger::MinLevel() const noexcept {
     return impl_->min_level.load(std::memory_order_acquire);
 }

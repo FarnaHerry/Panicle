@@ -101,6 +101,7 @@ export QuickConnectForm FormFromSystemSsh(
     };
 }
 
+// 展示系统 SSH 配置，交由工作区保存所选条目并反馈结果
 [[huxerui::composable]]
 export View SystemSshSection(
     ps::SystemSshDiscovery discovery,
@@ -136,10 +137,9 @@ export View SystemSshSection(
                 on_connect(BuildConnectRequestFromSystemSsh(entry, default_username, open_sftp));
             }
         };
-        auto save_session = [entry, default_username, on_save_host, toast] {
+        auto save_session = [entry, default_username, on_save_host] {
             if (on_save_host) {
                 on_save_host(BuildSavedHostFromSystemSsh(entry, default_username));
-                toast.Show(app::strings::toast_host_saved);
             }
         };
         auto edit_session = [entry, default_username, on_edit_and_connect] {

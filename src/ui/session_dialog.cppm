@@ -7,6 +7,7 @@ import app.resources;
 import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
+import paniterm.credentials;
 import paniterm.transport;
 import paniterm.ui.connect;
 import paniterm.ui.connect_types;
@@ -122,14 +123,15 @@ std::vector<ProtoChoice> VisibleProtoChoices(ps::SessionProtocol current_proto) 
     return choices;
 }
 
+// 编辑多协议会话，提交保存时独立传递主机信息与凭据选择
 [[huxerui::composable]]
 View SessionDialogContent(
     DialogContext ctx,
     bool is_edit,
-    QuickConnectForm initial_form,
+    State<QuickConnectForm> form_state,
     State<std::vector<ps::SavedHost>> saved_hosts,
     std::function<void(ConnectRequest)> on_connect,
-    std::function<void(ps::SavedHost)> on_save_host,
+    std::function<bool(const SavedSessionSubmission&)> on_save_host,
     std::function<void(std::function<void(std::string)>)> on_pick_key) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
@@ -138,7 +140,14 @@ View SessionDialogContent(
     const TaskScope tasks = UseTaskScope();
     const ToastHandle toast = UseToast();
     const std::shared_ptr<FilePicker> picker = UseService<FilePicker>();
-    const State<QuickConnectForm> form_state = UseState(std::move(initial_form));
+    Lifecycle([form_state] {
+        return [form_state] {
+            form_state.Update([](QuickConnectForm& f) {
+                pssh::SecureClearString(f.password.text);
+                pssh::SecureClearString(f.passphrase.text);
+            });
+        };
+    });
     const State<bool> show_required_error = UseState(false);
     const State<std::vector<pt::SerialPortInfo>> serial_ports = UseState(std::vector<pt::SerialPortInfo>{});
     const State<std::vector<pt::ContainerInfo>> containers = UseState(std::vector<pt::ContainerInfo>{});
@@ -269,19 +278,26 @@ View SessionDialogContent(
         ? View(Column {user_field, name_field}.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)))
         : View(Row {std::move(user_field).With(Grow(1.0F)), std::move(name_field).With(Grow(1.0F))}.With(Spacing(8.0F)));
 
+    const bool show_saved = form.remember_credentials && SameSavedEndpoint(form);
     View password_field = TextField(form.password)
-        .Placeholder(app::strings::field_password)
+        .Placeholder(show_saved && (form.has_saved_password || form.saved_secret_unreadable)
+                         ? app::strings::field_password_saved : app::strings::field_password)
         .Variant(TextFieldVariant::Outlined)
         .Secure(true)
         .OnChanged([form_state](const TextEditingValue& v) {
-            form_state.Update([v](QuickConnectForm& f) { f.password = v; });
+            form_state.Update([&v](QuickConnectForm& f) {
+                f.password = v;
+            });
         });
     View passphrase_field = TextField(form.passphrase)
-        .Placeholder(app::strings::field_passphrase)
+        .Placeholder(show_saved && form.has_saved_passphrase && form.original_host->private_key_path == form.private_key_path.text
+                         ? app::strings::field_passphrase_saved : app::strings::field_passphrase)
         .Variant(TextFieldVariant::Outlined)
         .Secure(true)
         .OnChanged([form_state](const TextEditingValue& v) {
-            form_state.Update([v](QuickConnectForm& f) { f.passphrase = v; });
+            form_state.Update([&v](QuickConnectForm& f) {
+                f.passphrase = v;
+            });
         });
     View secrets_row = is_compact
         ? View(Column {password_field, passphrase_field}.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)))
@@ -368,6 +384,12 @@ View SessionDialogContent(
                 IconButtonSize::Field),
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         std::move(secrets_row),
+        Switch(app::strings::field_remember_credentials, form.remember_credentials)
+            .OnChanged([form_state](bool on) {
+                form_state.Update([on](QuickConnectForm& f) {
+                    f.remember_credentials = on;
+                });
+            }),
         Divider().With(Padding(EdgeInsets::Symmetric(0.0F, 4.0F))),
         FormSectionHeader(app::strings::session_section_advanced),
         std::move(group_sftp_row),
@@ -860,23 +882,25 @@ View SessionDialogContent(
             ActionButton(app::strings::action_cancel, [ctx] { (void)ctx.Dismiss(); }, ActionTone::Ghost),
             ActionButton(
                 app::strings::action_save_host,
-                [ctx, form_state, show_required_error, on_save_host, toast] {
-                    const QuickConnectForm f = form_state.Get();
+                [ctx, form_state, show_required_error, on_save_host] {
+                    const QuickConnectForm& f = form_state.Get();
                     if (!ValidateDialogForm(f)) {
                         show_required_error = true;
                         return;
                     }
-                    ps::SavedHost saved = BuildSavedHost(f);
-                    plog::LogInfo("hosts", "Saved session: " + saved.name);
-                    if (on_save_host) on_save_host(std::move(saved));
-                    toast.Show(app::strings::toast_host_saved);
-                    (void)ctx.Dismiss();
+                    auto submission = BuildSessionSubmission(f);
+                    const bool saved = on_save_host && on_save_host(submission);
+                    ps::SecureClearHostSecret(submission.secret);
+                    if (saved) (void)ctx.Dismiss();
+                    else form_state.Update([&](QuickConnectForm& draft) {
+                        draft.editing_host_id = submission.host.id;
+                    });
                 },
                 ActionTone::Secondary),
             ActionButton(
                 app::strings::action_ssh_connect,
                 [ctx, form_state, saved_hosts, show_required_error, on_connect] {
-                    const QuickConnectForm f = form_state.Get();
+                    const QuickConnectForm& f = form_state.Get();
                     if (!ValidateDialogForm(f)) {
                         show_required_error = true;
                         return;
@@ -890,25 +914,25 @@ View SessionDialogContent(
         590.0F);
 }
 
+// 打开会话表单，持久化失败时保留输入以便重试
 export void ShowSessionDialog(
     const DialogHandle& dialogs,
     QuickConnectForm initial_form,
     bool is_edit,
     State<std::vector<ps::SavedHost>> saved_hosts,
     std::function<void(ConnectRequest)> on_connect,
-    std::function<void(ps::SavedHost)> on_save_host,
+    std::function<bool(const SavedSessionSubmission&)> on_save_host,
     std::function<void(std::function<void(std::string)>)> on_pick_key) {
+    const State<QuickConnectForm> form_state(std::move(initial_form));
     dialogs.Show(
-        [is_edit,
-         initial_form = std::move(initial_form),
-         saved_hosts,
+        [is_edit, form_state, saved_hosts,
          on_connect = std::move(on_connect),
          on_save_host = std::move(on_save_host),
          on_pick_key = std::move(on_pick_key)](DialogContext ctx) -> View {
             return SessionDialogContent(
                 ctx,
                 is_edit,
-                initial_form,
+                form_state,
                 saved_hosts,
                 on_connect,
                 on_save_host,
@@ -917,12 +941,13 @@ export void ShowSessionDialog(
         DialogOptions{.dismiss_on_outside_press = false});
 }
 
+// 以会话配置和凭据占位提示初始化编辑弹窗
 export void ShowEditSessionDialog(
     const DialogHandle& dialogs,
     const ps::SavedHost& host,
     State<std::vector<ps::SavedHost>> saved_hosts,
     std::function<void(ConnectRequest)> on_connect,
-    std::function<void(ps::SavedHost)> on_save_host,
+    std::function<bool(const SavedSessionSubmission&)> on_save_host,
     std::function<void(std::function<void(std::string)>)> on_pick_key) {
     ShowSessionDialog(
         dialogs,
