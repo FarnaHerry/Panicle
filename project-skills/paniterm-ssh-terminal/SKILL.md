@@ -8,7 +8,7 @@ description: 开发或修改 Paniterm 的 libssh2 会话、非阻塞 I/O、Termi
 ## 模块与 C 头文件隔离
 
 - 公共类型与抽象接口放在 `src/ssh/session.cppm`（`export module paniterm.ssh;`），保持纯 C++23 模块，不暴露 `LIBSSH2_SESSION*`、`LIBSSH2_CHANNEL*` 或平台 socket 宏。
-- 所有 `#include <libssh2.h>`、`#include <libssh2_sftp.h>`、`#include <mbedtls/*.h>` 及操作系统 socket 头文件严格隔离在 `src/ssh/libssh2_*.cpp` 顶部的 `module;` 全局模块片段中；共享状态定义在纯 C++23 模块 `src/ssh/state.cppm` 中。
+- 所有 `#include <libssh2.h>`、`#include <libssh2_sftp.h>` 及操作系统 socket 头文件严格隔离在 `src/ssh/libssh2_*.cpp` 顶部的 `module;` 全局模块片段中。`mbedtls` 头文件隔离在 `src/ssh/libssh2_*.cpp` 和 `src/session/credentials.cpp` 的全局模块片段中。共享状态定义在纯 C++23 模块 `src/ssh/state.cppm` 中。
 
 ## TerminalBackend 契约（huxerui::terminal）
 

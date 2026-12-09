@@ -8,6 +8,7 @@ import app.resources;
 import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
+import paniterm.credentials;
 import paniterm.settings;
 import paniterm.transport;
 import paniterm.workspace;
@@ -103,13 +104,9 @@ void StoreTabCancelHandle(State<ps::WorkspaceTabs> tabs, ps::TabId id, TaskHandl
     }
 }
 
+// 构建可常驻标签页的脱敏配置
 pssh::HostConfig StripSshSecrets(pssh::HostConfig cfg) {
-    pssh::SecureClearString(cfg.password);
-    pssh::SecureClearString(cfg.passphrase);
-    for (auto& hop : cfg.jump_hosts) {
-        pssh::SecureClearString(hop.password);
-        pssh::SecureClearString(hop.passphrase);
-    }
+    pssh::ClearHostSecrets(cfg);
     return cfg;
 }
 
@@ -485,6 +482,7 @@ ps::SessionProtocol ProtocolForTcpKind(ps::SessionKind kind) noexcept {
     return ps::SessionProtocol::Telnet;
 }
 
+// 启动对应协议的标签，SSH 元数据只保存标识、使用标志及脱敏配置
 export void OpenSshRequestTab(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
@@ -575,12 +573,18 @@ export void OpenSshRequestTab(
         ? (is_sftp_only ? std::string("SFTP") : std::string("SSH"))
         : (req.config.username + "@" + req.config.host);
 
+    const bool used_password = !req.config.password.empty();
+    const bool used_passphrase = !req.config.passphrase.empty();
     if (!req.jump_error.empty()) {
         plog::LogError("ssh", "Jump chain resolution failed for " + label + ": " + req.jump_error);
         ps::WorkspaceTabs next = tabs;
         const ps::TabId id = next.AppendTab(
             tab_kind, label, false, StripSshSecrets(std::move(req.config)), std::move(req.default_remote_dir));
         if (auto* tab = next.Find(id)) {
+            tab->saved_host_id = std::move(req.saved_host_id);
+            tab->unresolved_jump_host_id = std::move(req.unresolved_jump_host_id);
+            tab->ssh_used_password = used_password;
+            tab->ssh_used_passphrase = used_passphrase;
             tab->error = std::move(req.jump_error);
         }
         tabs = std::move(next);
@@ -588,12 +592,15 @@ export void OpenSshRequestTab(
     }
 
     // 标签页元数据不常驻明文密码或私钥口令，仅保留非敏感标志并在本次连接后剥离
-    const bool used_password = !req.config.password.empty();
-    const bool used_passphrase = !req.config.passphrase.empty();
     ps::WorkspaceTabs next = tabs;
     const ps::TabId id = next.AppendTab(
         tab_kind, label, true, StripSshSecrets(req.config), std::move(req.default_remote_dir));
     if (auto* tab = next.Find(id)) {
+        tab->saved_host_id = std::move(req.saved_host_id);
+        tab->ssh_jump_host_ids = std::move(req.ssh_jump_host_ids);
+        for (const auto& hop : req.config.jump_hosts) {
+            tab->ssh_jump_secret_usage.push_back({!hop.password.empty(), !hop.passphrase.empty()});
+        }
         tab->ssh_used_password = used_password;
         tab->ssh_used_passphrase = used_passphrase;
     }
@@ -615,6 +622,48 @@ export std::vector<ps::RemovedTabEntry> CloseTab(State<ps::WorkspaceTabs> tabs, 
     return closed_ids;
 }
 
+// 用标签快照中的实际端点直接认证密文，目标与各跳板独立取密
+export void RestoreTabCredentials(const ps::SessionTab& tab, pssh::HostConfig& cfg,
+                                  const std::filesystem::path& credentials_path = ps::DefaultCredentialsFilePath()) {
+    auto restore = [&](const std::string& id, auto& endpoint) {
+        ps::FillSavedCredentials({id, endpoint.host, endpoint.port, endpoint.username},
+                                 endpoint.password, endpoint.passphrase, credentials_path);
+    };
+    restore(tab.saved_host_id, cfg);
+    for (std::size_t i = 0; i < tab.ssh_jump_host_ids.size() && i < cfg.jump_hosts.size(); ++i)
+        restore(tab.ssh_jump_host_ids[i], cfg.jump_hosts[i]);
+}
+
+// 重试曾解析失败的跳板链，失败时保留 SSH 错误页，成功后记下实际跳板
+bool RetryUnresolvedJumps(State<ps::WorkspaceTabs> tabs, ps::TabId id, pssh::HostConfig& cfg) {
+    const auto* tab = tabs.Get().Find(id);
+    if (tab->unresolved_jump_host_id.empty()) return true;
+    ConnectRequest req;
+    const auto target_id = tab->saved_host_id.empty()
+        ? ps::MakeHostId(cfg.host, cfg.port, cfg.username) : tab->saved_host_id;
+    ResolveRequestJumps(req, ps::LoadSavedHosts(), tab->unresolved_jump_host_id, target_id);
+    const bool ok = req.jump_error.empty();
+    tabs.Update([&](ps::WorkspaceTabs& w) {
+        auto* current = w.Find(id);
+        if (!ok) {
+            current->connecting = false;
+            current->error = std::move(req.jump_error);
+            return;
+        }
+        cfg.jump_hosts = std::move(req.config.jump_hosts);
+        current->ssh_jump_host_ids = std::move(req.ssh_jump_host_ids);
+        current->ssh_jump_secret_usage.clear();
+        for (auto& hop : cfg.jump_hosts) {
+            hop.connect_timeout_ms = cfg.connect_timeout_ms;
+            current->ssh_jump_secret_usage.push_back({!hop.password.empty(), !hop.passphrase.empty()});
+        }
+        current->ssh_config = StripSshSecrets(cfg);
+        current->unresolved_jump_host_id.clear();
+    });
+    return ok;
+}
+
+// 收集目标和各跳板缺少的认证字段，依连接顺序逐个询问
 void LaunchSshWithSecretPromptIfNeeded(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
@@ -627,23 +676,45 @@ void LaunchSshWithSecretPromptIfNeeded(
     bool used_password,
     bool used_passphrase,
     bool remove_on_cancel) {
-    const bool needs_password =
-        (cfg.auth == pssh::AuthMethod::Password ||
-         cfg.auth == pssh::AuthMethod::KeyboardInteractive ||
-         used_password) &&
-        cfg.password.empty();
-    const bool needs_passphrase = !needs_password && used_passphrase && cfg.passphrase.empty();
-    if (!needs_password && !needs_passphrase) {
+    pssh::HostSecretGuard cleanup{cfg};
+    if (!RetryUnresolvedJumps(tabs, id, cfg)) return;
+    struct MissingField {
+        std::size_t endpoint;
+        bool passphrase;
+    };
+    std::vector<MissingField> missing;
+    auto check = [&](const auto& endpoint, std::size_t index, ps::SshSecretUsage used) {
+        if (endpoint.password.empty() && (used.password || endpoint.auth == pssh::AuthMethod::Password ||
+                                          endpoint.auth == pssh::AuthMethod::KeyboardInteractive))
+            missing.push_back({index, false});
+        if (used.passphrase && endpoint.passphrase.empty()) missing.push_back({index, true});
+    };
+    const auto& usage = tabs.Get().Find(id)->ssh_jump_secret_usage;
+    for (std::size_t i = 0; i < cfg.jump_hosts.size(); ++i) {
+        check(cfg.jump_hosts[i], i, usage.at(i));
+    }
+    check(cfg, cfg.jump_hosts.size(), {used_password, used_passphrase});
+    if (missing.empty()) {
         LaunchSshConnect(
             tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(cfg));
         return;
     }
-    const std::string label = cfg.username + "@" + cfg.host + ":" + std::to_string(cfg.port);
     TaskHandle handle = tasks.Launch(
         [tabs, tasks, app_tasks, dialogs, toast, on_tunnels_changed = std::move(on_tunnels_changed),
-         id, label, cfg = std::move(cfg), needs_passphrase, remove_on_cancel]() mutable -> Task<void> {
-            const auto secret = co_await PromptPasswordAsync(dialogs, label);
-            if (!secret.has_value() || tabs.Get().Find(id) == nullptr) {
+         id, cfg = std::move(cfg), missing = std::move(missing), remove_on_cancel]() mutable -> Task<void> {
+            pssh::HostSecretGuard prompt_cleanup{cfg};
+            for (const auto& field : missing) {
+                auto prompt = [&](auto& endpoint) -> Task<bool> {
+                    auto secret = co_await PromptPasswordAsync(dialogs, endpoint.username + "@" + endpoint.host +
+                                                              ":" + std::to_string(endpoint.port), field.passphrase);
+                    if (!secret) co_return false;
+                    (field.passphrase ? endpoint.passphrase : endpoint.password) = *secret;
+                    pssh::SecureClearString(*secret);
+                    co_return true;
+                };
+                const bool accepted = field.endpoint == cfg.jump_hosts.size()
+                    ? co_await prompt(cfg) : co_await prompt(cfg.jump_hosts[field.endpoint]);
+                if (accepted && tabs.Get().Find(id) != nullptr) continue;
                 if (remove_on_cancel) {
                     (void)CloseTab(tabs, app_tasks, id);
                 } else {
@@ -657,17 +728,13 @@ void LaunchSshWithSecretPromptIfNeeded(
                 }
                 co_return;
             }
-            if (needs_passphrase) {
-                cfg.passphrase = *secret;
-            } else {
-                cfg.password = *secret;
-            }
             LaunchSshConnect(
                 tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(cfg));
         });
     StoreTabCancelHandle(tabs, id, std::move(handle));
 }
 
+// 复制标签的非敏感元数据，启动新连接时重新获取凭据
 export void DuplicateTab(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
@@ -715,6 +782,12 @@ export void DuplicateTab(
             kind, label, true, StripSshSecrets(*cfg),
             remote_dir.empty() ? settings.default_sftp_dir : std::move(remote_dir));
         if (auto* tab = next.Find(new_id)) {
+            const auto* source = next.Find(id);
+            tab->saved_host_id = source->saved_host_id;
+            tab->unresolved_jump_host_id = source->unresolved_jump_host_id;
+            tab->ssh_jump_host_ids = source->ssh_jump_host_ids;
+            tab->ssh_jump_secret_usage = source->ssh_jump_secret_usage;
+            RestoreTabCredentials(*tab, *cfg);
             tab->ssh_used_password = used_password;
             tab->ssh_used_passphrase = used_passphrase;
         }
@@ -756,6 +829,7 @@ export void DuplicateTab(
     }
 }
 
+// 关闭旧连接并为本次重连重新加载凭据，缺失项交由认证弹窗填写
 export void ReconnectTab(
     State<ps::WorkspaceTabs> tabs,
     const TaskScope& tasks,
@@ -811,6 +885,7 @@ export void ReconnectTab(
     });
     CloseRemovedSessionsAsync(app_tasks, std::move(old));
     if (cfg.has_value()) {
+        RestoreTabCredentials(*tabs.Get().Find(id), *cfg);
         LaunchSshWithSecretPromptIfNeeded(
             tabs, tasks, app_tasks, dialogs, toast, std::move(on_tunnels_changed), id, std::move(*cfg),
             used_password, used_passphrase, false);

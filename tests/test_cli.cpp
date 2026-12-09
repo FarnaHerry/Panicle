@@ -5,12 +5,16 @@
 #include <unistd.h>
 #endif
 
+#include "credential_store_fixture.hpp"
+
 import std;
 import asio;
 import nlohmann.json;
 import mcpplibs.os;
 import mcpplibs.mtest;
 import paniterm.cli;
+import paniterm.credentials;
+import paniterm.settings;
 import paniterm.hosts;
 import paniterm.ssh;
 import paniterm.transport;
@@ -113,6 +117,62 @@ UTest cli_parsers{"ParseTargetSpec, ParseForwardSpec, and hex payload codecs wor
     expect(!pcli::DecodePayloadBytes("48a", true).has_value());
 }};
 
+UTest cli_saved_credentials{"SSH resolution loads the selected store and applies per-field environment overrides", [] {
+    paniterm::test::CredentialStoreFixture store;
+    const auto hosts = store.dir / "hosts.json";
+    const auto credentials = ps::CredentialsPathForHostsFile(hosts);
+    const ps::SavedHost hop{.id = "jump", .name = "Jump", .host = "jump.test", .username = "ops"};
+    const ps::SavedHost target{.id = ps::MakeUniqueHostId(), .protocol = ps::SessionProtocol::Sftp, .name = "ops@files.test",
+                               .host = "files.test", .port = 2222, .username = "ops",
+                               .private_key_path = "saved-key", .jump_host_id = hop.id};
+    expect(ps::SaveHostsToFile({hop, target}, hosts));
+    expect(ps::SaveHostSecret(ps::TargetForHost(hop), {"jump password", "jump passphrase"}, credentials));
+    expect(ps::SaveHostSecret(ps::TargetForHost(target), {"target password", "target passphrase"}, credentials));
+
+    pcli::CommonSshFlags flags{.hosts_file = hosts};
+    const auto saved = pcli::ResolveSshConfig(target.name, flags, {});
+    expect(saved.ok && saved.config.port == 2222);
+    expect(saved.config.password == "target password" && saved.config.passphrase == "target passphrase");
+    expect(saved.config.jump_hosts.at(0).password == "jump password");
+    expect(saved.config.jump_hosts.at(0).passphrase == "jump passphrase");
+
+    flags.user = "other";
+    auto changed = pcli::ResolveSshConfig(target.name, flags, {});
+    expect(changed.ok && changed.config.password.empty() && changed.config.passphrase.empty());
+    expect(changed.config.jump_hosts.at(0).password == "jump password");
+    flags.user.reset();
+    flags.port = 22;
+    changed = pcli::ResolveSshConfig(target.name, flags, {});
+    expect(changed.ok && changed.config.password.empty() && changed.config.passphrase.empty());
+    flags.port.reset();
+    flags.key_path = "different-key";
+    changed = pcli::ResolveSshConfig(target.name, flags, {});
+    expect(changed.ok && changed.config.password == "target password" && changed.config.passphrase.empty());
+    flags.key_path.reset();
+    const auto direct = pcli::ResolveSshConfig("ssh://ops@files.test", flags, {});
+    expect(direct.ok && direct.config.port == 22 && direct.config.password.empty());
+
+    // PATH 在运行测试的子进程中已存在，验证覆盖顺序无需修改进程环境
+    const auto value = pcli::ReadEnvVar("PATH").value();
+    flags.password_env = "PATH";
+    const auto mixed = pcli::ResolveSshConfig(target.id, flags, {});
+    expect(mixed.ok && mixed.config.password == value && mixed.config.passphrase == "target passphrase");
+    flags.passphrase_env = "PATH";
+    const auto both = pcli::ResolveSshConfig(target.id, flags, {});
+    expect(both.ok && both.config.password == value && both.config.passphrase == value);
+    expect(both.config.jump_hosts.at(0).passphrase == "jump passphrase");
+
+    const auto file_arg = mcpplibs::os::fs::utf8(hosts);
+    const auto listed = RunCapturedCli({"host", "list", "--hosts-file", file_arg, "--json"});
+    expect(eq(listed.exit_code, 0));
+    expect(listed.out.find("password") == std::string::npos && listed.out.find("passphrase") == std::string::npos);
+    expect(listed.err.empty());
+    const auto removed = RunCapturedCli({"host", "remove", target.id, "--hosts-file", file_arg, "--json"});
+    expect(eq(removed.exit_code, 0));
+    expect(!ps::LoadHostSecret(ps::TargetForHost(target), credentials));
+    expect(ps::LoadHostSecret(ps::TargetForHost(hop), credentials).has_value());
+}};
+
 UTest cli_host_and_discover{"CLI host list/show/remove and discover work against isolated temp files", [] {
     const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_cli_hosts";
     std::error_code ec;
@@ -197,8 +257,11 @@ UTest cli_send_loopback{"CLI paniterm send exchanges bytes over TCP loopback and
 }};
 
 UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on invalid/untrusted targets", [] {
+    paniterm::test::CredentialStoreFixture store;
+    const auto hosts_path = store.dir / "hosts.json";
+    const auto hosts_arg = mcpplibs::os::fs::utf8(hosts_path);
     const auto res = RunCapturedCli({
-        "exec", "root@127.0.0.1:1", "id", "--timeout", "1000", "--json",
+        "exec", "root@127.0.0.1:1", "--hosts-file", hosts_arg, "id", "--timeout", "1000", "--json",
     });
     expect(res.exit_code != 0);
     const auto doc = nlohmann::json::parse(res.out, nullptr, false);
@@ -207,7 +270,7 @@ UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on
 
     // Short flags after remote command (e.g. `id -u`) must not be stolen as Paniterm flags
     const auto res_short = RunCapturedCli({
-        "exec", "root@127.0.0.1:1", "id", "-u", "--timeout", "500", "--json",
+        "exec", "root@127.0.0.1:1", "--hosts-file", hosts_arg, "id", "-u", "--timeout", "500", "--json",
     });
     expect(res_short.exit_code != 0);
     const auto sdoc = nlohmann::json::parse(res_short.out, nullptr, false);
@@ -216,21 +279,21 @@ UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on
 
     // `--json` after `--` belongs to the remote command, not Paniterm's output formatter
     const auto res_dd = RunCapturedCli({
-        "exec", "root@127.0.0.1:1", "--timeout", "500", "--", "echo", "--json",
+        "exec", "root@127.0.0.1:1", "--hosts-file", hosts_arg, "--timeout", "500", "--", "echo", "--json",
     });
     expect(res_dd.exit_code != 0);
     expect(res_dd.out.empty());
     expect(res_dd.err.find("error [ssh_failed]") != std::string::npos);
 
     // Unknown sftp subcommand must fail immediately before trying to connect
-    const auto bad_sftp = RunCapturedCli({"sftp", "bogus", "root@127.0.0.1:1", "--json"});
+    const auto bad_sftp = RunCapturedCli({"sftp", "bogus", "root@127.0.0.1:1", "--hosts-file", hosts_arg, "--json"});
     expect(bad_sftp.exit_code != 0);
     const auto bdoc = nlohmann::json::parse(bad_sftp.out, nullptr, false);
     expect(bdoc.is_object());
     expect(eq(bdoc.value("code", std::string{}), std::string("invalid_args")));
 
     // Missing value for SSH flag reports missing value instead of unknown flag
-    const auto missing_val = RunCapturedCli({"--json", "exec", "root@127.0.0.1:1", "-u"});
+    const auto missing_val = RunCapturedCli({"--json", "exec", "root@127.0.0.1:1", "--hosts-file", hosts_arg, "-u"});
     expect(missing_val.exit_code != 0);
     const auto mdoc = nlohmann::json::parse(missing_val.out, nullptr, false);
     expect(mdoc.is_object() && !mdoc.value("ok", true));
@@ -238,7 +301,7 @@ UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on
     expect(mdoc.value("error", std::string{}).find("Missing value") != std::string::npos);
 
     // Missing value for tunnel -L flag reports Missing value instead of Unknown flag
-    const auto missing_tun = RunCapturedCli({"--json", "tunnel", "root@127.0.0.1:1", "-L"});
+    const auto missing_tun = RunCapturedCli({"--json", "tunnel", "root@127.0.0.1:1", "--hosts-file", hosts_arg, "-L"});
     expect(missing_tun.exit_code != 0);
     const auto tdoc = nlohmann::json::parse(missing_tun.out, nullptr, false);
     expect(tdoc.is_object() && !tdoc.value("ok", true));
@@ -246,23 +309,13 @@ UTest cli_exec_untrusted_host{"CLI paniterm exec fails cleanly in strict mode on
     expect(tdoc.value("error", std::string{}).find("Missing value") != std::string::npos);
 
     // Corrupt hosts.json reports corrupt_hosts_file rather than silent empty list
-    const auto corrupt_dir = std::filesystem::temp_directory_path() / "paniterm_test_cli_corrupt_hosts";
-    std::error_code ec;
-    std::filesystem::remove_all(corrupt_dir, ec);
-    std::filesystem::create_directories(corrupt_dir, ec);
-    const auto corrupt_file = corrupt_dir / "hosts.json";
-    {
-        std::ofstream out(corrupt_file);
-        out << "{ broken json";
-    }
-    const auto corrupt_res = RunCapturedCli({
-        "--json", "host", "list", "--hosts-file", mcpplibs::os::fs::utf8(corrupt_file),
-    });
+    std::filesystem::create_directories(store.dir);
+    expect(mcpplibs::os::fs::write(hosts_path, "{ broken json").has_value());
+    const auto corrupt_res = RunCapturedCli({"--json", "host", "list", "--hosts-file", hosts_arg});
     expect(corrupt_res.exit_code != 0);
     const auto cdoc = nlohmann::json::parse(corrupt_res.out, nullptr, false);
     expect(cdoc.is_object() && !cdoc.value("ok", true));
     expect(eq(cdoc.value("code", std::string{}), std::string("corrupt_hosts_file")));
-    std::filesystem::remove_all(corrupt_dir, ec);
 }};
 
 UTest cli_send_multichunk_and_binary_json{"CLI paniterm send reads multiple chunks and sanitizes non-UTF8 in JSON", [] {

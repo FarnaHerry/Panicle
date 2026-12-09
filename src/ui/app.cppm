@@ -8,6 +8,7 @@ import app.resources;
 import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
+import paniterm.credentials;
 import paniterm.settings;
 import paniterm.single_instance;
 import paniterm.system_ssh;
@@ -343,6 +344,7 @@ View StandaloneSftpPane(
     }.Key("sftp_only_pane").With(Grow(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+// 协调工作区会话操作，持久化成功后再更新侧栏并提示结果
 [[huxerui::composable]]
 View Workspace(State<ps::AppSettings> settings_state) {
     const ThemeSpec& theme = UseTheme();
@@ -466,13 +468,30 @@ View Workspace(State<ps::AppSettings> settings_state) {
             tabs, tasks, app_tasks, dialogs, toast, bump_tunnel_revision, settings_state.Get(), std::move(req),
             bump_system_ssh);
     };
-    auto on_save_host = [saved_hosts](ps::SavedHost host) {
-        saved_hosts.Update([host](std::vector<ps::SavedHost>& list) {
-            const auto it = std::ranges::find(list, host.id, &ps::SavedHost::id);
-            if (it != list.end()) *it = host;
-            else list.push_back(host);
-        });
-        (void)ps::SaveHostsToFile(saved_hosts.Get());
+    auto save_host_metadata = [saved_hosts, toast](const ps::SavedHost& host)
+        -> std::optional<std::vector<ps::SavedHost>> {
+        auto list = saved_hosts.Get();
+        const auto it = std::ranges::find(list, host.id, &ps::SavedHost::id);
+        if (it != list.end()) *it = host;
+        else list.push_back(host);
+        if (!ps::SaveHostsToFile(list)) {
+            toast.Show(app::strings::toast_host_save_failed);
+            return std::nullopt;
+        }
+        return list;
+    };
+    auto on_save_host = [save_host_metadata, saved_hosts, toast](const pui::SavedSessionSubmission& submission) {
+        auto persisted = save_host_metadata(submission.host);
+        if (!persisted) return false;
+        const bool ok = submission.WriteCredentials();
+        saved_hosts = std::move(*persisted);
+        if (!ok) {
+            plog::LogWarn("credentials", "Failed to update saved credentials");
+            toast.Show(app::strings::toast_credential_save_failed);
+            return false;
+        }
+        toast.Show(app::strings::toast_host_saved);
+        return true;
     };
     auto on_pick_key = [dialogs, bump_system_ssh](std::function<void(std::string)> on_pick) {
         pui::ShowKeyManagerDialog(dialogs, std::move(on_pick), bump_system_ssh);
@@ -659,7 +678,12 @@ View Workspace(State<ps::AppSettings> settings_state) {
         sidebar_search.Get().text,
         settings.default_username,
         on_connect,
-        on_save_host,
+        [save_host_metadata, saved_hosts, toast](ps::SavedHost host) {
+            if (auto persisted = save_host_metadata(host)) {
+                saved_hosts = std::move(*persisted);
+                toast.Show(app::strings::toast_host_saved);
+            }
+        },
         open_edit_system_host,
         open_keys_dialog,
         bump_system_ssh);
@@ -670,10 +694,13 @@ View Workspace(State<ps::AppSettings> settings_state) {
         open_add_session,
         open_edit_session,
         [saved_hosts](std::string id) {
-            saved_hosts.Update([id](std::vector<ps::SavedHost>& list) {
-                std::erase_if(list, [&id](const ps::SavedHost& item) { return item.id == id; });
-            });
-            (void)ps::SaveHostsToFile(saved_hosts.Get());
+            auto remaining = ps::RemoveSavedHost(saved_hosts.Get(), id);
+            if (!remaining) {
+                plog::LogWarn("hosts", remaining.error());
+                return false;
+            }
+            saved_hosts = std::move(*remaining);
+            return true;
         },
         sidebar_search,
         std::move(system_ssh_view))

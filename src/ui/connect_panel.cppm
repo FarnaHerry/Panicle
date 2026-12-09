@@ -7,6 +7,7 @@ import app.resources;
 import paniterm.log;
 import paniterm.ssh;
 import paniterm.hosts;
+import paniterm.credentials;
 import paniterm.transport;
 import paniterm.ui.icons;
 import paniterm.ui.kit;
@@ -36,14 +37,17 @@ export bool IsTcpProto(ps::SessionProtocol p) noexcept {
     return p == ps::SessionProtocol::Telnet || p == ps::SessionProtocol::RawTcp || p == ps::SessionProtocol::TlsTcp;
 }
 
-pssh::JumpHopConfig ToJumpHopConfig(const ps::SavedHost& h) {
-    return pssh::JumpHopConfig{
+// 为跳板建立独立认证配置，不复用目标主机密码
+pssh::JumpHopConfig ToJumpHopConfig(const ps::SavedHost& h, const std::filesystem::path& path) {
+    auto hop = pssh::JumpHopConfig{
         .host = h.host,
         .port = h.port,
         .username = h.username,
         .auth = h.auth,
         .private_key_path = h.private_key_path,
     };
+    ps::FillSavedCredentials(ps::TargetForHost(h), hop.password, hop.passphrase, path);
+    return hop;
 }
 
 export pt::SerialConfig BuildSerialConfigFromForm(const QuickConnectForm& f) {
@@ -173,7 +177,38 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
     };
 }
 
-export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
+// 对比当前输入与打开弹窗时的端点，端口尚未输入完整时也不使用旧凭据
+export bool SameSavedEndpoint(const QuickConnectForm& form) {
+    return form.original_host && !form.editing_host_id.empty() &&
+           ps::TargetForHost(*form.original_host) == ps::CredentialTarget{
+               form.editing_host_id, form.host.text, ParsePortOrDefault(form.port.text, 0), form.username.text};
+}
+
+// 空输入保留同端点的密文，改址或关闭记忆时清除旧记录
+export SavedSessionSubmission BuildSessionSubmission(const QuickConnectForm& form) {
+    SavedSessionSubmission result{.host = BuildSavedHost(form)};
+    if (!form.remember_credentials ||
+        (form.protocol != ps::SessionProtocol::Ssh && form.protocol != ps::SessionProtocol::Sftp)) return result;
+    const bool same_endpoint = SameSavedEndpoint(form);
+    if (form.password.text.empty() && form.passphrase.text.empty()) {
+        if (same_endpoint && (form.has_saved_password || form.has_saved_passphrase || form.saved_secret_unreadable))
+            result.credentials = CredentialChange::Preserve;
+        return result;
+    }
+    result.credentials = CredentialChange::Save;
+    result.secret.password = form.password.text;
+    result.secret.passphrase = form.passphrase.text;
+    if (same_endpoint && !form.saved_secret_unreadable) {
+        if (form.password.text.empty()) result.retain = ps::RetainSecretField::Password;
+        else if (form.passphrase.text.empty() && form.original_host->private_key_path == form.private_key_path.text)
+            result.retain = ps::RetainSecretField::Passphrase;
+    }
+    return result;
+}
+
+// 还原会话资料，只把凭据存在状态带入输入控件
+export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h,
+                                          const std::filesystem::path& path = ps::DefaultCredentialsFilePath()) {
     if (h.protocol == ps::SessionProtocol::Serial && h.serial_config.has_value()) {
         const auto& sc = *h.serial_config;
         return QuickConnectForm{
@@ -241,7 +276,7 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
             .wsl_user = TextEditingValue::FromText(wc.login_account),
         };
     }
-    return QuickConnectForm{
+    auto form = QuickConnectForm{
         .editing_host_id = h.id,
         .protocol = (h.protocol == ps::SessionProtocol::Sftp)
             ? ps::SessionProtocol::Sftp
@@ -253,15 +288,43 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h) {
         .username = TextEditingValue::FromText(h.username),
         .auth = h.auth,
         .private_key_path = TextEditingValue::FromText(h.private_key_path),
+        .original_host = h,
         .default_remote_dir = TextEditingValue::FromText(h.default_remote_dir),
         .jump_host_id = h.jump_host_id,
         .tunnels = h.tunnels,
     };
+    auto loaded = ps::LoadHostSecretDetailed(ps::TargetForHost(h), path);
+    form.saved_secret_unreadable = loaded.status == ps::LoadSecretStatus::Failed;
+    if (loaded.status == ps::LoadSecretStatus::Ok) {
+        form.has_saved_password = !loaded.secret.password.empty();
+        form.has_saved_passphrase = !loaded.secret.passphrase.empty();
+        ps::SecureClearHostSecret(loaded.secret);
+    }
+    return form;
 }
 
+// 按实际连接顺序保存跳板标识，供同一标签后续重新取密
+export void ResolveRequestJumps(ConnectRequest& req, const std::vector<ps::SavedHost>& hosts,
+                         const std::string& jump_id, const std::string& target_id,
+                         const std::filesystem::path& path = ps::DefaultCredentialsFilePath()) {
+    if (jump_id.empty()) return;
+    const auto chain = ps::ResolveJumpChain(hosts, jump_id, target_id);
+    if (!chain.ok) {
+        req.jump_error = chain.error;
+        req.unresolved_jump_host_id = jump_id;
+        return;
+    }
+    for (const auto& hop : chain.hops) {
+        req.ssh_jump_host_ids.push_back(hop.id);
+        req.config.jump_hosts.push_back(ToJumpHopConfig(hop, path));
+    }
+}
+
+// 显式输入优先，仅在原端点连接时补全空字段，私钥变更后忽略旧口令
 export ConnectRequest BuildConnectRequest(
     const QuickConnectForm& form,
-    const std::vector<ps::SavedHost>& all_hosts) {
+    const std::vector<ps::SavedHost>& all_hosts,
+    const std::filesystem::path& path = ps::DefaultCredentialsFilePath()) {
     if (form.protocol == ps::SessionProtocol::Serial) {
         return {.protocol = ps::SessionProtocol::Serial, .serial_config = BuildSerialConfigFromForm(form)};
     }
@@ -293,25 +356,21 @@ export ConnectRequest BuildConnectRequest(
         .open_terminal_channel = !is_sftp,
         .tunnels = form.tunnels,
     };
-    std::string jump_err;
-    if (!form.jump_host_id.empty()) {
-        const auto resolved = ps::ResolveJumpChain(all_hosts, form.jump_host_id, target_id);
-        if (!resolved.ok) {
-            jump_err = resolved.error;
-        } else {
-            for (const auto& hop : resolved.hops) {
-                cfg.jump_hosts.push_back(ToJumpHopConfig(hop));
-            }
-        }
+    if (SameSavedEndpoint(form)) {
+        ps::FillSavedCredentials(ps::TargetForHost(*form.original_host), cfg.password, cfg.passphrase, path,
+                                 form.original_host->private_key_path == cfg.private_key_path);
     }
-    return ConnectRequest{
-        .protocol = is_sftp ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
+    ConnectRequest req{
+        .protocol = form.protocol,
+        .saved_host_id = form.editing_host_id,
         .config = std::move(cfg),
         .default_remote_dir = form.default_remote_dir.text,
-        .jump_error = std::move(jump_err),
     };
+    ResolveRequestJumps(req, all_hosts, form.jump_host_id, target_id, path);
+    return req;
 }
 
+// 从已保存会话构建请求，逐字段优先采用本次提供的秘密
 export ConnectRequest BuildConnectRequestFromSaved(
     const ps::SavedHost& h,
     const QuickConnectForm& secret_source,
@@ -343,23 +402,15 @@ export ConnectRequest BuildConnectRequestFromSaved(
         .open_terminal_channel = !is_sftp,
         .tunnels = h.tunnels,
     };
-    std::string jump_err;
-    if (!h.jump_host_id.empty()) {
-        const auto resolved = ps::ResolveJumpChain(all_hosts, h.jump_host_id, h.id);
-        if (!resolved.ok) {
-            jump_err = resolved.error;
-        } else {
-            for (const auto& hop : resolved.hops) {
-                cfg.jump_hosts.push_back(ToJumpHopConfig(hop));
-            }
-        }
-    }
-    return ConnectRequest{
-        .protocol = is_sftp ? ps::SessionProtocol::Sftp : ps::SessionProtocol::Ssh,
+    ps::FillSavedCredentials(ps::TargetForHost(h), cfg.password, cfg.passphrase);
+    ConnectRequest req{
+        .protocol = h.protocol,
+        .saved_host_id = h.id,
         .config = std::move(cfg),
         .default_remote_dir = h.default_remote_dir,
-        .jump_error = std::move(jump_err),
     };
+    ResolveRequestJumps(req, all_hosts, h.jump_host_id, h.id);
+    return req;
 }
 
 Task<bool> ConfirmTrustDialogAsync(
@@ -450,31 +501,38 @@ export Task<bool> ConfirmTlsCertAsync(DialogHandle dialogs, pt::TlsCertChallenge
     co_return accepted;
 }
 
+// 为缺失的密码或私钥口令显示对应的掩码输入框
 [[huxerui::composable]]
 View PasswordPromptContent(
     DialogContext ctx,
     std::string target_label,
+    bool passphrase,
     std::function<void(std::optional<std::string>)> finish) {
-    const State<TextEditingValue> pw_input = UseState(TextEditingValue{});
-    auto submit = [ctx, pw_input, finish] {
+    const State<SecretEditingValue> pw_input = UseState(SecretEditingValue{});
+    auto clear = [pw_input] { pw_input = SecretEditingValue{}; };
+    Lifecycle([clear] { return clear; });
+    auto submit = [ctx, pw_input, finish, clear] {
         std::string secret = pw_input.Get().text;
+        clear();
         (void)ctx.Dismiss();
         finish(std::move(secret));
     };
-    auto cancel = [ctx, finish] {
+    auto cancel = [ctx, finish, clear] {
+        clear();
         (void)ctx.Dismiss();
         finish(std::nullopt);
     };
     return DialogScaffold(
         DialogHeader(app::strings::prompt_auth_title, cancel, {}, IconGlyph::Lock),
         Column {
-            Text(StringVariant::Format(app::strings::prompt_auth_body, target_label))
+            Text(StringVariant::Format(
+                passphrase ? app::strings::prompt_passphrase_body : app::strings::prompt_auth_body, target_label))
                 .Style({Font::System(13.0F), UseTheme().colors.on_surface_variant}),
             TextField(pw_input.Get())
-                .Placeholder(app::strings::field_password)
+                .Placeholder(passphrase ? app::strings::field_passphrase : app::strings::field_password)
                 .Variant(TextFieldVariant::Outlined)
                 .Secure(true)
-                .OnChanged([pw_input](const TextEditingValue& v) { pw_input = v; })
+                .OnChanged([pw_input](const TextEditingValue& v) { pw_input = SecretEditingValue{v}; })
                 .OnSubmitted(submit),
         }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
         DialogActionsBar({
@@ -484,11 +542,12 @@ View PasswordPromptContent(
         DialogSize::Compact);
 }
 
+// 异步等待单个认证字段，关闭或取消弹窗时返回空值
 export Task<std::optional<std::string>> PromptPasswordAsync(
     DialogHandle dialogs,
-    std::string target_label) {
+    std::string target_label, bool passphrase = false) {
     co_return co_await AwaitCallback<std::optional<std::string>>(
-        [dialogs, target_label = std::move(target_label)](
+        [dialogs, target_label = std::move(target_label), passphrase](
             CallbackCompletion<std::optional<std::string>> done) mutable {
             auto settled = std::make_shared<std::atomic<bool>>(false);
             auto finish = [settled, done = std::move(done)](std::optional<std::string> secret) mutable {
@@ -496,8 +555,8 @@ export Task<std::optional<std::string>> PromptPasswordAsync(
             };
             auto layer_id = std::make_shared<LayerId>();
             *layer_id = dialogs.Show(
-                [target_label = std::move(target_label), finish](DialogContext ctx) -> View {
-                    return PasswordPromptContent(ctx, target_label, finish);
+                [target_label = std::move(target_label), passphrase, finish](DialogContext ctx) -> View {
+                    return PasswordPromptContent(ctx, target_label, passphrase, finish);
                 },
                 DialogOptions{
                     .dismiss_on_outside_press = false,
@@ -575,13 +634,14 @@ Color SidebarAlpha(Color c, float alpha) noexcept {
     return c;
 }
 
+// 列出已保存会话并发起连接，密码认证缺少密码时转到编辑表单
 [[huxerui::composable]]
 export View ConnectSidebar(
     State<std::vector<ps::SavedHost>> saved_hosts,
     std::function<void(ConnectRequest)> on_connect,
     std::function<void()> on_add_session,
     std::function<void(ps::SavedHost)> on_edit_host,
-    std::function<void(std::string)> on_delete_host,
+    std::function<bool(std::string)> on_delete_host,
     std::optional<State<TextEditingValue>> shared_search = std::nullopt,
     View extra_section = {}) {
     const ThemeSpec& theme = UseTheme();
@@ -624,7 +684,10 @@ export View ConnectSidebar(
             app::strings::action_delete,
             app::strings::action_cancel,
             [on_delete_host, toast, id = h.id, title] {
-                if (on_delete_host) on_delete_host(id);
+                if (!on_delete_host || !on_delete_host(id)) {
+                    toast.Show(app::strings::toast_host_delete_failed);
+                    return;
+                }
                 plog::LogInfo("hosts", "Deleted saved session: " + title);
                 toast.Show(app::strings::toast_host_deleted);
             },
@@ -636,12 +699,14 @@ export View ConnectSidebar(
         if (!ps::HostMatchesFilter(h, search_text, active_group)) continue;
         const HostDisplaySummary summary = DescribeSavedHost(h, colors, pal);
         auto launch_host = [saved_hosts, h, on_connect, on_edit_host] {
-            if ((h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
+            auto req = BuildConnectRequestFromSaved(h, QuickConnectForm{}, saved_hosts.Get());
+            if (req.config.password.empty() && (h.protocol == ps::SessionProtocol::Ssh || h.protocol == ps::SessionProtocol::Sftp) &&
                 (h.auth == pssh::AuthMethod::Password || h.auth == pssh::AuthMethod::KeyboardInteractive)) {
+                pssh::ClearHostSecrets(req.config);
                 if (on_edit_host) on_edit_host(h);
                 return;
             }
-            on_connect(BuildConnectRequestFromSaved(h, QuickConnectForm{}, saved_hosts.Get()));
+            on_connect(std::move(req));
         };
 
         const std::string tip = h.group.empty()

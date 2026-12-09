@@ -5,6 +5,7 @@ import huxerui;
 export import paniterm.cli.runner;
 import paniterm.ssh;
 import paniterm.hosts;
+import paniterm.settings;
 import paniterm.transport;
 
 namespace paniterm::cli {
@@ -91,6 +92,35 @@ export int RunCliArgs(
     const CliIo& io = DefaultCliIo());
 
 export std::optional<int> TryRunCli(int argc, const char* const* argv);
+
+export struct CommonSshFlags {
+    CliFormat fmt = CliFormat::Text;
+    std::optional<std::filesystem::path> hosts_file;
+    std::optional<std::filesystem::path> known_hosts;
+    std::optional<std::string> user;
+    std::optional<std::uint16_t> port;
+    std::optional<std::string> key_path;
+    std::optional<std::string> password_env;
+    std::optional<std::string> passphrase_env;
+    std::optional<std::string> jump_host_id;
+    std::optional<int> timeout_ms;
+    HostKeyPolicy host_key_policy = HostKeyPolicy::Strict;
+    std::optional<std::string> trust_fingerprint;
+};
+
+export struct SshTargetResolution {
+    bool ok = false;
+    std::string error_code = "invalid_args";
+    std::string error_message;
+    paniterm::ssh::HostConfig config;
+};
+
+// 为无头命令解析最终认证配置，调用方负责把结果交给 SSH 传输层
+export SshTargetResolution ResolveSshConfig(std::string_view target, const CommonSshFlags& flags,
+                                           const paniterm::session::AppSettings& settings);
+
+const paniterm::session::SavedHost* FindSavedHost(const std::vector<paniterm::session::SavedHost>& hosts,
+                                                 std::string_view key);
 
 namespace detail {
 

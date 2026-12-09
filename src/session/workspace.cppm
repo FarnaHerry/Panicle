@@ -23,12 +23,21 @@ export enum class SessionKind {
     Wsl,
 };
 
+export struct SshSecretUsage {
+    bool password = false;
+    bool passphrase = false;
+};
+
 export struct SessionTab {
     TabId id = 0;
     SessionKind kind = SessionKind::Console;
     std::string title;
     bool connecting = false;
     bool sftp_open = false;
+    std::string saved_host_id;
+    std::vector<std::string> ssh_jump_host_ids;
+    std::string unresolved_jump_host_id;
+    std::vector<SshSecretUsage> ssh_jump_secret_usage;
     bool ssh_used_password = false;
     bool ssh_used_passphrase = false;
     std::optional<paniterm::ssh::HostConfig> ssh_config;

@@ -245,6 +245,13 @@ export std::filesystem::path DefaultKnownHostsPath();
 export std::string Base64Encode(std::span<const std::byte> data);
 
 export void SecureClearString(std::string& value) noexcept;
+export void ClearHostSecrets(HostConfig& cfg) noexcept;
+
+export struct HostSecretGuard {
+    HostConfig& ref;
+    // 任意退出路径均擦除本配置仍持有的目标和跳板秘密
+    ~HostSecretGuard() { ClearHostSecrets(ref); }
+};
 
 export struct SshKeyEntry {
     std::string name;

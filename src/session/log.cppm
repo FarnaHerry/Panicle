@@ -39,6 +39,7 @@ public:
     void SetMinLevel(LogLevel level) noexcept;
     void SetMaxFileBytes(std::uintmax_t max_bytes) noexcept;
 
+    [[nodiscard]] LogConfig Configuration() const;
     [[nodiscard]] LogLevel MinLevel() const noexcept;
     [[nodiscard]] std::uintmax_t MaxFileBytes() const noexcept;
     [[nodiscard]] std::filesystem::path Directory() const;
