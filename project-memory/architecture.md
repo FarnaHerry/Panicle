@@ -3,7 +3,7 @@
 ## 技术栈与依赖
 
 - 构建与包管理：`mcpp`（C++23 Modules），构建程序为 [build.mcpp](../build.mcpp)，包清单为 [mcpp.toml](../mcpp.toml)。
-- UI 与终端组件：`huxerui.huxerui`（`0.5.5`）+ `huxerui.terminal`（`0.1.0`），通过 `huxerui::terminal::Install` 注册运行时。
+- UI 与终端组件：`huxerui.huxerui`（`0.5.5`）+ `huxerui.terminal`（`0.1.0`）+ `Lib-DeviceIO`（`0.1.0`，git `main`），通过 `huxerui::terminal::Install` 与 `huxerui::deviceio::Install` 注册运行时。
 - 网络与 SSH 协议：`compat.libssh2`（`1.11.1`，图内静态构建，关闭默认 `zlib` 特性以避免与 Linux GTK4 运行时 `libz.so.1` 符号重叠，后端 `compat.mbedtls`）与 `chriskohlhoff.asio`（`1.38.2`）。
 - 跨平台系统与数据工具：`mcpplibs.os`（`0.4.9`）、`nlohmann.json`（`3.12.0`）；单元测试使用 `mcpplibs.mtest`（`0.11.3`）。
 
@@ -14,7 +14,7 @@
 | [src/ssh/session.cppm](../src/ssh/session.cppm)（`paniterm.ssh`） | SSH/SFTP/Jump/Tunnel 公共模型、`SftpClient` 与 `SshTunnelManager`（`-L`/`-D`）、密钥与 `known_hosts` 管理 API、`ConnectSshAsync`（支持纯 SFTP 模式） |
 | [src/ssh/state.cppm](../src/ssh/state.cppm)（`paniterm.ssh.state`） | 单会话单线程 `SshConnectionState`（终端/SFTP/跳板与端口转发隧道统一调度与不透明 libssh2 句柄） |
 | [src/ssh/libssh2_connect.cpp](../src/ssh/libssh2_connect.cpp) / [libssh2_jump.cpp](../src/ssh/libssh2_jump.cpp) / [libssh2_terminal.cpp](../src/ssh/libssh2_terminal.cpp) / [libssh2_sftp.cpp](../src/ssh/libssh2_sftp.cpp) / [libssh2_tunnel.cpp](../src/ssh/libssh2_tunnel.cpp) / [tunnel_codec.cpp](../src/ssh/tunnel_codec.cpp) / [libssh2_keys.cpp](../src/ssh/libssh2_keys.cpp) | `asio` + `libssh2` 非阻塞握手/`direct-tcpip` 跳板与 `-L`/`-D` SOCKS5 隧道/`known_hosts`/认证、`TerminalBackend`、SFTP 传输、`mbedtls` ECDSA P-256 密钥生成 |
-| [src/transport/transport.cppm](../src/transport/transport.cppm) / [stream_backend.cppm](../src/transport/stream_backend.cppm) / [telnet_codec.cpp](../src/transport/telnet_codec.cpp) / [wsl_backend.cpp](../src/transport/wsl_backend.cpp)（`paniterm.transport`） | 通用流传输适配器（串口 UART、Raw TCP、Telnet RFC 854/1143、TLS 系统 CA/指纹校验、Unix Domain Socket、Docker/Podman 本地发现，以及 Windows ConPTY 未加引号 WSL 命令行启动器） |
+| [src/transport/transport.cppm](../src/transport/transport.cppm) / [serial_backend.cpp](../src/transport/serial_backend.cpp) / [stream_backend.cppm](../src/transport/stream_backend.cppm) / [telnet_codec.cpp](../src/transport/telnet_codec.cpp) / [wsl_backend.cpp](../src/transport/wsl_backend.cpp)（`paniterm.transport`） | 串口传输（基于 `Lib-DeviceIO` 的 `DeviceIO` 模块）、通用流传输适配器（Raw TCP、Telnet RFC 854/1143、TLS 系统 CA/指纹校验、Unix Domain Socket、Docker/Podman 本地发现，以及 Windows ConPTY 未加引号 WSL 命令行启动器） |
 | [src/session/hosts.cppm](../src/session/hosts.cppm) / [hosts.cpp](../src/session/hosts.cpp)（`paniterm.hosts`） | `SavedHost`（SSH/SFTP/串口/TCP/Telnet/TLS/Unix/容器/WSL 及端口转发规则）持久化、筛选与跳板环路校验（不保存明文秘密） |
 | [src/session/credentials.cppm](../src/session/credentials.cppm) / [credentials.cpp](../src/session/credentials.cpp)（`paniterm.credentials`） | 以版本、会话 ID、主机、端口和账号认证 AES-256-GCM 记录，默认清单使用同目录的 `credentials.json`，自定义清单按文件名派生凭据库与主密钥，供 GUI、跳板和 CLI 按需取密 |
 | [src/session/settings.cppm](../src/session/settings.cppm) / [settings.cpp](../src/session/settings.cpp) / [font_discovery.cpp](../src/session/font_discovery.cpp)（`paniterm.settings`） | `AppSettings` 主题模式、语言偏好、终端字体与字号（含跨平台 Nerd Font / Powerline 探测）、日志级别与滚动阈值及默认 SSH/SFTP 参数持久化（`settings.json`） |

@@ -4,6 +4,7 @@ import std;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
+import DeviceIO;
 import app.resources;
 import paniterm.log;
 import paniterm.ssh;
@@ -400,9 +401,10 @@ void LaunchSerialConnect(
     pt::SerialConfig config) {
     const std::string desc = "serial:" + config.port_name;
     plog::LogInfo("transport", "Connecting " + desc);
-    TaskHandle handle = tasks.Launch([tabs, id, desc, config = std::move(config)]() mutable -> Task<void> {
+    const auto serial = UseService<huxerui::deviceio::Serial>();
+    TaskHandle handle = tasks.Launch([tabs, tasks, serial, id, desc, config = std::move(config)]() mutable -> Task<void> {
         const ht::TerminalSize initial_size{.columns = 80, .rows = 24};
-        auto conn_res = co_await pt::ConnectSerialAsync(std::move(config));
+        auto conn_res = co_await pt::ConnectSerialAsync(std::move(serial), tasks, std::move(config));
         co_await AttachBackendToTabAsync(tabs, id, desc, std::move(conn_res), initial_size);
     });
     StoreTabCancelHandle(tabs, id, std::move(handle));

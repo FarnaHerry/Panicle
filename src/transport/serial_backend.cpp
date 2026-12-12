@@ -1,195 +1,332 @@
-module;
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
-#include <asio/buffer.hpp>
-#include <asio/error.hpp>
-#include <asio/executor_work_guard.hpp>
-#include <asio/io_context.hpp>
-#include <asio/post.hpp>
-#include <asio/serial_port.hpp>
-#include <asio/write.hpp>
-
 module paniterm.transport;
 
 import std;
 import huxerui;
 import huxerui.terminal;
+import DeviceIO;
 import paniterm.transport.detail;
 
 namespace paniterm::transport {
 
+namespace dio = huxerui::deviceio;
 namespace ht = huxerui::terminal;
 
 namespace {
 
-asio::serial_port_base::parity::type MapParity(SerialParity parity) noexcept {
+dio::Parity MapParity(SerialParity parity) noexcept {
     switch (parity) {
-        case SerialParity::None: return asio::serial_port_base::parity::none;
-        case SerialParity::Odd: return asio::serial_port_base::parity::odd;
-        case SerialParity::Even: return asio::serial_port_base::parity::even;
+        case SerialParity::None: return dio::Parity::None;
+        case SerialParity::Odd: return dio::Parity::Odd;
+        case SerialParity::Even: return dio::Parity::Even;
     }
-    return asio::serial_port_base::parity::none;
+    return dio::Parity::None;
 }
 
-asio::serial_port_base::stop_bits::type MapStopBits(SerialStopBits stop) noexcept {
+dio::StopBits MapStopBits(SerialStopBits stop) noexcept {
     switch (stop) {
-        case SerialStopBits::One: return asio::serial_port_base::stop_bits::one;
-        case SerialStopBits::OnePointFive: return asio::serial_port_base::stop_bits::onepointfive;
-        case SerialStopBits::Two: return asio::serial_port_base::stop_bits::two;
+        case SerialStopBits::One:
+        case SerialStopBits::OnePointFive:
+            return dio::StopBits::One;
+        case SerialStopBits::Two:
+            return dio::StopBits::Two;
     }
-    return asio::serial_port_base::stop_bits::one;
+    return dio::StopBits::One;
 }
 
-asio::serial_port_base::flow_control::type MapFlowControl(SerialFlowControl flow) noexcept {
-    switch (flow) {
-        case SerialFlowControl::None: return asio::serial_port_base::flow_control::none;
-        case SerialFlowControl::Software: return asio::serial_port_base::flow_control::software;
-        case SerialFlowControl::Hardware: return asio::serial_port_base::flow_control::hardware;
+ht::TerminalError MapDeviceError(const dio::DeviceError& err, ht::TerminalErrorCode fallback) {
+    ht::TerminalErrorCode code = fallback;
+    switch (err.code) {
+        case dio::DeviceErrorCode::Unsupported:
+            code = ht::TerminalErrorCode::Unsupported;
+            break;
+        case dio::DeviceErrorCode::InvalidArgument:
+            code = ht::TerminalErrorCode::InvalidConfiguration;
+            break;
+        case dio::DeviceErrorCode::Closed:
+            code = ht::TerminalErrorCode::Closed;
+            break;
+        case dio::DeviceErrorCode::PermissionRequired:
+        case dio::DeviceErrorCode::PermissionDenied:
+        case dio::DeviceErrorCode::Busy:
+        case dio::DeviceErrorCode::Disconnected:
+        case dio::DeviceErrorCode::Timeout:
+        case dio::DeviceErrorCode::Io:
+            code = fallback;
+            break;
     }
-    return asio::serial_port_base::flow_control::none;
+    return {.code = code, .message = err.message};
 }
 
-struct SerialOwner {
-    asio::io_context io;
-    asio::executor_work_guard<asio::io_context::executor_type> work;
-    asio::serial_port port;
+std::string StripWindowsDevicePrefix(std::string_view name) {
+    if (name.starts_with("\\\\.\\") || name.starts_with("\\\\?\\")) {
+        return std::string(name.substr(4));
+    }
+    return std::string(name);
+}
 
-    SerialOwner() : work(asio::make_work_guard(io)), port(io) {}
+bool EqualsAsciiCaseInsensitive(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        auto lower = [](char c) noexcept -> char {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        if (lower(a[i]) != lower(b[i])) return false;
+    }
+    return true;
+}
 
-    void StopIo() {
-        asio::error_code ec;
-        if (port.is_open()) {
-            port.cancel(ec);
-            port.close(ec);
+bool PortNameMatches(std::string_view candidate, std::string_view target) {
+    if (candidate == target) return true;
+    const std::string c_stripped = StripWindowsDevicePrefix(candidate);
+    const std::string t_stripped = StripWindowsDevicePrefix(target);
+    return EqualsAsciiCaseInsensitive(c_stripped, t_stripped);
+}
+
+const dio::SerialPortInfo* FindPortMatch(
+    const std::vector<dio::SerialPortInfo>& ports,
+    std::string_view port_name,
+    std::uint64_t preferred_token) {
+    if (preferred_token != 0) {
+        for (const auto& p : ports) {
+            if (p.id.token == preferred_token && PortNameMatches(p.name, port_name)) {
+                return &p;
+            }
         }
-        work.reset();
-        io.stop();
+    }
+    for (const auto& p : ports) {
+        if (p.name == port_name) return &p;
+    }
+    for (const auto& p : ports) {
+        if (PortNameMatches(p.name, port_name)) return &p;
+    }
+    return nullptr;
+}
+
+struct PendingSerialRead {
+    std::uint64_t id = 0;
+    std::size_t max_bytes = 0;
+    huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done;
+};
+
+struct SerialIoState : std::enable_shared_from_this<SerialIoState> {
+    dio::SerialConnection conn;
+    bool local_echo = false;
+    bool crlf = false;
+    bool closed = false;
+    std::uint64_t next_read_id = 1;
+    std::vector<std::byte> rx_buffer;
+    std::optional<ht::TerminalExit> peer_exit;
+    std::optional<ht::TerminalError> fatal_error;
+    std::optional<PendingSerialRead> pending_read;
+    std::optional<huxerui::CallbackCompletion<void>> wake_reader;
+    std::optional<huxerui::TaskHandle> reader_task;
+
+    SerialIoState(dio::SerialConnection in_conn, bool in_local_echo, bool in_crlf)
+        : conn(std::move(in_conn)), local_echo(in_local_echo), crlf(in_crlf) {}
+
+    void WakeReaderIfNeeded() {
+        if (rx_buffer.size() < 65536 && wake_reader) {
+            auto wake = std::move(*wake_reader);
+            wake_reader.reset();
+            wake.Complete();
+        }
     }
 
-    ~SerialOwner() {
-        StopIo();
+    void DeliverReadIfReady() {
+        if (!pending_read) return;
+        if (!rx_buffer.empty()) {
+            const std::size_t count = std::min(pending_read->max_bytes, rx_buffer.size());
+            huxerui::Bytes chunk(
+                rx_buffer.begin(),
+                rx_buffer.begin() + static_cast<std::ptrdiff_t>(count));
+            rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(count));
+            auto req = std::move(*pending_read);
+            pending_read.reset();
+            WakeReaderIfNeeded();
+            req.done.Complete(ht::TerminalResult<ht::TerminalRead>::Success(ht::TerminalRead(std::move(chunk))));
+            return;
+        }
+        if (peer_exit) {
+            auto req = std::move(*pending_read);
+            pending_read.reset();
+            req.done.Complete(ht::TerminalResult<ht::TerminalRead>::Success(ht::TerminalRead(*peer_exit)));
+            return;
+        }
+        if (fatal_error) {
+            auto req = std::move(*pending_read);
+            pending_read.reset();
+            req.done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure(*fatal_error));
+        }
     }
 };
 
-class SerialAdapter final : public detail::ByteStreamAdapter {
-public:
-    SerialAdapter() : owner_(std::make_shared<SerialOwner>()) {}
-
-    ~SerialAdapter() override {
-        auto owner = owner_;
-        if (worker_.joinable()) {
-            if (worker_.get_id() == std::this_thread::get_id()) {
-                CloseSync();
-                if (owner) owner->StopIo();
-                worker_.detach();
-            } else {
-                if (owner) {
-                    asio::post(owner->io, [owner] { owner->StopIo(); });
-                }
-                worker_.join();
-            }
-        } else {
-            CloseSync();
-            if (owner) owner->StopIo();
-        }
-    }
-
-    std::error_code Open(const SerialConfig& config) {
-        std::error_code ec;
-        std::string device_path = config.port_name;
-#ifdef _WIN32
-        // Windows 下打开 COM10 及以上编号串口必须带 \\.\ 设备前缀
-        if (!device_path.starts_with("\\\\.\\") && device_path.size() >= 5) {
-            const bool is_com =
-                (device_path[0] == 'C' || device_path[0] == 'c') &&
-                (device_path[1] == 'O' || device_path[1] == 'o') &&
-                (device_path[2] == 'M' || device_path[2] == 'm');
-            if (is_com) {
-                bool all_digits = true;
-                for (std::size_t i = 3; i < device_path.size(); ++i) {
-                    if (device_path[i] < '0' || device_path[i] > '9') {
-                        all_digits = false;
-                        break;
+huxerui::Task<void> RunSerialReaderLoop(std::shared_ptr<SerialIoState> state) {
+    while (!state->closed) {
+        if (state->rx_buffer.size() >= 65536) {
+            co_await huxerui::AwaitCallback<void>(
+                [state](huxerui::CallbackCompletion<void> done) -> std::function<void()> {
+                    if (state->closed || state->rx_buffer.size() < 65536) {
+                        done.Complete();
+                        return {};
                     }
+                    state->wake_reader.emplace(std::move(done));
+                    return [state] { state->wake_reader.reset(); };
+                });
+            if (state->closed) co_return;
+        }
+
+        dio::ReadResult res = co_await state->conn.ReadAsync(8192);
+        if (state->closed) co_return;
+        if (!res.bytes.empty()) {
+            state->rx_buffer.insert(state->rx_buffer.end(), res.bytes.begin(), res.bytes.end());
+        }
+        if (res.error) {
+            if (res.error->code == dio::DeviceErrorCode::Disconnected) {
+                state->peer_exit = ht::TerminalExit{.reason = ht::TerminalExitReason::Disconnected};
+            } else {
+                state->fatal_error = MapDeviceError(*res.error, ht::TerminalErrorCode::IoFailed);
+            }
+            state->DeliverReadIfReady();
+            co_return;
+        }
+        state->DeliverReadIfReady();
+    }
+}
+
+class DeviceIoSerialBackend final : public ht::TerminalBackend {
+public:
+    explicit DeviceIoSerialBackend(std::shared_ptr<SerialIoState> state)
+        : state_(std::move(state)) {}
+
+    ~DeviceIoSerialBackend() override {
+        if (!state_ || state_->closed) return;
+        state_->closed = true;
+        if (state_->wake_reader) {
+            auto wake = std::move(*state_->wake_reader);
+            state_->wake_reader.reset();
+            wake.Complete();
+        }
+        if (state_->pending_read) {
+            auto req = std::move(*state_->pending_read);
+            state_->pending_read.reset();
+            req.done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                .code = ht::TerminalErrorCode::Closed,
+                .message = "Transport session closed",
+            }));
+        }
+        if (state_->reader_task) {
+            state_->reader_task->Cancel();
+            state_->reader_task.reset();
+        }
+    }
+
+    huxerui::Task<ht::TerminalResult<ht::TerminalRead>> ReadAsync(std::size_t maximum_bytes) override {
+        auto state = state_;
+        co_return co_await huxerui::AwaitCallback<ht::TerminalResult<ht::TerminalRead>>(
+            [state, maximum_bytes](huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done)
+                -> std::function<void()> {
+                if (state->closed) {
+                    done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                        .code = ht::TerminalErrorCode::Closed,
+                        .message = "Transport session is closed",
+                    }));
+                    return {};
                 }
-                if (all_digits) {
-                    device_path = "\\\\.\\" + device_path;
+                if (maximum_bytes == 0) {
+                    done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                        .code = ht::TerminalErrorCode::InvalidConfiguration,
+                        .message = "Read size must be positive",
+                    }));
+                    return {};
                 }
+                if (state->pending_read) {
+                    auto prev = std::move(*state->pending_read);
+                    state->pending_read.reset();
+                    prev.done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                        .code = ht::TerminalErrorCode::IoFailed,
+                        .message = "Superseded by newer read request",
+                    }));
+                }
+                const std::uint64_t id = state->next_read_id++;
+                state->pending_read.emplace(PendingSerialRead{
+                    .id = id,
+                    .max_bytes = maximum_bytes,
+                    .done = std::move(done),
+                });
+                state->DeliverReadIfReady();
+                return [state, id] {
+                    if (state->pending_read && state->pending_read->id == id) {
+                        state->pending_read.reset();
+                    }
+                };
+            });
+    }
+
+    huxerui::Task<ht::TerminalResult<void>> WriteAsync(huxerui::Bytes bytes) override {
+        auto state = state_;
+        if (state->closed) {
+            co_return ht::TerminalResult<void>::Failure({
+                .code = ht::TerminalErrorCode::Closed,
+                .message = "Transport session is closed",
+            });
+        }
+        if (state->fatal_error) {
+            co_return ht::TerminalResult<void>::Failure(*state->fatal_error);
+        }
+        if (state->peer_exit) {
+            co_return ht::TerminalResult<void>::Failure({
+                .code = ht::TerminalErrorCode::Closed,
+                .message = "Peer closed connection",
+            });
+        }
+        if (state->local_echo) {
+            auto echo = detail::BuildLocalEchoBytes(bytes);
+            if (!echo.empty()) {
+                state->rx_buffer.insert(state->rx_buffer.end(), echo.begin(), echo.end());
+                state->DeliverReadIfReady();
             }
         }
-#endif
-        owner_->port.open(device_path, ec);
-        if (ec) return ec;
-
-        owner_->port.set_option(asio::serial_port_base::baud_rate(config.baud_rate), ec);
-        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
-
-        owner_->port.set_option(asio::serial_port_base::character_size(config.data_bits), ec);
-        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
-
-        owner_->port.set_option(asio::serial_port_base::parity(MapParity(config.parity)), ec);
-        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
-
-        owner_->port.set_option(asio::serial_port_base::stop_bits(MapStopBits(config.stop_bits)), ec);
-        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
-
-        owner_->port.set_option(asio::serial_port_base::flow_control(MapFlowControl(config.flow_control)), ec);
-        if (ec) { asio::error_code ignored; owner_->port.close(ignored); return ec; }
-
-        worker_ = std::thread([o = owner_] { o->io.run(); });
-        return {};
-    }
-
-    void PostTask(std::function<void()> task) override {
-        asio::post(owner_->io, std::move(task));
-    }
-
-    void AsyncReadSome(
-        std::span<std::byte> buffer,
-        std::function<void(std::error_code, std::size_t)> on_done) override {
-        owner_->port.async_read_some(
-            asio::buffer(buffer.data(), buffer.size()),
-            [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
-                if (ec == asio::error::eof) {
-                    cb(detail::StreamEofError(), n);
-                } else {
-                    cb(ec, n);
-                }
-            });
-    }
-
-    void AsyncWrite(
-        std::span<const std::byte> data,
-        std::function<void(std::error_code, std::size_t)> on_done) override {
-        asio::async_write(
-            owner_->port,
-            asio::buffer(data.data(), data.size()),
-            [cb = std::move(on_done)](const asio::error_code& ec, std::size_t n) mutable {
-                cb(ec, n);
-            });
-    }
-
-    void CloseSync() override {
-        if (!owner_) return;
-        asio::error_code ec;
-        if (owner_->port.is_open()) {
-            owner_->port.cancel(ec);
-            owner_->port.close(ec);
+        auto outbound = detail::ApplyCrlfOutbound(bytes, state->crlf);
+        dio::WriteResult wr = co_await state->conn.WriteAsync(std::move(outbound));
+        if (wr.error) {
+            co_return ht::TerminalResult<void>::Failure(
+                MapDeviceError(*wr.error, state->closed ? ht::TerminalErrorCode::Closed : ht::TerminalErrorCode::IoFailed));
         }
+        co_return ht::TerminalResult<void>::Success();
+    }
+
+    huxerui::Task<ht::TerminalResult<void>> ResizeAsync(ht::TerminalSize) override {
+        co_return ht::TerminalResult<void>::Success();
+    }
+
+    huxerui::Task<ht::TerminalResult<void>> CloseAsync() override {
+        auto state = state_;
+        if (!state->closed) {
+            state->closed = true;
+            if (state->wake_reader) {
+                auto wake = std::move(*state->wake_reader);
+                state->wake_reader.reset();
+                wake.Complete();
+            }
+            if (state->pending_read) {
+                auto req = std::move(*state->pending_read);
+                state->pending_read.reset();
+                req.done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                    .code = ht::TerminalErrorCode::Closed,
+                    .message = "Transport session closed",
+                }));
+            }
+            if (state->reader_task) {
+                state->reader_task->Cancel();
+                state->reader_task.reset();
+            }
+        }
+        co_await state->conn.CloseAsync();
+        co_return ht::TerminalResult<void>::Success();
     }
 
 private:
-    std::shared_ptr<SerialOwner> owner_;
-    std::thread worker_;
+    std::shared_ptr<SerialIoState> state_;
 };
 
 } // namespace
@@ -204,59 +341,46 @@ ValidationResult ValidateSerialConfig(const SerialConfig& config) {
     if (config.data_bits < 5 || config.data_bits > 8) {
         return {.ok = false, .error = "Data bits must be between 5 and 8"};
     }
+    if (config.stop_bits == SerialStopBits::OnePointFive) {
+        return {.ok = false, .error = "1.5 stop bits is not supported"};
+    }
+    if (config.data_bits == 5 && config.stop_bits == SerialStopBits::Two) {
+        return {.ok = false, .error = "Two stop bits with 5 data bits is not supported"};
+    }
+    if (config.flow_control != SerialFlowControl::None) {
+        return {.ok = false, .error = "Serial flow control is not supported"};
+    }
     return {.ok = true};
 }
 
-std::vector<SerialPortInfo> DiscoverSerialPorts() {
+huxerui::Task<ht::TerminalResult<std::vector<SerialPortInfo>>>
+DiscoverSerialPortsAsync(std::shared_ptr<dio::Serial> serial) {
+    if (!serial) {
+        co_return ht::TerminalResult<std::vector<SerialPortInfo>>::Failure({
+            .code = ht::TerminalErrorCode::StartFailed,
+            .message = "DeviceIO Serial service is unavailable",
+        });
+    }
+    auto res = co_await serial->EnumerateAsync();
+    if (!res.Succeeded()) {
+        co_return ht::TerminalResult<std::vector<SerialPortInfo>>::Failure(
+            MapDeviceError(res.Error(), ht::TerminalErrorCode::IoFailed));
+    }
     std::vector<SerialPortInfo> out;
-#ifdef _WIN32
-    std::vector<wchar_t> buf(65536, L'\0');
-    const DWORD len = ::QueryDosDeviceW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    if (len > 0) {
-        const wchar_t* p = buf.data();
-        while (*p != L'\0') {
-            std::wstring ws(p);
-            if (ws.size() >= 4 && ws.compare(0, 3, L"COM") == 0 && ws[3] >= L'0' && ws[3] <= L'9') {
-                std::string name;
-                for (wchar_t ch : ws) name.push_back(static_cast<char>(ch));
-                out.push_back({.path = name, .label = name});
-            }
-            p += ws.size() + 1;
-        }
+    out.reserve(res.Value().size());
+    for (const auto& p : res.Value()) {
+        out.push_back({.path = p.name, .label = p.name, .token = p.id.token});
     }
-#elif defined(__APPLE__)
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator("/dev", ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!name.starts_with("cu.")) continue;
-        if (name == "cu.Bluetooth-Incoming-Port" || name == "cu.debug-console") continue;
-        out.push_back({.path = entry.path().string(), .label = name});
-    }
-#else
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator("/sys/class/tty", ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!std::filesystem::exists(entry.path() / "device", ec)) continue;
-        const std::string dev = "/dev/" + name;
-        if (std::filesystem::exists(dev, ec)) {
-            out.push_back({.path = dev, .label = dev});
-        }
-    }
-    for (const auto& entry : std::filesystem::directory_iterator("/dev", ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!(name.starts_with("ttyUSB") || name.starts_with("ttyACM") || name.starts_with("rfcomm"))) continue;
-        const std::string dev = entry.path().string();
-        if (std::ranges::find(out, dev, &SerialPortInfo::path) == out.end()) {
-            out.push_back({.path = dev, .label = dev});
-        }
-    }
-#endif
     std::ranges::sort(out, {}, &SerialPortInfo::path);
-    return out;
+    co_return ht::TerminalResult<std::vector<SerialPortInfo>>::Success(std::move(out));
 }
 
 huxerui::Task<ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>>
-ConnectSerialAsync(SerialConfig config) {
+ConnectSerialAsync(
+    std::shared_ptr<dio::Serial> serial,
+    const huxerui::TaskScope& tasks,
+    SerialConfig config,
+    std::uint64_t port_token) {
     const auto valid = ValidateSerialConfig(config);
     if (!valid.ok) {
         co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure({
@@ -264,26 +388,45 @@ ConnectSerialAsync(SerialConfig config) {
             .message = valid.error,
         });
     }
-
-    co_return co_await huxerui::AwaitCallback<ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>>(
-        [config = std::move(config)](
-            huxerui::CallbackCompletion<ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>> done) mutable {
-            std::thread([config = std::move(config), done = std::move(done)]() mutable {
-                auto adapter = std::make_unique<SerialAdapter>();
-                if (const std::error_code ec = adapter->Open(config)) {
-                    done.Complete(ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure({
-                        .code = ht::TerminalErrorCode::StartFailed,
-                        .message = config.port_name + ": " + ec.message(),
-                    }));
-                    return;
-                }
-                auto backend = detail::CreateStreamTerminalBackend(
-                    std::move(adapter),
-                    {.local_echo = config.local_echo, .crlf = config.crlf});
-                done.Complete(ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Success(std::move(backend)));
-            }).detach();
-            return std::function<void()>{};
+    if (!serial) {
+        co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure({
+            .code = ht::TerminalErrorCode::StartFailed,
+            .message = "DeviceIO Serial service is unavailable",
         });
+    }
+
+    auto listed = co_await serial->EnumerateAsync();
+    if (!listed.Succeeded()) {
+        co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure(
+            MapDeviceError(listed.Error(), ht::TerminalErrorCode::StartFailed));
+    }
+    const dio::SerialPortInfo* match = FindPortMatch(listed.Value(), config.port_name, port_token);
+    if (match == nullptr) {
+        co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure({
+            .code = ht::TerminalErrorCode::StartFailed,
+            .message = "Serial port not found: " + config.port_name,
+        });
+    }
+
+    const dio::SerialSettings settings{
+        .baud_rate = config.baud_rate,
+        .data_bits = config.data_bits,
+        .parity = MapParity(config.parity),
+        .stop_bits = MapStopBits(config.stop_bits),
+    };
+    auto opened = co_await serial->OpenAsync(match->id, settings);
+    if (!opened.Succeeded()) {
+        auto err = MapDeviceError(opened.Error(), ht::TerminalErrorCode::StartFailed);
+        err.message = config.port_name + ": " + err.message;
+        co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure(std::move(err));
+    }
+
+    auto state = std::make_shared<SerialIoState>(std::move(opened).Value(), config.local_echo, config.crlf);
+    state->reader_task = tasks.Launch([state]() -> huxerui::Task<void> {
+        co_await RunSerialReaderLoop(state);
+    });
+    co_return ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Success(
+        std::make_unique<DeviceIoSerialBackend>(std::move(state)));
 }
 
 } // namespace paniterm::transport

@@ -2,6 +2,7 @@ export module paniterm.cli.runner;
 
 import std;
 import huxerui;
+import DeviceIO;
 
 namespace paniterm::cli {
 
@@ -22,18 +23,24 @@ public:
 
     void OnRuntimeStopped() override {}
 
-    int RunTask(std::function<huxerui::Task<int>(const huxerui::TaskScope&)> fn) {
+    int RunTask(
+        std::function<huxerui::Task<int>(
+            const huxerui::TaskScope&,
+            std::shared_ptr<huxerui::deviceio::Serial>)> fn) {
         std::atomic<bool> finished{false};
         int result = 1;
         const huxerui::Application app{
             []() -> huxerui::View { return huxerui::Spacer(); },
             {
                 .application_hooks = {
+                    huxerui::deviceio::Install,
                     [&](huxerui::ApplicationContext&) {
                         const huxerui::TaskScope scope = huxerui::UseApplicationTaskScope();
-                        scope.Launch([&, scope]() -> huxerui::Task<void> {
+                        const std::shared_ptr<huxerui::deviceio::Serial> serial =
+                            huxerui::UseService<huxerui::deviceio::Serial>();
+                        scope.Launch([&, scope, serial]() -> huxerui::Task<void> {
                             try {
-                                result = co_await fn(scope);
+                                result = co_await fn(scope, serial);
                             } catch (const std::exception& e) {
                                 std::cerr << "error [internal]: " << e.what() << "\n";
                                 result = 1;
@@ -76,9 +83,21 @@ private:
 
 } // namespace detail
 
-export int RunCliTaskSync(std::function<huxerui::Task<int>(const huxerui::TaskScope&)> fn) {
+export int RunCliDeviceTaskSync(
+    std::function<huxerui::Task<int>(
+        const huxerui::TaskScope&,
+        std::shared_ptr<huxerui::deviceio::Serial>)> fn) {
     detail::HeadlessCliRuntime rt;
     return rt.RunTask(std::move(fn));
+}
+
+export int RunCliTaskSync(std::function<huxerui::Task<int>(const huxerui::TaskScope&)> fn) {
+    return RunCliDeviceTaskSync(
+        [fn = std::move(fn)](
+            const huxerui::TaskScope& tasks,
+            std::shared_ptr<huxerui::deviceio::Serial>) -> huxerui::Task<int> {
+            co_return co_await fn(tasks);
+        });
 }
 
 } // namespace paniterm::cli

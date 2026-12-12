@@ -3,6 +3,7 @@ export module paniterm.transport;
 import std;
 import huxerui;
 import huxerui.terminal;
+import DeviceIO;
 
 namespace paniterm::transport {
 
@@ -40,6 +41,7 @@ export struct SerialConfig {
 export struct SerialPortInfo {
     std::string path;
     std::string label;
+    std::uint64_t token = 0;
 
     bool operator==(const SerialPortInfo&) const = default;
 };
@@ -165,7 +167,8 @@ export ValidationResult ValidateUnixSocketConfig(const UnixSocketConfig& config)
 export ValidationResult ValidateContainerConfig(const ContainerConfig& config);
 export ValidationResult ValidateWslConfig(const WslConfig& config);
 
-export std::vector<SerialPortInfo> DiscoverSerialPorts();
+export huxerui::Task<huxerui::terminal::TerminalResult<std::vector<SerialPortInfo>>>
+DiscoverSerialPortsAsync(std::shared_ptr<huxerui::deviceio::Serial> serial);
 export std::vector<ContainerInfo> ParseContainerPsOutput(
     ContainerRuntime runtime,
     std::string_view stdout_text);
@@ -177,7 +180,11 @@ export CommandLaunchSpec BuildWslLaunchSpec(const WslConfig& config);
 export std::string FormatWslCommandLine(const WslConfig& config);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
-ConnectSerialAsync(SerialConfig config);
+ConnectSerialAsync(
+    std::shared_ptr<huxerui::deviceio::Serial> serial,
+    const huxerui::TaskScope& tasks,
+    SerialConfig config,
+    std::uint64_t port_token = 0);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
 ConnectTcpAsync(TcpConnectOptions options);

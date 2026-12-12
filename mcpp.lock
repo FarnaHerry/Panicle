@@ -5,6 +5,11 @@
 # file must not change depending on which command ran last.
 version = 2
 
+[package."Lib-DeviceIO"]
+version = "main"
+source  = "git+https://github.com/HuxerUI/Lib-DeviceIO.git#branch=main@74db1b6ca7bf09b25c4f1beb4adb01a3fa126773"
+hash    = "fnv1a:7f8fc0e0a6c7a572"
+
 [package."huxerui.terminal"]
 version = "main"
 source  = "git+https://github.com/HuxerUI/Lib-Terminal.git#branch=main@cbf4c36288f20bdf699c7521f146c715a5f88e2b"
@@ -48,15 +53,15 @@ hash    = "fnv1a:a63cc83cc8de541e"
 
 [package."openkal"]
 namespace = "mcpplibs"
-version = "0.26.2"
-source  = "index+mcpplibs@0.26.2"
-hash    = "fnv1a:5ff41d07721509b3"
+version = "0.26.4"
+source  = "index+mcpplibs@0.26.4"
+hash    = "fnv1a:5ff42307721513e5"
 
 [package."openkal-linux"]
 namespace = "mcpplibs"
-version = "0.27.4"
-source  = "index+mcpplibs@0.27.4"
-hash    = "fnv1a:4694743324a8feb3"
+version = "0.27.6"
+source  = "index+mcpplibs@0.27.6"
+hash    = "fnv1a:4694763324a90219"
 
 [package."mcpplibs.os"]
 namespace = "mcpplibs"

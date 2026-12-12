@@ -3,6 +3,7 @@ export module paniterm.ui.session_dialog;
 import std;
 import mcpplibs.os;
 import huxerui;
+import DeviceIO;
 import app.resources;
 import paniterm.log;
 import paniterm.ssh;
@@ -23,8 +24,16 @@ namespace plog = paniterm::log;
 
 namespace paniterm::ui {
 
-Task<void> RefreshSerialPortsAsync(State<std::vector<pt::SerialPortInfo>> target) {
-    target = co_await RunWorker(pt::DiscoverSerialPorts);
+Task<void> RefreshSerialPortsAsync(
+    std::shared_ptr<huxerui::deviceio::Serial> serial,
+    State<std::vector<pt::SerialPortInfo>> target) {
+    auto res = co_await pt::DiscoverSerialPortsAsync(std::move(serial));
+    if (res.Succeeded()) {
+        target = std::move(res).Value();
+    } else {
+        plog::LogWarn("transport", "Serial port discovery failed: " + res.Error().message);
+        target = std::vector<pt::SerialPortInfo>{};
+    }
 }
 
 Task<void> RefreshContainersAsync(State<std::vector<pt::ContainerInfo>> target) {
@@ -140,6 +149,7 @@ View SessionDialogContent(
     const TaskScope tasks = UseTaskScope();
     const ToastHandle toast = UseToast();
     const std::shared_ptr<FilePicker> picker = UseService<FilePicker>();
+    const std::shared_ptr<huxerui::deviceio::Serial> serial_service = UseService<huxerui::deviceio::Serial>();
     Lifecycle([form_state] {
         return [form_state] {
             form_state.Update([](QuickConnectForm& f) {
@@ -164,9 +174,11 @@ View SessionDialogContent(
     const QuickConnectForm& form = form_state;
     const ps::SessionProtocol proto = form.protocol;
 
-    Lifecycle([proto, tasks, serial_ports, containers, wsl_distros] {
+    Lifecycle([proto, tasks, serial_service, serial_ports, containers, wsl_distros] {
         if (proto == ps::SessionProtocol::Serial) {
-            tasks.Launch([serial_ports]() -> Task<void> { co_await RefreshSerialPortsAsync(serial_ports); });
+            tasks.Launch([serial_service, serial_ports]() -> Task<void> {
+                co_await RefreshSerialPortsAsync(serial_service, serial_ports);
+            });
         } else if (proto == ps::SessionProtocol::Container) {
             tasks.Launch([containers]() -> Task<void> { co_await RefreshContainersAsync(containers); });
         } else if (proto == ps::SessionProtocol::Wsl) {
@@ -533,15 +545,10 @@ View SessionDialogContent(
         (form.serial_data_bits >= 5 && form.serial_data_bits <= 8)
             ? static_cast<std::size_t>(form.serial_data_bits - 5)
             : 3U;
-    const std::size_t stopbits_idx = form.serial_stop_bits == pt::SerialStopBits::OnePointFive
-        ? 1U
-        : (form.serial_stop_bits == pt::SerialStopBits::Two ? 2U : 0U);
+    const std::size_t stopbits_idx = form.serial_stop_bits == pt::SerialStopBits::Two ? 1U : 0U;
     const std::size_t parity_idx = form.serial_parity == pt::SerialParity::Odd
         ? 1U
         : (form.serial_parity == pt::SerialParity::Even ? 2U : 0U);
-    const std::size_t flow_idx = form.serial_flow == pt::SerialFlowControl::Software
-        ? 1U
-        : (form.serial_flow == pt::SerialFlowControl::Hardware ? 2U : 0U);
 
     View serial_fields = Column {
         FormSectionHeader(app::strings::session_section_connection),
@@ -557,8 +564,10 @@ View SessionDialogContent(
             IconActionButton(
                 IconGlyph::Refresh,
                 app::strings::serial_refresh_ports,
-                [tasks, serial_ports] {
-                    tasks.Launch([serial_ports]() -> Task<void> { co_await RefreshSerialPortsAsync(serial_ports); });
+                [tasks, serial_service, serial_ports] {
+                    tasks.Launch([serial_service, serial_ports]() -> Task<void> {
+                        co_await RefreshSerialPortsAsync(serial_service, serial_ports);
+                    });
                 },
                 IconButtonSize::Field),
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -591,14 +600,12 @@ View SessionDialogContent(
         FormFieldLabel(app::strings::field_serial_stopbits),
         GlyphSegmentedBar(
             std::vector<GlyphSegmentItem>{
-                {.label = "1"}, {.label = "1.5"}, {.label = "2"},
+                {.label = "1"}, {.label = "2"},
             },
             stopbits_idx,
             [form_state](std::size_t idx) {
                 form_state.Update([idx](QuickConnectForm& f) {
-                    if (idx == 1U) f.serial_stop_bits = pt::SerialStopBits::OnePointFive;
-                    else if (idx == 2U) f.serial_stop_bits = pt::SerialStopBits::Two;
-                    else f.serial_stop_bits = pt::SerialStopBits::One;
+                    f.serial_stop_bits = (idx == 1U) ? pt::SerialStopBits::Two : pt::SerialStopBits::One;
                 });
             }),
         FormFieldLabel(app::strings::field_serial_parity),
@@ -614,21 +621,6 @@ View SessionDialogContent(
                     if (idx == 1U) f.serial_parity = pt::SerialParity::Odd;
                     else if (idx == 2U) f.serial_parity = pt::SerialParity::Even;
                     else f.serial_parity = pt::SerialParity::None;
-                });
-            }),
-        FormFieldLabel(app::strings::field_serial_flow),
-        GlyphSegmentedBar(
-            std::vector<GlyphSegmentItem>{
-                {.label = app::strings::serial_flow_none},
-                {.label = app::strings::serial_flow_sw},
-                {.label = app::strings::serial_flow_hw},
-            },
-            flow_idx,
-            [form_state](std::size_t idx) {
-                form_state.Update([idx](QuickConnectForm& f) {
-                    if (idx == 1U) f.serial_flow = pt::SerialFlowControl::Software;
-                    else if (idx == 2U) f.serial_flow = pt::SerialFlowControl::Hardware;
-                    else f.serial_flow = pt::SerialFlowControl::None;
                 });
             }),
         Switch(app::strings::serial_local_echo, form.serial_local_echo)

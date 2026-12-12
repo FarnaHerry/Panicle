@@ -15,6 +15,7 @@ id   = "io.github.paniterm.paniterm"
 [dependencies]
 huxerui.huxerui    = "0.5.5"
 huxerui.terminal   = { git = "https://github.com/HuxerUI/Lib-Terminal.git", branch = "main" }
+Lib-DeviceIO       = { git = "https://github.com/HuxerUI/Lib-DeviceIO.git", branch = "main" }
 compat.libssh2     = { version = "1.11.1", default-features = false }
 chriskohlhoff.asio = "1.38.2"
 mcpplibs.os        = "0.4.9"

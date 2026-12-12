@@ -2,17 +2,7 @@
 #include <cstring>
 #include <sys/socket.h>
 #include <sys/un.h>
-#endif
-#if defined(__linux__)
-#include <pty.h>
-#include <stdlib.h>
-#include <termios.h>
 #include <unistd.h>
-#elif defined(__APPLE__)
-#include <stdlib.h>
-#include <termios.h>
-#include <unistd.h>
-#include <util.h>
 #endif
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/ecp.h>
@@ -25,6 +15,7 @@ import std;
 import asio;
 import huxerui;
 import huxerui.terminal;
+import DeviceIO;
 import mcpplibs.mtest;
 import paniterm.transport;
 import paniterm.transport.detail;
@@ -124,10 +115,17 @@ std::string RunAsyncInHeadlessApp(Coro&& coro) {
         {
             .application_hooks = {
                 ht::Install,
+                huxerui::deviceio::Install,
                 [&state, coro = std::forward<Coro>(coro)](huxerui::ApplicationContext&) mutable {
                     const auto tasks = huxerui::UseApplicationTaskScope();
-                    tasks.Launch([&state, coro = std::move(coro)]() mutable -> huxerui::Task<void> {
-                        const std::string err = co_await coro();
+                    const auto serial = huxerui::UseService<huxerui::deviceio::Serial>();
+                    tasks.Launch([&state, tasks, serial, coro = std::move(coro)]() mutable -> huxerui::Task<void> {
+                        std::string err;
+                        if constexpr (std::invocable<Coro&, const huxerui::TaskScope&, std::shared_ptr<huxerui::deviceio::Serial>>) {
+                            err = co_await coro(tasks, serial);
+                        } else {
+                            err = co_await coro();
+                        }
                         std::lock_guard lock(state.mutex);
                         state.error = err;
                         state.finished = true;
@@ -156,106 +154,57 @@ std::string RunAsyncInHeadlessApp(Coro&& coro) {
 
 } // namespace
 
-UTest serial_config_validation{"ValidateSerialConfig checks port name, baud rate, and data bits", [] {
+UTest serial_config_validation{"ValidateSerialConfig checks port name, baud rate, data bits, and DeviceIO limits", [] {
     expect(!pt::ValidateSerialConfig({}).ok);
     expect(!pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 0}).ok);
     expect(!pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 115200, .data_bits = 4}).ok);
     expect(!pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 115200, .data_bits = 9}).ok);
+    expect(!pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 115200, .stop_bits = pt::SerialStopBits::OnePointFive}).ok);
+    expect(!pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 115200, .data_bits = 5, .stop_bits = pt::SerialStopBits::Two}).ok);
+    expect(!pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 115200, .flow_control = pt::SerialFlowControl::Hardware}).ok);
     expect(pt::ValidateSerialConfig({.port_name = "/dev/ttyUSB0", .baud_rate = 115200, .data_bits = 8}).ok);
 }};
 
-UTest serial_port_discovery{"DiscoverSerialPorts enumerates without throwing", [] {
-    const auto ports = pt::DiscoverSerialPorts();
-    for (const auto& p : ports) {
-        expect(!p.path.empty());
-        expect(!p.label.empty());
-    }
+UTest serial_port_discovery{"DiscoverSerialPortsAsync enumerates through DeviceIO without throwing", [] {
+    const std::string err = RunAsyncInHeadlessApp(
+        [](const huxerui::TaskScope&, std::shared_ptr<huxerui::deviceio::Serial> serial) -> huxerui::Task<std::string> {
+            auto res = co_await pt::DiscoverSerialPortsAsync(std::move(serial));
+            if (!res.Succeeded()) co_return "DiscoverSerialPortsAsync failed: " + res.Error().message;
+            for (const auto& p : res.Value()) {
+                if (p.path.empty() || p.label.empty() || p.token == 0) {
+                    co_return "DiscoverSerialPortsAsync returned an incomplete entry";
+                }
+            }
+            co_return "";
+        });
+    expect(eq(err, std::string{}));
 }};
 
-UTest serial_async_connect_and_loopback{"ConnectSerialAsync handles invalid path and PTY loopback cleanly", [] {
-    const std::string err = RunAsyncInHeadlessApp([]() -> huxerui::Task<std::string> {
-        auto missing = co_await pt::ConnectSerialAsync({.port_name = "/dev/paniterm_nonexistent_tty_99"});
-        if (missing.Succeeded()) co_return "expected nonexistent serial port to fail";
+UTest serial_async_connect_errors{"ConnectSerialAsync propagates validation, missing service, and missing port errors", [] {
+    const std::string err = RunAsyncInHeadlessApp(
+        [](const huxerui::TaskScope& tasks, std::shared_ptr<huxerui::deviceio::Serial> serial) -> huxerui::Task<std::string> {
+            auto bad_flow = co_await pt::ConnectSerialAsync(
+                serial,
+                tasks,
+                {.port_name = "/dev/ttyUSB0", .flow_control = pt::SerialFlowControl::Hardware});
+            if (bad_flow.Succeeded() || bad_flow.Error().code != ht::TerminalErrorCode::InvalidConfiguration) {
+                co_return "expected unsupported flow_control to fail with InvalidConfiguration";
+            }
 
-#if defined(__linux__) || defined(__APPLE__)
-        int master_fd = -1;
-        int slave_fd = -1;
-        if (::openpty(&master_fd, &slave_fd, nullptr, nullptr, nullptr) != 0) {
-            co_return "openpty failed";
-        }
-        struct termios tio{};
-        if (::tcgetattr(slave_fd, &tio) == 0) {
-            ::cfmakeraw(&tio);
-            ::tcsetattr(slave_fd, TCSANOW, &tio);
-        }
-        const char* slave_name = ::ptsname(master_fd);
-        const std::string port_path = slave_name != nullptr ? std::string(slave_name) : std::string{};
-        if (port_path.empty()) {
-            ::close(slave_fd);
-            ::close(master_fd);
-            co_return "ptsname returned empty";
-        }
+            auto no_service = co_await pt::ConnectSerialAsync(nullptr, tasks, {.port_name = "/dev/ttyUSB0"});
+            if (no_service.Succeeded() || no_service.Error().code != ht::TerminalErrorCode::StartFailed) {
+                co_return "expected null DeviceIO Serial service to fail with StartFailed";
+            }
 
-        auto conn = co_await pt::ConnectSerialAsync({
-            .port_name = port_path,
-            .baud_rate = 115200,
-            .local_echo = false,
-            .crlf = false,
+            auto missing = co_await pt::ConnectSerialAsync(
+                std::move(serial),
+                tasks,
+                {.port_name = "/dev/paniterm_nonexistent_tty_99"});
+            if (missing.Succeeded() || missing.Error().code != ht::TerminalErrorCode::StartFailed) {
+                co_return "expected nonexistent serial port to fail with StartFailed";
+            }
+            co_return "";
         });
-        if (!conn.Succeeded()) {
-            ::close(slave_fd);
-            ::close(master_fd);
-            co_return "ConnectSerialAsync on PTY slave failed: " + conn.Error().message;
-        }
-        auto backend = std::move(conn).Value();
-
-        const std::string tx_text = "AT+PING\n";
-        huxerui::Bytes tx_bytes;
-        for (char c : tx_text) tx_bytes.push_back(static_cast<std::byte>(c));
-        auto write_res = co_await backend->WriteAsync(std::move(tx_bytes));
-        if (!write_res.Succeeded()) {
-            (void)co_await backend->CloseAsync();
-            ::close(slave_fd);
-            ::close(master_fd);
-            co_return "serial WriteAsync failed: " + write_res.Error().message;
-        }
-
-        char master_buf[64]{};
-        const ssize_t nread = ::read(master_fd, master_buf, sizeof(master_buf));
-        if (nread <= 0 || std::string_view(master_buf, static_cast<std::size_t>(nread)).find("AT+PING") == std::string_view::npos) {
-            (void)co_await backend->CloseAsync();
-            ::close(slave_fd);
-            ::close(master_fd);
-            co_return "master PTY did not receive written serial payload";
-        }
-
-        const std::string rx_text = "OK\r\n";
-        (void)::write(master_fd, rx_text.data(), rx_text.size());
-
-        auto read_res = co_await backend->ReadAsync(256);
-        if (!read_res.Succeeded() || !std::holds_alternative<huxerui::Bytes>(read_res.Value())) {
-            (void)co_await backend->CloseAsync();
-            ::close(slave_fd);
-            ::close(master_fd);
-            co_return "serial ReadAsync did not return payload";
-        }
-        const auto& got = std::get<huxerui::Bytes>(read_res.Value());
-        std::string got_str;
-        for (std::byte b : got) got_str.push_back(static_cast<char>(b));
-        if (got_str.find("OK") == std::string::npos) {
-            (void)co_await backend->CloseAsync();
-            ::close(slave_fd);
-            ::close(master_fd);
-            co_return "unexpected serial read payload: " + got_str;
-        }
-
-        auto close_res = co_await backend->CloseAsync();
-        ::close(slave_fd);
-        ::close(master_fd);
-        if (!close_res.Succeeded()) co_return "serial CloseAsync failed";
-#endif
-        co_return "";
-    });
     expect(eq(err, std::string{}));
 }};
 

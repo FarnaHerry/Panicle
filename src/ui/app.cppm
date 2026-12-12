@@ -4,6 +4,7 @@ import std;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
+import DeviceIO;
 import app.resources;
 import paniterm.log;
 import paniterm.ssh;
@@ -926,6 +927,6 @@ const Application application{
     {
         .window = main_window_options,
         .show_debug_overlay = false,
-        .application_hooks = {ht::Install, InstallTray},
+        .application_hooks = {ht::Install, huxerui::deviceio::Install, InstallTray},
     },
 };

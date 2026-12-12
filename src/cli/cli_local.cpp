@@ -3,6 +3,8 @@ module paniterm.cli;
 import std;
 import nlohmann.json;
 import mcpplibs.os;
+import huxerui;
+import DeviceIO;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.credentials;
@@ -283,16 +285,24 @@ int HandleDiscoverCommand(std::span<const std::string_view> args, const CliIo& i
     }
 
     if (sub == "serial") {
-        const auto ports = pt::DiscoverSerialPorts();
-        nlohmann::json arr = nlohmann::json::array();
-        std::string text;
-        for (const auto& p : ports) {
-            arr.push_back({{"path", p.path}, {"label", p.label}});
-            text += p.path + "\n";
-        }
-        if (fmt == CliFormat::Json) return EmitJsonOk(io, {{"ports", std::move(arr)}});
-        WriteOut(io, text);
-        return 0;
+        return RunCliDeviceTaskSync(
+            [&io, fmt](
+                const huxerui::TaskScope&,
+                std::shared_ptr<huxerui::deviceio::Serial> serial) -> huxerui::Task<int> {
+                auto res = co_await pt::DiscoverSerialPortsAsync(std::move(serial));
+                if (!res.Succeeded()) {
+                    co_return EmitError(io, fmt, "discover_failed", res.Error().message);
+                }
+                nlohmann::json arr = nlohmann::json::array();
+                std::string text;
+                for (const auto& p : res.Value()) {
+                    arr.push_back({{"path", p.path}, {"label", p.label}});
+                    text += p.path + "\n";
+                }
+                if (fmt == CliFormat::Json) co_return EmitJsonOk(io, {{"ports", std::move(arr)}});
+                WriteOut(io, text);
+                co_return 0;
+            });
     }
     if (sub == "containers") {
         const auto list = pt::DiscoverContainers();

@@ -9,6 +9,7 @@ import nlohmann.json;
 import mcpplibs.os;
 import huxerui;
 import huxerui.terminal;
+import DeviceIO;
 import paniterm.ssh;
 import paniterm.hosts;
 import paniterm.settings;
@@ -556,16 +557,17 @@ int HandleSendCommand(std::span<const std::string_view> args, const CliIo& io, C
     }
 
     auto rejected_cert = std::make_shared<std::optional<pt::TlsCertChallenge>>();
-    return RunCliTaskSync([&, tx_bytes = std::move(tx_bytes), serial_cfg, tcp_cfg, unix_cfg,
-                           wait_ms, max_bytes, tls_policy, tls_fp, rejected_cert](
-                              const huxerui::TaskScope& tasks) mutable -> huxerui::Task<int> {
+    return RunCliDeviceTaskSync([&, tx_bytes = std::move(tx_bytes), serial_cfg, tcp_cfg, unix_cfg,
+                                 wait_ms, max_bytes, tls_policy, tls_fp, rejected_cert](
+                                    const huxerui::TaskScope& tasks,
+                                    std::shared_ptr<huxerui::deviceio::Serial> serial) mutable -> huxerui::Task<int> {
         ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>> conn_res =
             ht::TerminalResult<std::unique_ptr<ht::TerminalBackend>>::Failure({
                 .code = ht::TerminalErrorCode::InvalidConfiguration,
                 .message = "Missing transport config",
             });
         if (serial_cfg) {
-            conn_res = co_await pt::ConnectSerialAsync(*serial_cfg);
+            conn_res = co_await pt::ConnectSerialAsync(std::move(serial), tasks, *serial_cfg);
         } else if (unix_cfg) {
             conn_res = co_await pt::ConnectUnixSocketAsync(*unix_cfg);
         } else if (tcp_cfg) {
