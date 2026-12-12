@@ -41,6 +41,17 @@ export enum class IconGlyph {
     Sun,
     Moon,
     Monitor,
+    Home,
+    Grid,
+    List,
+    More,
+    Server,
+    Clock,
+    Pulse,
+    Duplicate,
+    SidebarToggle,
+    CollapseAll,
+    ExpandAll,
 };
 
 namespace {
@@ -295,6 +306,62 @@ void PaintGlyph(IconGlyph glyph, PaintContext& paint, Size size, Color color, fl
             ic.RoundRect(3.2F, 4.5F, 17.6F, 12.2F, 2.0F);
             ic.Line(12.0F, 16.7F, 12.0F, 19.6F);
             ic.Line(8.2F, 19.6F, 15.8F, 19.6F);
+            break;
+        case IconGlyph::Home:
+            ic.Poly({{3.5F, 11.2F}, {12.0F, 4.0F}, {20.5F, 11.2F}});
+            ic.Poly({{5.8F, 10.2F}, {5.8F, 19.6F}, {18.2F, 19.6F}, {18.2F, 10.2F}});
+            ic.Poly({{9.8F, 19.6F}, {9.8F, 13.8F}, {14.2F, 13.8F}, {14.2F, 19.6F}});
+            break;
+        case IconGlyph::Grid:
+            ic.RoundRect(3.8F, 3.8F, 6.8F, 6.8F, 1.5F);
+            ic.RoundRect(13.4F, 3.8F, 6.8F, 6.8F, 1.5F);
+            ic.RoundRect(3.8F, 13.4F, 6.8F, 6.8F, 1.5F);
+            ic.RoundRect(13.4F, 13.4F, 6.8F, 6.8F, 1.5F);
+            break;
+        case IconGlyph::List:
+            ic.Line(8.2F, 6.5F, 20.0F, 6.5F);
+            ic.Line(8.2F, 12.0F, 20.0F, 12.0F);
+            ic.Line(8.2F, 17.5F, 20.0F, 17.5F);
+            ic.Dot(4.5F, 6.5F, 1.15F);
+            ic.Dot(4.5F, 12.0F, 1.15F);
+            ic.Dot(4.5F, 17.5F, 1.15F);
+            break;
+        case IconGlyph::More:
+            ic.Dot(5.8F, 12.0F, 1.35F);
+            ic.Dot(12.0F, 12.0F, 1.35F);
+            ic.Dot(18.2F, 12.0F, 1.35F);
+            break;
+        case IconGlyph::Server:
+            ic.RoundRect(3.5F, 4.2F, 17.0F, 6.4F, 1.8F);
+            ic.RoundRect(3.5F, 13.4F, 17.0F, 6.4F, 1.8F);
+            ic.Dot(7.0F, 7.4F, 1.0F);
+            ic.Dot(7.0F, 16.6F, 1.0F);
+            ic.Line(11.0F, 7.4F, 17.0F, 7.4F);
+            ic.Line(11.0F, 16.6F, 17.0F, 16.6F);
+            break;
+        case IconGlyph::Clock:
+            ic.CircleOutline(12.0F, 12.0F, 8.2F);
+            ic.Line(12.0F, 7.5F, 12.0F, 12.2F);
+            ic.Line(12.0F, 12.2F, 15.6F, 14.2F);
+            break;
+        case IconGlyph::Pulse:
+            ic.Poly({{3.0F, 12.0F}, {7.0F, 12.0F}, {9.4F, 6.0F}, {13.6F, 18.0F}, {16.2F, 12.0F}, {21.0F, 12.0F}});
+            break;
+        case IconGlyph::Duplicate:
+            ic.RoundRect(8.2F, 8.2F, 12.0F, 12.0F, 2.0F);
+            ic.Poly({{15.8F, 8.2F}, {15.8F, 4.2F}, {4.2F, 4.2F}, {4.2F, 15.8F}, {8.2F, 15.8F}});
+            break;
+        case IconGlyph::SidebarToggle:
+            ic.RoundRect(3.2F, 4.2F, 17.6F, 15.6F, 2.4F);
+            ic.Line(9.0F, 4.2F, 9.0F, 19.8F);
+            break;
+        case IconGlyph::CollapseAll:
+            ic.Poly({{7.0F, 9.5F}, {12.0F, 5.2F}, {17.0F, 9.5F}});
+            ic.Poly({{7.0F, 14.5F}, {12.0F, 18.8F}, {17.0F, 14.5F}});
+            break;
+        case IconGlyph::ExpandAll:
+            ic.Poly({{7.0F, 8.0F}, {12.0F, 12.2F}, {17.0F, 8.0F}});
+            ic.Poly({{7.0F, 14.0F}, {12.0F, 18.2F}, {17.0F, 14.0F}});
             break;
     }
 }

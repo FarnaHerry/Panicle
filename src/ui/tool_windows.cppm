@@ -3,6 +3,7 @@ export module paniterm.ui.windows;
 import std;
 import huxerui;
 import paniterm.settings;
+import paniterm.ui.palette;
 import paniterm.ui.theme;
 
 using namespace huxerui;
@@ -22,8 +23,10 @@ View ToolWindowRoot(
                    ? ThemeBrightness::Light
                    : UseSystemThemeBrightness());
     const WindowHandle self_window = UseWindow();
+    const PanitermFonts fonts = ResolvePanitermFonts(current);
 
     Environment env;
+    env.Set(fonts);
     if (!current.language.empty()) {
         env.Set(Locale::FromLanguageTag(current.language));
     }
@@ -31,13 +34,13 @@ View ToolWindowRoot(
     return ProvideEnvironment(
         std::move(env),
         Theme {
-            BuildPanitermThemeDefinition(brightness),
+            BuildPanitermThemeDefinition(brightness, fonts),
             Column {
                 content_factory(self_window),
             }.With(
                 Grow(1.0F),
                 CrossAlign(CrossAxisAlignment::Stretch),
-                Background(BuildPanitermThemeSpec(brightness).colors.surface_container_low)),
+                Background(BuildPanitermThemeSpec(brightness, fonts).colors.surface_container_low)),
         });
 }
 

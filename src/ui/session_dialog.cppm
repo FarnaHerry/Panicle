@@ -143,6 +143,7 @@ View SessionDialogContent(
     std::function<bool(const SavedSessionSubmission&)> on_save_host,
     std::function<void(std::function<void(std::string)>)> on_pick_key) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
@@ -249,7 +250,7 @@ View SessionDialogContent(
                " -> " + rule.target_host + ":" + std::to_string(rule.target_port));
         saved_tunnel_views.push_back(
             Row {
-                Text(desc).Style({Font::Monospace(11.5F), colors.on_surface}).LineLimit(1).With(Grow(1.0F)),
+                Text(desc).Style({fonts.Mono(11.5F), colors.on_surface}).LineLimit(1).With(Grow(1.0F)),
                 Chip(app::strings::tunnel_auto_start, rule.auto_start)
                     .OnChanged([form_state, id = rule.id](bool on) {
                         form_state.Update([&](QuickConnectForm& f) {
@@ -573,7 +574,7 @@ View SessionDialogContent(
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         port_chips.empty()
             ? View(Text(app::strings::serial_no_ports)
-                       .Style({Font::System(11.5F), colors.on_surface_variant}))
+                       .Style({fonts.Ui(11.5F), colors.on_surface_variant}))
             : Flow(std::move(port_chips)).With(Spacing(5.0F)),
         FormFieldLabel(app::strings::field_serial_baud),
         Flow(std::move(baud_chips)).With(Spacing(5.0F)),
@@ -741,7 +742,7 @@ View SessionDialogContent(
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         container_chips.empty()
             ? View(Text(app::strings::no_containers)
-                       .Style({Font::System(11.5F), colors.on_surface_variant}))
+                       .Style({fonts.Ui(11.5F), colors.on_surface_variant}))
             : Flow(std::move(container_chips)).With(Spacing(5.0F)),
         TextField(form.container_shell)
             .Placeholder(app::strings::field_container_shell)
@@ -787,7 +788,7 @@ View SessionDialogContent(
         }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         wsl_chips.empty()
             ? View(Text(app::strings::no_wsl_distros)
-                       .Style({Font::System(11.5F), colors.on_surface_variant}))
+                       .Style({fonts.Ui(11.5F), colors.on_surface_variant}))
             : Flow(std::move(wsl_chips)).With(Spacing(5.0F)),
         TextField(form.wsl_user)
             .Placeholder(app::strings::field_wsl_user)
@@ -859,7 +860,7 @@ View SessionDialogContent(
             560.0F)
             .With(Grow(1.0F)),
         show_required_error.Get()
-            ? View(Text(ValidationErrorFor(proto)).Style({Font::System(12.0F), colors.error}))
+            ? View(Text(ValidationErrorFor(proto)).Style({fonts.Ui(12.0F), colors.error}))
             : View{},
     }.With(Grow(1.0F), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
 

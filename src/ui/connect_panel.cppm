@@ -174,6 +174,9 @@ export ps::SavedHost BuildSavedHost(const QuickConnectForm& f) {
         .default_remote_dir = f.default_remote_dir.text,
         .jump_host_id = f.jump_host_id,
         .tunnels = f.tunnels,
+        .os_kind = f.os_kind.empty() && f.original_host ? f.original_host->os_kind : f.os_kind,
+        .os_label = f.os_label.empty() && f.original_host ? f.original_host->os_label : f.os_label,
+        .last_connected_ms = f.original_host ? f.original_host->last_connected_ms : 0,
     };
 }
 
@@ -292,6 +295,8 @@ export QuickConnectForm FormFromSavedHost(const ps::SavedHost& h,
         .default_remote_dir = TextEditingValue::FromText(h.default_remote_dir),
         .jump_host_id = h.jump_host_id,
         .tunnels = h.tunnels,
+        .os_kind = h.os_kind,
+        .os_label = h.os_label,
     };
     auto loaded = ps::LoadHostSecretDetailed(ps::TargetForHost(h), path);
     form.saved_secret_unreadable = loaded.status == ps::LoadSecretStatus::Failed;
@@ -363,6 +368,9 @@ export ConnectRequest BuildConnectRequest(
     ConnectRequest req{
         .protocol = form.protocol,
         .saved_host_id = form.editing_host_id,
+        .display_title = form.name.text,
+        .os_kind = form.os_kind,
+        .os_label = form.os_label,
         .config = std::move(cfg),
         .default_remote_dir = form.default_remote_dir.text,
     };
@@ -406,6 +414,9 @@ export ConnectRequest BuildConnectRequestFromSaved(
     ConnectRequest req{
         .protocol = h.protocol,
         .saved_host_id = h.id,
+        .display_title = h.name,
+        .os_kind = h.os_kind,
+        .os_label = h.os_label,
         .config = std::move(cfg),
         .default_remote_dir = h.default_remote_dir,
     };
@@ -527,7 +538,7 @@ View PasswordPromptContent(
         Column {
             Text(StringVariant::Format(
                 passphrase ? app::strings::prompt_passphrase_body : app::strings::prompt_auth_body, target_label))
-                .Style({Font::System(13.0F), UseTheme().colors.on_surface_variant}),
+                .Style({UseEnvironment<PanitermFonts>().Ui(13.0F), UseTheme().colors.on_surface_variant}),
             TextField(pw_input.Get())
                 .Placeholder(passphrase ? app::strings::field_passphrase : app::strings::field_password)
                 .Variant(TextFieldVariant::Outlined)
@@ -646,6 +657,7 @@ export View ConnectSidebar(
     View extra_section = {}) {
     const ThemeSpec& theme = UseTheme();
     const ColorScheme& colors = theme.colors;
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const DialogHandle dialogs = UseDialog();
     const ToastHandle toast = UseToast();
@@ -718,7 +730,7 @@ export View ConnectSidebar(
                 Row {
                     GlyphIcon(summary.icon, 13.5F, summary.accent),
                     Text(summary.title)
-                        .Style({Font::System(12.5F).WithWeight(FontWeight::Medium), colors.on_surface})
+                        .Style({fonts.Ui(12.5F).WithWeight(FontWeight::Medium), colors.on_surface})
                         .LineLimit(1)
                         .With(Grow(1.0F)),
                     ProtocolBadge(summary.badge, summary.accent, SidebarAlpha(summary.accent, 0.13F)),
@@ -794,7 +806,7 @@ export View ConnectSidebar(
         if (show_extra) {
             scroll_items.push_back(
                 Text(app::strings::empty_saved_hosts)
-                    .Style({Font::System(11.5F), colors.on_surface_variant})
+                    .Style({fonts.Ui(11.5F), colors.on_surface_variant})
                     .With(Padding(EdgeInsets{.top = 4.0F, .right = 6.0F, .bottom = 4.0F, .left = 14.0F})));
         } else {
             scroll_items.push_back(
@@ -808,9 +820,9 @@ export View ConnectSidebar(
                         CornerRadius(10.0F),
                         Background(colors.primary_container)),
                     Text(app::strings::empty_saved_hosts)
-                        .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface}),
+                        .Style({fonts.Ui(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface}),
                     Text(app::strings::empty_saved_hosts_hint)
-                        .Style({Font::System(11.5F), colors.on_surface_variant})
+                        .Style({fonts.Ui(11.5F), colors.on_surface_variant})
                         .Align(TextAlign::Center),
                     on_add_session
                         ? View(ActionButton(app::strings::action_add_session, on_add_session, ActionTone::Primary))
@@ -839,7 +851,7 @@ export View ConnectSidebar(
     return Column {
         Row {
             Text(app::strings::section_saved_hosts)
-                .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                .Style({fonts.Ui(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                 .With(Grow(1.0F)),
             !hosts.empty()
                 ? ProtocolBadge(std::to_string(hosts.size()), colors.on_surface_variant, colors.surface_container_high)

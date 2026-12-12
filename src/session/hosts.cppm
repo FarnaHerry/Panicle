@@ -36,8 +36,18 @@ export struct SavedHost {
     std::optional<paniterm::transport::UnixSocketConfig> unix_socket_config;
     std::optional<paniterm::transport::ContainerConfig> container_config;
     std::optional<paniterm::transport::WslConfig> wsl_config;
+    std::string os_kind;
+    std::string os_label;
+    std::int64_t last_connected_ms = 0;
 
     bool operator==(const SavedHost&) const = default;
+};
+
+export struct OsIdentity {
+    std::string kind;
+    std::string label;
+
+    bool operator==(const OsIdentity&) const = default;
 };
 
 export struct JumpChainResult {
@@ -85,5 +95,9 @@ export JumpChainResult ResolveJumpChain(
     const std::vector<SavedHost>& hosts,
     std::string_view first_jump_id,
     std::string_view target_host_id = {});
+
+export std::string NormalizeOsKind(std::string_view text);
+
+export OsIdentity DetectOsFromSshBanner(std::string_view banner);
 
 } // namespace paniterm::session

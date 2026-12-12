@@ -4,6 +4,7 @@ import std;
 import huxerui;
 import huxerui.terminal;
 import DeviceIO;
+import paniterm.settings;
 
 namespace paniterm::transport {
 
@@ -131,6 +132,14 @@ export struct CommandLaunchSpec {
     bool operator==(const CommandLaunchSpec&) const = default;
 };
 
+export struct LocalShellInfo {
+    std::string name;
+    std::string path;
+    bool is_default = false;
+
+    bool operator==(const LocalShellInfo&) const = default;
+};
+
 export class TelnetCodec {
 public:
     explicit TelnetCodec(huxerui::terminal::TerminalSize initial_size = {});
@@ -175,6 +184,7 @@ export std::vector<ContainerInfo> ParseContainerPsOutput(
 export std::vector<std::string> ParseWslListOutput(std::span<const std::byte> raw_bytes);
 export std::vector<ContainerInfo> DiscoverContainers();
 export std::vector<std::string> DiscoverWslDistros();
+export std::vector<LocalShellInfo> DiscoverLocalShells();
 export CommandLaunchSpec BuildContainerExecSpec(const ContainerConfig& config);
 export CommandLaunchSpec BuildWslLaunchSpec(const WslConfig& config);
 export std::string FormatWslCommandLine(const WslConfig& config);
@@ -196,5 +206,23 @@ export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::
 ConnectWslAsync(
     WslConfig config,
     huxerui::terminal::TerminalSize initial_size = {.columns = 80, .rows = 24});
+
+export huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
+ConnectLocalPtyAsync(
+    huxerui::terminal::TerminalShellOptions shell,
+    huxerui::terminal::TerminalSize initial_size = {.columns = 80, .rows = 24});
+
+export void SetGlobalTerminalCursorStyle(paniterm::session::TerminalCursorStyle style);
+
+export paniterm::session::TerminalCursorStyle GetGlobalTerminalCursorStyle() noexcept;
+
+export std::string RewriteDefaultCursorReset(
+    std::string_view chunk,
+    paniterm::session::TerminalCursorStyle default_style,
+    std::string& pending_tail);
+
+export std::unique_ptr<huxerui::terminal::TerminalBackend> WrapTerminalBackendWithCursorMode(
+    std::unique_ptr<huxerui::terminal::TerminalBackend> inner,
+    huxerui::TaskScope tasks);
 
 } // namespace paniterm::transport

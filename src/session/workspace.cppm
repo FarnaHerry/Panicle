@@ -8,6 +8,7 @@ import paniterm.transport;
 namespace paniterm::session {
 
 export using TabId = std::uint64_t;
+export using PaneId = std::uint64_t;
 
 export enum class SessionKind {
     Console,
@@ -26,6 +27,39 @@ export enum class SessionKind {
 export struct SshSecretUsage {
     bool password = false;
     bool passphrase = false;
+};
+
+export struct RemovedTabEntry {
+    TabId id = 0;
+    std::function<void()> cancel_connect;
+};
+
+export struct RemovedSessions {
+    std::vector<RemovedTabEntry> removed_tabs;
+    std::vector<std::function<void()>> pane_cancels;
+    std::vector<huxerui::terminal::TerminalSession> terminals;
+    std::vector<std::shared_ptr<paniterm::ssh::SftpClient>> sftps;
+    std::vector<std::shared_ptr<paniterm::ssh::SshTunnelManager>> tunnels;
+    std::vector<std::shared_ptr<paniterm::ssh::SshSessionController>> controllers;
+};
+
+// 单个服务器或本地会话实例下的独立终端子页签状态
+export struct TerminalPane {
+    PaneId id = 0;
+    std::string title;
+    bool connecting = false;
+    std::optional<huxerui::terminal::TerminalSession> terminal;
+    std::uint64_t revision = 0;
+    std::function<void()> cancel_connect;
+    std::string error;
+
+    void AttachTerminal(huxerui::terminal::TerminalSession session) {
+        terminal = std::move(session);
+        connecting = false;
+        cancel_connect = {};
+        error.clear();
+        ++revision;
+    }
 };
 
 export struct SessionTab {
@@ -47,29 +81,128 @@ export struct SessionTab {
     std::optional<paniterm::transport::UnixSocketConfig> unix_socket_config;
     std::optional<paniterm::transport::ContainerConfig> container_config;
     std::optional<paniterm::transport::WslConfig> wsl_config;
-    std::optional<huxerui::terminal::TerminalSession> terminal;
+    std::vector<TerminalPane> panes;
+    std::optional<PaneId> active_pane;
+    PaneId next_pane_id = 1;
     std::uint64_t terminal_revision = 0;
     std::shared_ptr<paniterm::ssh::SftpClient> sftp;
     std::shared_ptr<paniterm::ssh::SshTunnelManager> tunnels;
+    std::shared_ptr<paniterm::ssh::SshSessionController> ssh_controller;
     std::function<void()> cancel_connect;
     std::string error;
+    std::string os_kind;
+    std::string os_label;
+    std::string kernel_version;
+    std::string timezone;
+    std::optional<double> uptime_seconds;
+    std::string server_banner;
+    std::string host_key_type;
+    std::string host_key_fingerprint;
+    std::string local_shell_path;
+    std::optional<int> latency_ms;
+
+    TerminalPane* FindPane(PaneId pane_id) {
+        const auto it = std::ranges::find(panes, pane_id, &TerminalPane::id);
+        return it == panes.end() ? nullptr : &*it;
+    }
+
+    const TerminalPane* FindPane(PaneId pane_id) const {
+        const auto it = std::ranges::find(panes, pane_id, &TerminalPane::id);
+        return it == panes.end() ? nullptr : &*it;
+    }
+
+    TerminalPane* ActivePane() {
+        if (active_pane.has_value()) {
+            if (auto* found = FindPane(*active_pane)) return found;
+        }
+        return panes.empty() ? nullptr : &panes.front();
+    }
+
+    const TerminalPane* ActivePane() const {
+        if (active_pane.has_value()) {
+            if (const auto* found = FindPane(*active_pane)) return found;
+        }
+        return panes.empty() ? nullptr : &panes.front();
+    }
+
+    const huxerui::terminal::TerminalSession* ActiveTerminal() const {
+        const auto* pane = ActivePane();
+        return (pane != nullptr && pane->terminal.has_value()) ? &*pane->terminal : nullptr;
+    }
+
+    PaneId AppendPane(std::string pane_title = {}, bool is_connecting = false) {
+        const PaneId pane_id = next_pane_id++;
+        panes.push_back(TerminalPane{
+            .id = pane_id,
+            .title = std::move(pane_title),
+            .connecting = is_connecting,
+        });
+        active_pane = pane_id;
+        return pane_id;
+    }
+
+    bool SelectPane(PaneId pane_id) {
+        if (FindPane(pane_id) == nullptr) return false;
+        active_pane = pane_id;
+        return true;
+    }
+
+    std::optional<TerminalPane> RemovePane(PaneId pane_id) {
+        const auto it = std::ranges::find(panes, pane_id, &TerminalPane::id);
+        if (it == panes.end()) return std::nullopt;
+        TerminalPane removed = std::move(*it);
+        const auto next_it = panes.erase(it);
+        if (active_pane == pane_id) {
+            if (panes.empty()) {
+                active_pane.reset();
+            } else {
+                active_pane = (next_it == panes.end()) ? panes.back().id : next_it->id;
+            }
+        }
+        return removed;
+    }
+
+    bool CanOpenAdditionalPane() const noexcept {
+        if (kind == SessionKind::Ssh) {
+            return ssh_controller != nullptr && ssh_controller->IsSessionAlive();
+        }
+        if (kind == SessionKind::LocalShell || kind == SessionKind::Console ||
+            kind == SessionKind::Container || kind == SessionKind::Wsl) {
+            return !connecting;
+        }
+        return false;
+    }
 
     void AttachTerminal(huxerui::terminal::TerminalSession session) {
-        terminal = std::move(session);
+        if (panes.empty()) {
+            (void)AppendPane({}, false);
+        }
+        if (auto* pane = ActivePane()) {
+            pane->AttachTerminal(std::move(session));
+        }
         ++terminal_revision;
     }
-};
 
-export struct RemovedTabEntry {
-    TabId id = 0;
-    std::function<void()> cancel_connect;
-};
-
-export struct RemovedSessions {
-    std::vector<RemovedTabEntry> removed_tabs;
-    std::vector<huxerui::terminal::TerminalSession> terminals;
-    std::vector<std::shared_ptr<paniterm::ssh::SftpClient>> sftps;
-    std::vector<std::shared_ptr<paniterm::ssh::SshTunnelManager>> tunnels;
+    void CollectResources(RemovedSessions& out) {
+        out.removed_tabs.push_back(RemovedTabEntry{
+            .id = id,
+            .cancel_connect = std::move(cancel_connect),
+        });
+        for (auto& pane : panes) {
+            if (pane.cancel_connect) {
+                out.pane_cancels.push_back(std::move(pane.cancel_connect));
+            }
+            if (pane.terminal) {
+                out.terminals.push_back(std::move(*pane.terminal));
+                pane.terminal.reset();
+            }
+        }
+        panes.clear();
+        active_pane.reset();
+        if (sftp) out.sftps.push_back(std::move(sftp));
+        if (tunnels) out.tunnels.push_back(std::move(tunnels));
+        if (ssh_controller) out.controllers.push_back(std::move(ssh_controller));
+    }
 };
 
 export struct WorkspaceTabs {
@@ -163,13 +296,7 @@ export struct WorkspaceTabs {
         RemovedSessions removed;
         const auto it = std::ranges::find(tabs, id, &SessionTab::id);
         if (it == tabs.end()) return removed;
-        removed.removed_tabs.push_back(RemovedTabEntry{
-            .id = it->id,
-            .cancel_connect = std::move(it->cancel_connect),
-        });
-        if (it->terminal) removed.terminals.push_back(std::move(*it->terminal));
-        if (it->sftp) removed.sftps.push_back(std::move(it->sftp));
-        if (it->tunnels) removed.tunnels.push_back(std::move(it->tunnels));
+        it->CollectResources(removed);
         const auto next_it = tabs.erase(it);
         if (active == id) {
             if (tabs.empty()) {
@@ -189,13 +316,7 @@ export struct WorkspaceTabs {
             if (tab.id == keep_id) {
                 kept.push_back(std::move(tab));
             } else {
-                closed.removed_tabs.push_back(RemovedTabEntry{
-                    .id = tab.id,
-                    .cancel_connect = std::move(tab.cancel_connect),
-                });
-                if (tab.terminal) closed.terminals.push_back(std::move(*tab.terminal));
-                if (tab.sftp) closed.sftps.push_back(std::move(tab.sftp));
-                if (tab.tunnels) closed.tunnels.push_back(std::move(tab.tunnels));
+                tab.CollectResources(closed);
             }
         }
         tabs = std::move(kept);
@@ -210,13 +331,7 @@ export struct WorkspaceTabs {
         bool active_removed = false;
         for (std::size_t i = *idx + 1; i < tabs.size(); ++i) {
             if (active == tabs[i].id) active_removed = true;
-            closed.removed_tabs.push_back(RemovedTabEntry{
-                .id = tabs[i].id,
-                .cancel_connect = std::move(tabs[i].cancel_connect),
-            });
-            if (tabs[i].terminal) closed.terminals.push_back(std::move(*tabs[i].terminal));
-            if (tabs[i].sftp) closed.sftps.push_back(std::move(tabs[i].sftp));
-            if (tabs[i].tunnels) closed.tunnels.push_back(std::move(tabs[i].tunnels));
+            tabs[i].CollectResources(closed);
         }
         tabs.erase(tabs.begin() + static_cast<std::ptrdiff_t>(*idx + 1), tabs.end());
         if (active_removed) {

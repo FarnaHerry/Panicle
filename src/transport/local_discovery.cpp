@@ -413,6 +413,79 @@ std::vector<std::string> DiscoverWslDistros() {
     }
 }
 
+// 枚举本机可用交互式 Shell 供本地终端菜单直接启动，默认项优先取当前环境 SHELL
+std::vector<LocalShellInfo> DiscoverLocalShells() {
+    std::vector<LocalShellInfo> out;
+    std::unordered_set<std::string> seen_paths;
+    std::unordered_set<std::string> seen_names;
+
+    auto add_if_exists = [&](const std::string& display_path, const std::string& label, bool is_def) {
+        if (display_path.empty() || seen_paths.contains(display_path)) return;
+        std::error_code ec;
+        const auto fs_path = mcpplibs::os::fs::from_utf8(display_path);
+        if (!std::filesystem::is_regular_file(fs_path, ec)) return;
+        std::string canonical_key = display_path;
+        if (const auto canon = std::filesystem::weakly_canonical(fs_path, ec); !ec && !canon.empty()) {
+            canonical_key = mcpplibs::os::fs::utf8(canon);
+        }
+        if (seen_paths.contains(canonical_key)) return;
+        if (!label.empty() && seen_names.contains(label)) return;
+        seen_paths.insert(display_path);
+        seen_paths.insert(canonical_key);
+        if (!label.empty()) seen_names.insert(label);
+        out.push_back(LocalShellInfo{
+            .name = label.empty() ? display_path : label,
+            .path = display_path,
+            .is_default = is_def,
+        });
+    };
+
+    if constexpr (mcpplibs::os::is_windows) {
+        const auto find_on_path = [](const char* exe_name) -> std::string {
+            for (const auto& dir : mcpplibs::os::env::search_path()) {
+                std::error_code ec;
+                const auto candidate = dir / exe_name;
+                if (std::filesystem::is_regular_file(candidate, ec)) {
+                    return mcpplibs::os::fs::utf8(candidate);
+                }
+            }
+            return {};
+        };
+        if (const std::string pwsh = find_on_path("pwsh.exe"); !pwsh.empty()) {
+            add_if_exists(pwsh, "PowerShell 7 (pwsh)", true);
+        }
+        if (const std::string ps = find_on_path("powershell.exe"); !ps.empty()) {
+            add_if_exists(ps, "Windows PowerShell", out.empty());
+        }
+        if (const std::string cmd = find_on_path("cmd.exe"); !cmd.empty()) {
+            add_if_exists(cmd, "Command Prompt (cmd)", out.empty());
+        }
+        return out;
+    } else {
+        std::string env_shell;
+        if (const auto v = mcpplibs::os::env::get("SHELL"); v.has_value() && !v->empty()) {
+            env_shell = *v;
+            const auto base = mcpplibs::os::fs::utf8(mcpplibs::os::fs::from_utf8(env_shell).filename());
+            add_if_exists(env_shell, base.empty() ? env_shell : base, true);
+        }
+        const std::array<std::pair<const char*, const char*>, 9> candidates{{
+            {"/bin/fish", "fish"},
+            {"/usr/bin/fish", "fish"},
+            {"/opt/homebrew/bin/fish", "fish"},
+            {"/bin/zsh", "zsh"},
+            {"/usr/bin/zsh", "zsh"},
+            {"/bin/bash", "bash"},
+            {"/usr/bin/bash", "bash"},
+            {"/bin/sh", "sh"},
+            {"/usr/bin/nu", "nu"},
+        }};
+        for (const auto& [path, name] : candidates) {
+            add_if_exists(path, name, out.empty());
+        }
+        return out;
+    }
+}
+
 CommandLaunchSpec BuildContainerExecSpec(const ContainerConfig& config) {
     const std::string runtime_bin =
         config.runtime == ContainerRuntime::Podman ? "podman" : "docker";

@@ -17,10 +17,12 @@ import huxerui;
 import huxerui.terminal;
 import DeviceIO;
 import mcpplibs.mtest;
+import paniterm.settings;
 import paniterm.transport;
 import paniterm.transport.detail;
 
 using namespace mcpplibs::mtest;
+namespace ps = paniterm::session;
 namespace pt = paniterm::transport;
 namespace ht = huxerui::terminal;
 
@@ -717,5 +719,109 @@ UTest wsl_connect_validation_and_platform{
 #endif
             co_return "";
         });
+        expect(eq(err, std::string{}));
+    }};
+
+UTest transport_local_shell_discovery{"DiscoverLocalShells discovers unique host interactive shells cleanly", [] {
+    const auto shells = pt::DiscoverLocalShells();
+    expect(!shells.empty());
+    std::unordered_set<std::string> paths;
+    for (const auto& s : shells) {
+        expect(!s.name.empty());
+        expect(!s.path.empty());
+        expect(paths.insert(s.path).second);
+    }
+}};
+
+UTest transport_cursor_mode_rewrite_and_live_push{
+    "CursorModeBackend emits default DECSCUSR, rewrites reset sequences across chunks, and pushes live changes", [] {
+        std::string tail;
+        expect(eq(
+            pt::RewriteDefaultCursorReset("hi\x1b[0 qok\x1b[ q\x1b[2 q!", ps::TerminalCursorStyle::Bar, tail),
+            std::string("hi\x1b[6 qok\x1b[6 q\x1b[2 q!")));
+        expect(tail.empty());
+
+        // 跨分片边界的 \x1b[0 q 应无缝重组改写
+        const std::string p1 = pt::RewriteDefaultCursorReset("abc\x1b[0", ps::TerminalCursorStyle::Underline, tail);
+        expect(eq(p1, std::string("abc")));
+        expect(eq(tail, std::string("\x1b[0")));
+        const std::string p2 = pt::RewriteDefaultCursorReset(" qdef", ps::TerminalCursorStyle::Underline, tail);
+        expect(eq(p2, std::string("\x1b[4 qdef")));
+        expect(tail.empty());
+
+        struct BlockingMockBackend final : public ht::TerminalBackend {
+            std::mutex m;
+            std::optional<huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>>> pending;
+            bool closed = false;
+
+            huxerui::Task<ht::TerminalResult<ht::TerminalRead>> ReadAsync(std::size_t) override {
+                co_return co_await huxerui::AwaitCallback<ht::TerminalResult<ht::TerminalRead>>(
+                    [this](huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>> done) {
+                        std::lock_guard lock(m);
+                        if (closed) {
+                            done.Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                                .code = ht::TerminalErrorCode::Closed,
+                                .message = "closed",
+                            }));
+                            return std::function<void()>{};
+                        }
+                        pending.emplace(std::move(done));
+                        return std::function<void()>{};
+                    });
+            }
+            huxerui::Task<ht::TerminalResult<void>> WriteAsync(huxerui::Bytes) override {
+                co_return ht::TerminalResult<void>::Success();
+            }
+            huxerui::Task<ht::TerminalResult<void>> ResizeAsync(ht::TerminalSize) override {
+                co_return ht::TerminalResult<void>::Success();
+            }
+            huxerui::Task<ht::TerminalResult<void>> CloseAsync() override {
+                std::optional<huxerui::CallbackCompletion<ht::TerminalResult<ht::TerminalRead>>> cb;
+                {
+                    std::lock_guard lock(m);
+                    closed = true;
+                    cb = std::move(pending);
+                    pending.reset();
+                }
+                if (cb) {
+                    cb->Complete(ht::TerminalResult<ht::TerminalRead>::Failure({
+                        .code = ht::TerminalErrorCode::Closed,
+                        .message = "closed",
+                    }));
+                }
+                co_return ht::TerminalResult<void>::Success();
+            }
+        };
+
+        pt::SetGlobalTerminalCursorStyle(ps::TerminalCursorStyle::Bar);
+        const std::string err = RunAsyncInHeadlessApp([]() -> huxerui::Task<std::string> {
+            const auto tasks = huxerui::UseApplicationTaskScope();
+            auto wrapped = pt::WrapTerminalBackendWithCursorMode(
+                std::make_unique<BlockingMockBackend>(), tasks);
+
+            auto first = co_await wrapped->ReadAsync(256);
+            if (!first.Succeeded() || !std::holds_alternative<huxerui::Bytes>(first.Value())) {
+                co_return "expected initial cursor escape sequence";
+            }
+            const auto& b1 = std::get<huxerui::Bytes>(first.Value());
+            const std::string s1(reinterpret_cast<const char*>(b1.data()), b1.size());
+            if (s1 != "\x1b[6 q") co_return "expected Bar sequence, got: " + s1;
+
+            // 空闲挂起读期间切换全局光标模式，应立即唤醒并推送新序列
+            tasks.Launch([]() -> huxerui::Task<void> {
+                co_await huxerui::Delay(std::chrono::milliseconds(15));
+                pt::SetGlobalTerminalCursorStyle(ps::TerminalCursorStyle::Underline);
+            });
+            auto second = co_await wrapped->ReadAsync(256);
+            (void)co_await wrapped->CloseAsync();
+            if (!second.Succeeded() || !std::holds_alternative<huxerui::Bytes>(second.Value())) {
+                co_return "expected live cursor switch sequence";
+            }
+            const auto& b2 = std::get<huxerui::Bytes>(second.Value());
+            const std::string s2(reinterpret_cast<const char*>(b2.data()), b2.size());
+            if (s2 != "\x1b[4 q") co_return "expected Underline sequence, got: " + s2;
+            co_return "";
+        });
+        pt::SetGlobalTerminalCursorStyle(ps::TerminalCursorStyle::Bar);
         expect(eq(err, std::string{}));
     }};

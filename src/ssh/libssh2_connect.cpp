@@ -113,6 +113,7 @@ struct HandshakeOutcome {
     std::string error;
     bool host_key_needs_confirm = false;
     HostKeyChallenge challenge;
+    std::string remote_banner;
 };
 
 struct KbdInteractiveCtx {
@@ -237,6 +238,10 @@ asio::awaitable<HandshakeOutcome> HandshakeOnCurrentSocket(
     if (rc != 0) {
         out.error = "SSH handshake failed: " + LastSessionError(state->session);
         co_return out;
+    }
+
+    if (const char* banner = libssh2_session_banner_get(raw_session); banner != nullptr) {
+        out.remote_banner = banner;
     }
 
     std::size_t hk_len = 0;
@@ -658,6 +663,9 @@ asio::awaitable<std::pair<std::string, SshExecResult>> RunExecOnAuthenticatedSes
 struct AuthenticatedSessionOutcome {
     std::shared_ptr<SshConnectionState> state;
     bool persist_host_key = false;
+    std::string remote_banner;
+    std::string host_key_type;
+    std::string host_key_fingerprint;
 };
 
 huxerui::Task<std::optional<bool>> ResolveHostKeyConfirmationAsync(
@@ -818,6 +826,9 @@ EstablishAuthenticatedStateAsync(HostConfig config, HostKeyConfirmFn on_host_key
     co_return Return::Success(AuthenticatedSessionOutcome{
         .state = std::move(state),
         .persist_host_key = *persist_target_hk,
+        .remote_banner = target_hs.remote_banner,
+        .host_key_type = target_hs.challenge.key_type,
+        .host_key_fingerprint = target_hs.challenge.sha256_fingerprint,
     });
 }
 
@@ -899,6 +910,10 @@ ConnectSshAsync(ConnectOptions options) {
         .backend = want_terminal ? detail::MakeLibssh2TerminalBackend(state) : nullptr,
         .sftp = detail::MakeLibssh2SftpClient(state),
         .tunnels = detail::MakeLibssh2TunnelManager(state),
+        .controller = detail::MakeLibssh2SessionController(state),
+        .remote_banner = std::move(outcome.remote_banner),
+        .host_key_type = std::move(outcome.host_key_type),
+        .host_key_fingerprint = std::move(outcome.host_key_fingerprint),
     });
 }
 
