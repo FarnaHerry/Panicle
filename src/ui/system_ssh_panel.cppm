@@ -113,6 +113,7 @@ export View SystemSshSection(
     std::function<void()> on_open_keys,
     std::function<void()> on_refresh) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const ApplicationHandle application = UseApplication();
@@ -179,7 +180,7 @@ export View SystemSshSection(
                 Row {
                     GlyphIcon(entry.trusted ? IconGlyph::Shield : IconGlyph::Connect, 13.5F, accent),
                     Text(title)
-                        .Style({Font::System(12.5F).WithWeight(FontWeight::Medium), colors.on_surface})
+                        .Style({fonts.Ui(12.5F).WithWeight(FontWeight::Medium), colors.on_surface})
                         .LineLimit(1)
                         .With(Grow(1.0F)),
                     ProtocolBadge(
@@ -272,7 +273,7 @@ export View SystemSshSection(
         if (items.empty()) {
             items.push_back(
                 Text(app::strings::empty_system_ssh)
-                    .Style({Font::System(11.5F), colors.on_surface_variant})
+                    .Style({fonts.Ui(11.5F), colors.on_surface_variant})
                     .With(Padding(EdgeInsets::Symmetric(4.0F, 6.0F))));
         }
         if (discovery.hashed_known_hosts_count > 0) {
@@ -281,7 +282,7 @@ export View SystemSshSection(
                 Text(StringVariant::Format(
                          app::strings::system_ssh_hashed_fmt,
                          std::to_string(discovery.hashed_known_hosts_count)))
-                    .Style({Font::System(11.0F), colors.on_surface_variant})
+                    .Style({fonts.Ui(11.0F), colors.on_surface_variant})
                     .With(Grow(1.0F)),
             }.With(
                 Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
@@ -317,7 +318,7 @@ export View SystemSshSection(
                     14.0F,
                     colors.on_surface_variant),
                 Text(app::strings::section_system_ssh)
-                    .Style({Font::System(12.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                    .Style({fonts.Ui(12.5F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                     .LineLimit(1)
                     .With(Grow(1.0F)),
                 !discovery.hosts.empty()

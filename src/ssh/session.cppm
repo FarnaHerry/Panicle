@@ -196,6 +196,40 @@ export struct Socks5RequestResult {
     std::string error;
 };
 
+export struct RemoteSystemInfo {
+    std::string os_kind;
+    std::string os_label;
+    std::string kernel_version;
+    std::string timezone;
+    std::optional<double> uptime_seconds;
+
+    bool operator==(const RemoteSystemInfo&) const = default;
+};
+
+export struct SshExecResult {
+    int exit_code = -1;
+    std::string exit_signal;
+    std::string stdout_text;
+    std::string stderr_text;
+};
+
+// 复用已认证 SSH 会话的通道控制器：负责按需开启新终端子通道与执行一次性只读探针命令
+export class SshSessionController {
+public:
+    virtual ~SshSessionController() = default;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<std::unique_ptr<huxerui::terminal::TerminalBackend>>>
+    OpenTerminalAsync(huxerui::terminal::TerminalSize initial_size) = 0;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
+    ExecCommandAsync(std::string command, int timeout_ms = 8000) = 0;
+
+    virtual bool IsSessionAlive() const noexcept = 0;
+
+    virtual huxerui::Task<huxerui::terminal::TerminalResult<void>>
+    CloseAsync() = 0;
+};
+
 export struct ConnectOptions {
     HostConfig config;
     huxerui::terminal::TerminalSize initial_size;
@@ -206,19 +240,23 @@ export struct ConnectResult {
     std::unique_ptr<huxerui::terminal::TerminalBackend> backend;
     std::shared_ptr<SftpClient> sftp;
     std::shared_ptr<SshTunnelManager> tunnels;
+    std::shared_ptr<SshSessionController> controller;
+    std::string remote_banner;
+    std::string host_key_type;
+    std::string host_key_fingerprint;
+};
+
+export struct LatencyProbeResult {
+    bool reachable = false;
+    int rtt_ms = -1;
+
+    bool operator==(const LatencyProbeResult&) const = default;
 };
 
 export struct SshExecOptions {
     HostConfig config;
     std::string command;
     HostKeyConfirmFn on_host_key;
-};
-
-export struct SshExecResult {
-    int exit_code = -1;
-    std::string exit_signal;
-    std::string stdout_text;
-    std::string stderr_text;
 };
 
 export ValidationResult ValidateHostConfig(const HostConfig& config);
@@ -306,6 +344,17 @@ ConnectSshAsync(ConnectOptions options);
 
 export huxerui::Task<huxerui::terminal::TerminalResult<SshExecResult>>
 ExecSshCommandAsync(SshExecOptions options);
+
+export LatencyProbeResult ProbeTcpLatency(
+    std::string_view host,
+    std::uint16_t port,
+    int timeout_ms = 2500);
+
+export std::string BuildRemoteSystemInfoProbeCommand();
+
+export RemoteSystemInfo ParseRemoteSystemInfoOutput(std::string_view stdout_text);
+
+export std::string FormatUptimeSeconds(double seconds, bool zh_locale = false);
 
 namespace detail {
 

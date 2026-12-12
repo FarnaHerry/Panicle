@@ -699,3 +699,77 @@ UTest ssh_closed_session_no_hang{
         };
         expect(eq(ClosedSessionRunner::Run(), std::string{}));
     }};
+
+UTest ssh_tcp_latency_probe{"ProbeTcpLatency measures loopback TCP accept RTT and rejects invalid targets", [] {
+    expect(!pssh::ProbeTcpLatency("", 22, 300).reachable);
+    expect(!pssh::ProbeTcpLatency("127.0.0.1", 0, 300).reachable);
+
+    asio::io_context io;
+    asio::ip::tcp::acceptor acceptor(io, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
+    const std::uint16_t port = acceptor.local_endpoint().port();
+    std::jthread server([&] {
+        asio::ip::tcp::socket peer(io);
+        asio::error_code ec;
+        acceptor.accept(peer, ec);
+    });
+
+    const auto probe = pssh::ProbeTcpLatency("127.0.0.1", port, 1500);
+    expect(probe.reachable);
+    expect(probe.rtt_ms >= 1);
+}};
+
+UTest ssh_remote_sysinfo_parse_and_format{
+    "ParseRemoteSystemInfoOutput and FormatUptimeSeconds handle Debian, CentOS, Alpine, and edge inputs", [] {
+        const std::string cmd = pssh::BuildRemoteSystemInfoProbeCommand();
+        expect(cmd.find("KERNEL=") != std::string::npos);
+        expect(cmd.find("/etc/os-release") != std::string::npos);
+        expect(cmd.find("UPTIME=") != std::string::npos);
+
+        const auto debian = pssh::ParseRemoteSystemInfoOutput(
+            "KERNEL=6.1.0-10-amd64\n"
+            "OS_PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n"
+            "OS_NAME=\"Debian GNU/Linux\"\n"
+            "OS_VERSION_ID=\"12\"\n"
+            "OS_ID=debian\n"
+            "TZ=Asia/Shanghai\n"
+            "UPTIME=17827200.50\n");
+        expect(eq(debian.kernel_version, std::string("6.1.0-10-amd64")));
+        expect(eq(debian.os_kind, std::string("debian")));
+        expect(eq(debian.os_label, std::string("Debian 12")));
+        expect(eq(debian.timezone, std::string("Asia/Shanghai")));
+        expect(debian.uptime_seconds.has_value());
+        expect(eq(pssh::FormatUptimeSeconds(*debian.uptime_seconds, true), std::string("206天 8小时")));
+        expect(eq(pssh::FormatUptimeSeconds(*debian.uptime_seconds, false), std::string("206d 8h")));
+
+        const auto centos = pssh::ParseRemoteSystemInfoOutput(
+            "KERNEL=3.10.0-1160.el7.x86_64\r\n"
+            "OS_ID=\"centos\"\r\n"
+            "OS_VERSION_ID=\"7\"\r\n"
+            "OS_PRETTY_NAME=\"CentOS Linux 7 (Core)\"\r\n"
+            "TZ=UTC\r\n"
+            "UPTIME=7500.0\r\n");
+        expect(eq(centos.kernel_version, std::string("3.10.0-1160.el7.x86_64")));
+        expect(eq(centos.os_kind, std::string("centos")));
+        expect(eq(centos.os_label, std::string("CentOS 7")));
+        expect(eq(centos.timezone, std::string("UTC")));
+        expect(centos.uptime_seconds.has_value());
+        expect(eq(pssh::FormatUptimeSeconds(*centos.uptime_seconds, true), std::string("2小时 5分钟")));
+        expect(eq(pssh::FormatUptimeSeconds(*centos.uptime_seconds, false), std::string("2h 5m")));
+
+        const auto alpine = pssh::ParseRemoteSystemInfoOutput(
+            "KERNEL=6.6.32-0-virt\n"
+            "OS_ID=alpine\n"
+            "OS_VERSION_ID=3.20.2\n"
+            "UPTIME=45.0\n");
+        expect(eq(alpine.os_kind, std::string("alpine")));
+        expect(eq(alpine.os_label, std::string("Alpine 3.20.2")));
+        expect(alpine.uptime_seconds.has_value());
+        expect(eq(pssh::FormatUptimeSeconds(*alpine.uptime_seconds, true), std::string("< 1分钟")));
+        expect(eq(pssh::FormatUptimeSeconds(*alpine.uptime_seconds, false), std::string("< 1m")));
+
+        const auto empty = pssh::ParseRemoteSystemInfoOutput("badline\nUPTIME=not_a_number\n");
+        expect(empty.kernel_version.empty());
+        expect(empty.timezone.empty());
+        expect(!empty.uptime_seconds.has_value());
+        expect(pssh::FormatUptimeSeconds(-10.0, true).empty());
+    }};

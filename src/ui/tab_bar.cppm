@@ -17,6 +17,8 @@ namespace ps = paniterm::session;
 namespace paniterm::ui {
 
 export struct TabCallbacks {
+    std::function<void()> on_select_home;
+    std::function<void(ps::TabId)> on_select_tab;
     std::function<void()> on_new_shell;
     std::function<void()> on_add_session;
     std::function<void()> on_toggle_sftp;
@@ -52,8 +54,8 @@ Color TabStatusColor(
     bool active) noexcept {
     if (!tab.error.empty()) return colors.error;
     if (tab.connecting) return pal.warning;
-    if (tab.terminal) {
-        const auto status = tab.terminal->Snapshot().status;
+    if (const auto* term = tab.ActiveTerminal()) {
+        const auto status = term->Snapshot().status;
         if (status == ht::TerminalStatus::Failed) return colors.error;
         if (status == ht::TerminalStatus::Exited || status == ht::TerminalStatus::Closed) {
             return colors.on_surface_variant;
@@ -77,11 +79,28 @@ bool CanReconnectTab(const ps::SessionTab& tab) {
         return false;
     }
     if (!tab.error.empty()) return true;
-    if (!tab.terminal) return false;
-    const auto status = tab.terminal->Snapshot().status;
+    const auto* term = tab.ActiveTerminal();
+    if (term == nullptr) return false;
+    const auto status = term->Snapshot().status;
     return status == ht::TerminalStatus::Exited ||
            status == ht::TerminalStatus::Closed ||
            status == ht::TerminalStatus::Failed;
+}
+
+std::optional<ps::TabId> PeekNeighborTab(const ps::WorkspaceTabs& ws, int delta) noexcept {
+    if (ws.tabs.size() < 2) return std::nullopt;
+    std::size_t idx = 0;
+    if (ws.active.has_value()) {
+        for (std::size_t i = 0; i < ws.tabs.size(); ++i) {
+            if (ws.tabs[i].id == *ws.active) {
+                idx = i;
+                break;
+            }
+        }
+    }
+    const std::size_t n = ws.tabs.size();
+    const std::size_t next = delta >= 0 ? ((idx + 1U) % n) : ((idx + n - 1U) % n);
+    return ws.tabs[next].id;
 }
 
 export bool HandleTabKeyShortcut(
@@ -95,22 +114,17 @@ export bool HandleTabKeyShortcut(
         : (event.modifiers.control && !event.modifiers.meta);
 
     if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
-        if (event.key == Key::Tab) {
-            bool changed = false;
-            tabs.Update([&changed, shift = event.modifiers.shift](ps::WorkspaceTabs& w) {
-                changed = shift ? w.SelectPrevTab() : w.SelectNextTab();
-            });
-            return changed;
-        }
-        if (event.key == Key::PageDown && !event.modifiers.shift) {
-            bool changed = false;
-            tabs.Update([&changed](ps::WorkspaceTabs& w) { changed = w.SelectNextTab(); });
-            return changed;
-        }
-        if (event.key == Key::PageUp && !event.modifiers.shift) {
-            bool changed = false;
-            tabs.Update([&changed](ps::WorkspaceTabs& w) { changed = w.SelectPrevTab(); });
-            return changed;
+        if (event.key == Key::Tab ||
+            ((event.key == Key::PageDown || event.key == Key::PageUp) && !event.modifiers.shift)) {
+            const int delta = (event.key == Key::PageUp || (event.key == Key::Tab && event.modifiers.shift)) ? -1 : 1;
+            const auto target = PeekNeighborTab(tabs.Get(), delta);
+            if (!target.has_value()) return false;
+            if (callbacks.on_select_tab) {
+                callbacks.on_select_tab(*target);
+            } else {
+                tabs.Update([id = *target](ps::WorkspaceTabs& w) { w.active = id; });
+            }
+            return true;
         }
     }
 
@@ -165,6 +179,10 @@ export bool HandleTabKeyShortcut(
         ? (event.modifiers.meta && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift)
         : (event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift);
     if (jump_mod) {
+        if (event.key == Key::Digit0 && callbacks.on_select_home) {
+            callbacks.on_select_home();
+            return true;
+        }
         std::optional<std::size_t> index;
         switch (event.key) {
             case Key::Digit1: index = 0; break;
@@ -179,31 +197,105 @@ export bool HandleTabKeyShortcut(
             default: break;
         }
         if (index.has_value()) {
-            bool changed = false;
-            tabs.Update([&changed, idx = *index](ps::WorkspaceTabs& w) {
-                changed = w.SelectTabByIndex(idx);
-            });
-            return changed;
+            const ps::WorkspaceTabs ws = tabs.Get();
+            if (*index >= ws.tabs.size()) return false;
+            const ps::TabId target_id = ws.tabs[*index].id;
+            if (callbacks.on_select_tab) {
+                callbacks.on_select_tab(target_id);
+            } else {
+                tabs.Update([target_id](ps::WorkspaceTabs& w) { w.active = target_id; });
+            }
+            return true;
         }
     }
     return false;
 }
 
+// 顶栏一体化标签条：固定「主页」按钮 + 快速切换菜单 + 动态会话标签（带官方系统图标）
 [[huxerui::composable]]
-export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
+export View UnifiedTabStrip(
+    State<ps::WorkspaceTabs> tabs,
+    bool on_home,
+    TabCallbacks callbacks) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const bool is_compact = UseViewportClass() == ViewportClass::Compact;
     const MenuHandle menu = UseMenu();
+    const ViewHandle jump_anchor = UseViewHandle();
     const ps::WorkspaceTabs& current = tabs;
     const std::size_t count = current.tabs.size();
+
+    View home_tab = Row {
+        GlyphIcon(IconGlyph::Home, 13.5F, on_home ? colors.primary : colors.on_surface_variant),
+        is_compact
+            ? View{}
+            : View(Text(app::strings::nav_home)
+                       .Style({fonts.Ui(12.5F).WithWeight(on_home ? FontWeight::SemiBold : FontWeight::Medium),
+                               on_home ? colors.on_surface : colors.on_surface_variant})
+                       .LineLimit(1)),
+    }.With(
+        Frame{.height = 28.0F},
+        Padding(is_compact ? EdgeInsets::Symmetric(8.0F, 0.0F) : EdgeInsets::Symmetric(10.0F, 0.0F)),
+        Spacing(is_compact ? 0.0F : 6.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        CornerRadius(6.5F),
+        Background(on_home ? colors.surface_container_high : Color::Transparent()),
+        Border{on_home ? pal.border_default : Color::Transparent(), on_home ? 1.0F : 0.0F},
+        Tooltip(app::strings::nav_home),
+        Indication{
+            .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.5F}},
+            .hover = IndicationLayer{
+                .fill = on_home ? Color::Transparent() : colors.surface_container,
+                .placement = IndicationPlacement::BehindContent,
+                .enter = TweenSpec{.duration = 0.12, .easing = Easing::EaseOut},
+                .exit = TweenSpec{.duration = 0.18, .easing = Easing::EaseOut},
+            },
+            .press = IndicationLayer{
+                .fill = colors.surface_container_highest,
+                .placement = IndicationPlacement::BehindContent,
+                .enter = TweenSpec{.duration = 0.06, .easing = Easing::EaseOut},
+                .exit = TweenSpec{.duration = 0.14, .easing = Easing::EaseOut},
+            },
+        },
+        Semantics{.role = SemanticRole::Tab, .label = UseString(app::strings::nav_home), .selected = on_home})
+     .OnClick([cb = callbacks.on_select_home] {
+         if (cb) cb();
+     });
+
+    View quick_jump = IconActionButton(
+        IconGlyph::ChevronDown,
+        app::strings::nav_quick_jump,
+        [menu, jump_anchor, tabs, callbacks] {
+            const ps::WorkspaceTabs ws = tabs.Get();
+            std::vector<MenuEntry> entries;
+            entries.emplace_back(MenuItem(app::strings::nav_home, [cb = callbacks.on_select_home] {
+                if (cb) cb();
+            }));
+            if (!ws.tabs.empty()) {
+                entries.emplace_back(MenuSection{});
+                for (const auto& t : ws.tabs) {
+                    entries.emplace_back(MenuItem(t.title, [tabs, cb = callbacks.on_select_tab, id = t.id] {
+                        if (cb) cb(id);
+                        else tabs.Update([id](ps::WorkspaceTabs& w) { w.active = id; });
+                    }));
+                }
+            }
+            entries.emplace_back(MenuSection{});
+            entries.emplace_back(MenuItem(app::strings::tab_new, [cb = callbacks.on_new_shell] {
+                if (cb) cb();
+            }));
+            menu.Show(jump_anchor, std::move(entries));
+        },
+        IconButtonSize::Compact)
+        .With(jump_anchor);
 
     std::vector<View> tab_views;
     tab_views.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         const ps::SessionTab& tab = current.tabs[i];
-        const bool active = current.active == tab.id;
+        const bool active = !on_home && current.active == tab.id;
         const bool can_move_left = i > 0;
         const bool can_move_right = (i + 1) < count;
         const bool has_others = count > 1;
@@ -213,14 +305,23 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
         const Color label_color = !tab.error.empty()
             ? colors.error
             : (active ? colors.on_surface : colors.on_surface_variant);
+        const bool use_os_logo =
+            (tab.kind == ps::SessionKind::Ssh || tab.kind == ps::SessionKind::Sftp) && tab.ssh_config.has_value();
+
+        View leading_icon = use_os_logo
+            ? OsLogoIcon(tab.os_kind, 14.0F)
+            : GlyphIcon(KindGlyph(tab.kind), 13.5F, icon_color);
 
         View item = Row {
-            GlyphIcon(KindGlyph(tab.kind), 13.5F, icon_color),
+            std::move(leading_icon),
+            (tab.connecting || !tab.error.empty())
+                ? StatusDot(!tab.error.empty() ? colors.error : pal.warning, 5.5F)
+                : View{},
             Text(tab.title)
-                .Style({Font::System(12.5F).WithWeight(active ? FontWeight::Medium : FontWeight::Regular),
+                .Style({fonts.Ui(12.0F).WithWeight(active ? FontWeight::Medium : FontWeight::Regular),
                         label_color})
                 .LineLimit(1)
-                .With(Frame{.max_width = is_compact ? 140.0F : 200.0F}),
+                .With(Frame{.max_width = is_compact ? 110.0F : 168.0F}),
             IconActionButton(
                 IconGlyph::Close,
                 app::strings::tab_close,
@@ -230,29 +331,32 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
                 IconButtonSize::Compact),
         }
             .With(
-                Frame{.min_height = 30.0F},
-                Padding(EdgeInsets{.top = 3.0F, .right = 4.0F, .bottom = 3.0F, .left = 10.0F}),
-                Spacing(7.0F),
+                Frame{.height = 28.0F},
+                Padding(EdgeInsets{.top = 0.0F, .right = 3.0F, .bottom = 0.0F, .left = 9.0F}),
+                Spacing(6.0F),
                 CrossAlign(CrossAxisAlignment::Center),
-                CornerRadius(7.0F),
+                CornerRadius(6.5F),
                 Border{active ? pal.border_default : Color::Transparent(), active ? 1.0F : 0.0F},
                 Background(active ? colors.surface_container_high : Color::Transparent()),
                 Indication{
-                    .geometry = IndicationGeometry{
-                        .clip_corner_radii = CornerRadii{7.0F},
-                    },
+                    .geometry = IndicationGeometry{.clip_corner_radii = CornerRadii{6.5F}},
                     .hover = IndicationLayer{
                         .fill = active ? Color::Transparent() : colors.surface_container,
                         .placement = IndicationPlacement::BehindContent,
+                        .enter = TweenSpec{.duration = 0.12, .easing = Easing::EaseOut},
+                        .exit = TweenSpec{.duration = 0.18, .easing = Easing::EaseOut},
                     },
                     .press = IndicationLayer{
                         .fill = colors.surface_container_highest,
                         .placement = IndicationPlacement::BehindContent,
+                        .enter = TweenSpec{.duration = 0.06, .easing = Easing::EaseOut},
+                        .exit = TweenSpec{.duration = 0.14, .easing = Easing::EaseOut},
                     },
                 },
                 Semantics{.role = SemanticRole::Tab, .selected = active})
-            .OnClick([tabs, tab_id] {
-                tabs.Update([tab_id](ps::WorkspaceTabs& w) { w.active = tab_id; });
+            .OnClick([tabs, cb = callbacks.on_select_tab, tab_id] {
+                if (cb) cb(tab_id);
+                else tabs.Update([tab_id](ps::WorkspaceTabs& w) { w.active = tab_id; });
             })
             .On<ViewEvents::ContextMenuRequested>(
                 [menu, tabs, callbacks, tab_id, can_move_left, can_move_right, has_others, can_reconnect](
@@ -300,24 +404,17 @@ export View TabBar(State<ps::WorkspaceTabs> tabs, TabCallbacks callbacks) {
     }
 
     return Row {
-        HorizontalScrollPane(
-            Row(std::move(tab_views))
-                .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center), Semantics{.role = SemanticRole::TabList}),
-            320.0F)
-            .With(Grow(1.0F), Frame{.height = 30.0F}),
-        IconActionButton(
-            IconGlyph::Add,
-            app::strings::tab_new,
-            [on_new_shell = callbacks.on_new_shell] {
-                if (on_new_shell) on_new_shell();
-            },
-            IconButtonSize::Toolbar),
-    }.With(
-        Frame{.min_height = 38.0F},
-        Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-        Spacing(6.0F),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background(colors.surface));
+        std::move(home_tab),
+        std::move(quick_jump),
+        !tab_views.empty()
+            ? HorizontalScrollPane(
+                  Row(std::move(tab_views))
+                      .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center),
+                            Semantics{.role = SemanticRole::TabList}),
+                  320.0F)
+                  .With(Grow(1.0F), Frame{.height = 28.0F})
+            : Spacer().With(Grow(1.0F)),
+    }.With(Grow(1.0F), Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
 }
 
 } // namespace paniterm::ui

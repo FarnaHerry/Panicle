@@ -191,3 +191,50 @@ UTest workspace_cancel_hooks_on_removal{"WorkspaceTabs carries cancel callbacks 
     }
     expect(eq(cancelled, 4));
 }};
+
+UTest workspace_multi_pane_lifecycle{
+    "SessionTab manages multiple terminal panes and collects pane cancel hooks on tab removal", [] {
+        ps::WorkspaceTabs ws;
+        const auto id = ws.AppendTab(ps::SessionKind::LocalShell, "fish", false);
+        auto* tab = ws.Find(id);
+        expect(tab != nullptr);
+        expect(tab->CanOpenAdditionalPane());
+
+        const auto p1 = tab->AppendPane({}, false);
+        const auto p2 = tab->AppendPane({}, true);
+        const auto p3 = tab->AppendPane("logs", true);
+        expect(eq(tab->panes.size(), std::size_t{3}));
+        expect(tab->ActivePane() != nullptr);
+        expect(eq(tab->ActivePane()->id, p3));
+        expect(eq(tab->ActivePane()->title, std::string("logs")));
+
+        expect(tab->SelectPane(p1));
+        expect(eq(tab->ActivePane()->id, p1));
+        expect(!tab->SelectPane(999));
+
+        int pane_cancelled = 0;
+        tab->FindPane(p2)->cancel_connect = [&] { ++pane_cancelled; };
+        tab->FindPane(p3)->cancel_connect = [&] { ++pane_cancelled; };
+
+        auto removed_p2 = tab->RemovePane(p2);
+        expect(removed_p2.has_value());
+        expect(eq(removed_p2->id, p2));
+        if (removed_p2->cancel_connect) removed_p2->cancel_connect();
+        expect(eq(pane_cancelled, 1));
+        expect(eq(tab->panes.size(), std::size_t{2}));
+        expect(eq(tab->ActivePane()->id, p1));
+
+        // 选中尾页签后移除它，应自动回退激活前一个子页签
+        expect(tab->SelectPane(p3));
+        const auto removed_tab = ws.RemoveTab(id);
+        expect(eq(removed_tab.removed_tabs.size(), std::size_t{1}));
+        expect(eq(removed_tab.pane_cancels.size(), std::size_t{1}));
+        removed_tab.pane_cancels[0]();
+        expect(eq(pane_cancelled, 2));
+
+        // 独占 1:1 传输（串口）与未认证控制器 SSH 不允许直接新建子终端
+        const auto serial_id = ws.AppendTab(ps::SessionKind::Serial, "/dev/ttyUSB0", false);
+        expect(!ws.Find(serial_id)->CanOpenAdditionalPane());
+        const auto ssh_id = ws.AppendTab(ps::SessionKind::Ssh, "prod", false);
+        expect(!ws.Find(ssh_id)->CanOpenAdditionalPane());
+    }};

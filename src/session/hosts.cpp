@@ -366,6 +366,16 @@ LoadHostsResult LoadSavedHostsDetailed(const std::filesystem::path& path) {
         if (entry.contains("jump_host_id") && entry["jump_host_id"].is_string()) {
             item.jump_host_id = entry["jump_host_id"].get<std::string>();
         }
+        if (entry.contains("os_kind") && entry["os_kind"].is_string()) {
+            item.os_kind = NormalizeOsKind(entry["os_kind"].get<std::string>());
+        }
+        if (entry.contains("os_label") && entry["os_label"].is_string()) {
+            item.os_label = entry["os_label"].get<std::string>();
+        }
+        if (entry.contains("last_connected_ms") && entry["last_connected_ms"].is_number_integer()) {
+            const auto ts = entry["last_connected_ms"].get<std::int64_t>();
+            if (ts > 0) item.last_connected_ms = ts;
+        }
         if (entry.contains("tunnels") && entry["tunnels"].is_array()) {
             std::unordered_set<std::string> seen_tunnel_ids;
             for (const auto& tentry : entry["tunnels"]) {
@@ -552,6 +562,15 @@ bool SaveHostsToFile(const std::vector<SavedHost>& hosts, const std::filesystem:
                 if (!h.jump_host_id.empty()) {
                     obj["jump_host_id"] = h.jump_host_id;
                 }
+                if (!h.os_kind.empty()) {
+                    obj["os_kind"] = NormalizeOsKind(h.os_kind);
+                }
+                if (!h.os_label.empty()) {
+                    obj["os_label"] = h.os_label;
+                }
+                if (h.last_connected_ms > 0) {
+                    obj["last_connected_ms"] = h.last_connected_ms;
+                }
                 if (!h.tunnels.empty()) {
                     nlohmann::json tarr = nlohmann::json::array();
                     for (const auto& r : h.tunnels) {
@@ -621,7 +640,9 @@ bool HostMatchesFilter(
     if (ContainsCaseInsensitive(host.name, query) ||
         ContainsCaseInsensitive(host.host, query) ||
         ContainsCaseInsensitive(host.username, query) ||
-        ContainsCaseInsensitive(host.group, query)) {
+        ContainsCaseInsensitive(host.group, query) ||
+        ContainsCaseInsensitive(host.os_label, query) ||
+        ContainsCaseInsensitive(host.os_kind, query)) {
         return true;
     }
     if (host.serial_config.has_value()) {
@@ -686,6 +707,106 @@ JumpChainResult ResolveJumpChain(
     result.ok = true;
     result.hops = std::move(reversed);
     return result;
+}
+
+namespace {
+
+std::string LowerAscii(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (const char ch : input) {
+        if (ch >= 'A' && ch <= 'Z') {
+            out.push_back(static_cast<char>(ch + ('a' - 'A')));
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+// 从 deb12 / el9 等标记中提取紧跟其后的连续十进制版本号，跳过如 debian 等非数字前缀匹配
+std::string ExtractDigitsAfter(std::string_view lower_text, std::string_view prefix) {
+    std::size_t search_from = 0;
+    while (search_from < lower_text.size()) {
+        const std::size_t pos = lower_text.find(prefix, search_from);
+        if (pos == std::string_view::npos) return {};
+        std::size_t cur = pos + prefix.size();
+        std::string digits;
+        while (cur < lower_text.size() && lower_text[cur] >= '0' && lower_text[cur] <= '9') {
+            digits.push_back(lower_text[cur]);
+            ++cur;
+        }
+        if (!digits.empty()) return digits;
+        search_from = pos + prefix.size();
+    }
+    return {};
+}
+
+} // namespace
+
+// 将发行版或系统名称归一化为固定资源键，未知系统回退到通用 linux
+std::string NormalizeOsKind(std::string_view text) {
+    const std::string low = LowerAscii(text);
+    if (low.find("ubuntu") != std::string::npos) return "ubuntu";
+    if (low.find("debian") != std::string::npos || low.find("deb1") != std::string::npos ||
+        low.find("deb9") != std::string::npos) {
+        return "debian";
+    }
+    if (low.find("rocky") != std::string::npos) return "rocky";
+    if (low.find("centos") != std::string::npos) return "centos";
+    if (low.find("alpine") != std::string::npos) return "alpine";
+    if (low.find("arch") != std::string::npos) return "arch";
+    if (low.empty()) return {};
+    return "linux";
+}
+
+// 从 SSH 服务端 banner 推断发行版与版本标签，仅识别明确特征，其余归为通用 Linux
+OsIdentity DetectOsFromSshBanner(std::string_view banner) {
+    if (banner.empty()) return {};
+    const std::string low = LowerAscii(banner);
+    if (low.find("ubuntu") != std::string::npos) {
+        std::string label = "Ubuntu";
+        if (low.find("openssh_9.6") != std::string::npos || low.find("3ubuntu13") != std::string::npos) {
+            label = "Ubuntu 24.04";
+        } else if (low.find("openssh_8.9") != std::string::npos || low.find("3ubuntu0") != std::string::npos) {
+            label = "Ubuntu 22.04";
+        } else if (low.find("openssh_8.2") != std::string::npos || low.find("4ubuntu0") != std::string::npos) {
+            label = "Ubuntu 20.04";
+        }
+        return {.kind = "ubuntu", .label = std::move(label)};
+    }
+    if (low.find("debian") != std::string::npos) {
+        const std::string ver = ExtractDigitsAfter(low, "deb");
+        return {
+            .kind = "debian",
+            .label = ver.empty() ? std::string("Debian") : ("Debian " + ver),
+        };
+    }
+    if (low.find("rocky") != std::string::npos) {
+        const std::string ver = ExtractDigitsAfter(low, "el");
+        return {
+            .kind = "rocky",
+            .label = ver.empty() ? std::string("Rocky Linux") : ("Rocky " + ver),
+        };
+    }
+    if (low.find("centos") != std::string::npos) {
+        const std::string ver = ExtractDigitsAfter(low, "el");
+        return {
+            .kind = "centos",
+            .label = ver.empty() ? std::string("CentOS") : ("CentOS " + ver),
+        };
+    }
+    if (low.find("alpine") != std::string::npos) {
+        return {.kind = "alpine", .label = "Alpine Linux"};
+    }
+    if (low.find("arch") != std::string::npos) {
+        return {.kind = "arch", .label = "Arch Linux"};
+    }
+    if (low.find("linux") != std::string::npos || low.find("openssh") != std::string::npos ||
+        low.find("dropbear") != std::string::npos) {
+        return {.kind = "linux", .label = "Linux"};
+    }
+    return {};
 }
 
 } // namespace paniterm::session

@@ -44,6 +44,7 @@ View TunnelsBody(
     bool standalone_window,
     std::function<void()> on_changed = {}) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const TaskScope tasks = UseTaskScope();
@@ -91,10 +92,10 @@ View TunnelsBody(
                 StatusDot(running ? pal.success : colors.on_surface_variant, 7.5F),
                 Column {
                     Text(FormatTunnelRule(rule) + status_str)
-                        .Style({Font::Monospace(12.0F), colors.on_surface})
+                        .Style({fonts.Mono(12.0F), colors.on_surface})
                         .LineLimit(1),
                     !err_str.empty()
-                        ? View(Text(err_str).Style({Font::System(11.5F), colors.error}).LineLimit(2))
+                        ? View(Text(err_str).Style({fonts.Ui(11.5F), colors.error}).LineLimit(2))
                         : View{},
                 }.With(Grow(1.0F), Spacing(2.0F)),
                 ActionButton(
@@ -146,7 +147,7 @@ View TunnelsBody(
     if (row_views.empty()) {
         row_views.push_back(
             Text(app::strings::tunnel_empty)
-                .Style({Font::System(12.5F), colors.on_surface_variant})
+                .Style({fonts.Ui(12.5F), colors.on_surface_variant})
                 .With(Padding(EdgeInsets::Symmetric(4.0F, 8.0F))));
     }
 
@@ -163,7 +164,7 @@ View TunnelsBody(
                       CornerRadius(7.0F),
                       Background(colors.primary_container)),
                   Text(app::strings::tunnels_title)
-                      .Style({Font::System(16.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                      .Style({fonts.Ui(16.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                       .With(Grow(1.0F)),
                   IconActionButton(
                       IconGlyph::Refresh,

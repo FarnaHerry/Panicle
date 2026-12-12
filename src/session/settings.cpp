@@ -50,8 +50,34 @@ std::string NormalizeFontFamily(std::string_view family) {
 
 } // namespace
 
+std::string_view TerminalCursorStyleToString(TerminalCursorStyle style) noexcept {
+    switch (style) {
+        case TerminalCursorStyle::Bar: return "bar";
+        case TerminalCursorStyle::Block: return "block";
+        case TerminalCursorStyle::Underline: return "underline";
+    }
+    return "bar";
+}
+
+TerminalCursorStyle ParseTerminalCursorStyle(std::string_view value) noexcept {
+    if (value == "block") return TerminalCursorStyle::Block;
+    if (value == "underline") return TerminalCursorStyle::Underline;
+    return TerminalCursorStyle::Bar;
+}
+
+// 映射到标准 VT DECSCUSR 序列：6=竖线、2=方块、4=下划线
+std::string_view TerminalCursorEscapeSequence(TerminalCursorStyle style) noexcept {
+    switch (style) {
+        case TerminalCursorStyle::Bar: return "\x1b[6 q";
+        case TerminalCursorStyle::Block: return "\x1b[2 q";
+        case TerminalCursorStyle::Underline: return "\x1b[4 q";
+    }
+    return "\x1b[6 q";
+}
+
 AppSettings NormalizeAppSettings(AppSettings settings) {
     settings.language = NormalizeLanguage(settings.language);
+    settings.ui_font_family = NormalizeFontFamily(settings.ui_font_family);
     settings.terminal_font_size = std::clamp(settings.terminal_font_size, 10, 24);
     settings.terminal_font_family = NormalizeFontFamily(settings.terminal_font_family);
     if (settings.default_username.empty()) settings.default_username = "root";
@@ -88,11 +114,20 @@ AppSettings LoadAppSettings(const std::filesystem::path& path) {
     if (doc.contains("language") && doc["language"].is_string()) {
         out.language = doc["language"].get<std::string>();
     }
+    if (doc.contains("ui_font_family") && doc["ui_font_family"].is_string()) {
+        out.ui_font_family = doc["ui_font_family"].get<std::string>();
+    }
     if (doc.contains("terminal_font_size") && doc["terminal_font_size"].is_number_integer()) {
         out.terminal_font_size = doc["terminal_font_size"].get<int>();
     }
     if (doc.contains("terminal_font_family") && doc["terminal_font_family"].is_string()) {
         out.terminal_font_family = doc["terminal_font_family"].get<std::string>();
+    }
+    if (doc.contains("terminal_cursor_style") && doc["terminal_cursor_style"].is_string()) {
+        out.terminal_cursor_style = ParseTerminalCursorStyle(doc["terminal_cursor_style"].get<std::string>());
+    }
+    if (doc.contains("terminal_cursor_blink") && doc["terminal_cursor_blink"].is_boolean()) {
+        out.terminal_cursor_blink = doc["terminal_cursor_blink"].get<bool>();
     }
     if (doc.contains("default_username") && doc["default_username"].is_string()) {
         out.default_username = doc["default_username"].get<std::string>();
@@ -125,8 +160,11 @@ bool SaveAppSettings(const AppSettings& settings, const std::filesystem::path& p
     root["version"] = 1;
     root["theme"] = std::string(ThemeToString(clean.theme));
     root["language"] = clean.language;
+    root["ui_font_family"] = clean.ui_font_family;
     root["terminal_font_size"] = clean.terminal_font_size;
     root["terminal_font_family"] = clean.terminal_font_family;
+    root["terminal_cursor_style"] = std::string(TerminalCursorStyleToString(clean.terminal_cursor_style));
+    root["terminal_cursor_blink"] = clean.terminal_cursor_blink;
     root["default_username"] = clean.default_username;
     root["default_port"] = clean.default_port;
     root["connect_timeout_ms"] = clean.connect_timeout_ms;

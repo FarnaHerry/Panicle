@@ -26,6 +26,7 @@ View KeyManagerBody(
     std::function<void(std::string)> on_select_private_key,
     std::function<void()> on_known_hosts_changed) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const ApplicationHandle application = UseApplication();
@@ -67,7 +68,7 @@ View KeyManagerBody(
         if (key_list.empty()) {
             list_rows.push_back(
                 Text(app::strings::keys_empty)
-                    .Style({Font::System(12.5F), colors.on_surface_variant})
+                    .Style({fonts.Ui(12.5F), colors.on_surface_variant})
                     .With(Padding(EdgeInsets::Symmetric(4.0F, 8.0F))));
         } else {
             const std::string has_priv_txt = UseString(app::strings::keys_has_private);
@@ -106,14 +107,14 @@ View KeyManagerBody(
                     Row {
                         GlyphIcon(IconGlyph::Key, 14.5F, entry.has_private ? colors.primary : colors.on_surface_variant),
                         Text(entry.name)
-                            .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                            .Style({fonts.Ui(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                             .With(Grow(1.0F)),
                         entry.has_private
                             ? ProtocolBadge(has_priv_txt, pal.success, pal.success_container)
                             : ProtocolBadge(pub_only_txt, colors.on_surface_variant, colors.surface_container_high),
                     }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
                     Text(meta)
-                        .Style({Font::Monospace(11.0F), colors.on_surface_variant})
+                        .Style({fonts.Mono(11.0F), colors.on_surface_variant})
                         .LineLimit(1),
                     row_actions.empty()
                         ? View{}
@@ -129,7 +130,7 @@ View KeyManagerBody(
         if (host_list.empty()) {
             list_rows.push_back(
                 Text(app::strings::known_hosts_empty)
-                    .Style({Font::System(12.5F), colors.on_surface_variant})
+                    .Style({fonts.Ui(12.5F), colors.on_surface_variant})
                     .With(Padding(EdgeInsets::Symmetric(4.0F, 8.0F))));
         } else {
             for (const auto& kh : host_list) {
@@ -139,10 +140,10 @@ View KeyManagerBody(
                     GlyphIcon(IconGlyph::Shield, 15.0F, colors.primary),
                     Column {
                         Text(kh.host_pattern)
-                            .Style({Font::System(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                            .Style({fonts.Ui(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                             .LineLimit(1),
                         Text(detail_text)
-                            .Style({Font::Monospace(11.0F), colors.on_surface_variant})
+                            .Style({fonts.Mono(11.0F), colors.on_surface_variant})
                             .LineLimit(1),
                     }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
                     IconActionButton(

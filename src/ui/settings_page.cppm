@@ -8,6 +8,7 @@ import paniterm.hosts;
 import paniterm.log;
 import paniterm.settings;
 import paniterm.ssh;
+import paniterm.transport;
 import paniterm.ui.icons;
 import paniterm.ui.kit;
 import paniterm.ui.palette;
@@ -15,6 +16,7 @@ import paniterm.ui.palette;
 using namespace huxerui;
 namespace ps = paniterm::session;
 namespace pssh = paniterm::ssh;
+namespace pt = paniterm::transport;
 namespace plog = paniterm::log;
 
 namespace paniterm::ui {
@@ -44,11 +46,19 @@ void UpdateAndSave(
     mutator(next);
     next = ps::NormalizeAppSettings(std::move(next));
     settings_state = next;
+    pt::SetGlobalTerminalCursorStyle(next.terminal_cursor_style);
     plog::ConfigureLogging(
         next.log_level,
         static_cast<std::uintmax_t>(next.log_max_file_mb) * 1024ULL * 1024ULL);
     (void)ps::SaveAppSettings(next);
 }
+
+struct UiFontPickerState {
+    TextEditingValue custom_input;
+    bool custom_open = false;
+    std::vector<std::string> choices;
+    std::string auto_family;
+};
 
 [[huxerui::composable]]
 View CategoryNavItem(
@@ -57,13 +67,14 @@ View CategoryNavItem(
     bool selected,
     std::function<void()> on_select) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const std::string label_str = UseString(label);
     const Color fg = selected ? colors.on_primary_container : colors.on_surface_variant;
     return Row {
         GlyphIcon(icon, 15.0F, selected ? colors.primary : colors.on_surface_variant),
         Text(label)
-            .Style({Font::System(13.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular), fg})
+            .Style({fonts.Ui(13.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular), fg})
             .LineLimit(1)
             .With(Grow(1.0F)),
     }.With(
@@ -78,10 +89,14 @@ View CategoryNavItem(
             .hover = IndicationLayer{
                 .fill = selected ? Color::Transparent() : SettingsAlpha(colors.on_surface, 0.06F),
                 .placement = IndicationPlacement::BehindContent,
+                .enter = TweenSpec{.duration = 0.12, .easing = Easing::EaseOut},
+                .exit = TweenSpec{.duration = 0.18, .easing = Easing::EaseOut},
             },
             .press = IndicationLayer{
                 .fill = SettingsAlpha(colors.on_surface, 0.12F),
                 .placement = IndicationPlacement::BehindContent,
+                .enter = TweenSpec{.duration = 0.06, .easing = Easing::EaseOut},
+                .exit = TweenSpec{.duration = 0.14, .easing = Easing::EaseOut},
             },
         },
         Focusable(true),
@@ -92,15 +107,16 @@ View CategoryNavItem(
 [[huxerui::composable]]
 View ShortcutItemRow(StringResource action_label, std::string keys) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     return Row {
         Text(action_label)
-            .Style({Font::System(13.0F), colors.on_surface})
+            .Style({fonts.Ui(13.0F), colors.on_surface})
             .With(Grow(1.0F)),
         Row {
             Text(std::move(keys))
-                .Style({Font::Monospace(11.5F).WithWeight(FontWeight::Medium), colors.on_secondary_container}),
+                .Style({fonts.Mono(11.5F).WithWeight(FontWeight::Medium), colors.on_secondary_container}),
         }.With(
             Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
             CornerRadius(5.5F),
@@ -120,13 +136,14 @@ View PathCopyRow(
     const ApplicationHandle& application,
     const ToastHandle& toast) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const std::string utf8_path = mcpplibs::os::fs::utf8(path);
     return Row {
         Column {
-            Text(label).Style({Font::System(11.5F), colors.on_surface_variant}),
+            Text(label).Style({fonts.Ui(11.5F), colors.on_surface_variant}),
             Text(utf8_path)
-                .Style({Font::Monospace(11.5F), colors.on_surface})
+                .Style({fonts.Mono(11.5F), colors.on_surface})
                 .LineLimit(1),
         }.With(Grow(1.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
         IconActionButton(
@@ -155,6 +172,7 @@ export View SettingsDialogContent(
     std::function<void()> on_open_keys,
     std::function<void()> on_close_notify = {}) {
     const ThemeSpec& theme = UseTheme();
+    const PanitermFonts& fonts = UseEnvironment<PanitermFonts>();
     const ColorScheme& colors = theme.colors;
     const PanitermPalette pal = BuildPanitermPalette(theme.brightness);
     const ViewportClass viewport = UseViewportClass();
@@ -177,24 +195,36 @@ export View SettingsDialogContent(
     const State<std::vector<ps::TerminalFontChoice>> font_choices =
         UseState(std::vector<ps::TerminalFontChoice>{});
     const State<std::string> auto_font_family = UseState(std::string{});
+    const State<UiFontPickerState> ui_font_state = UseState(UiFontPickerState{
+        .custom_input = TextEditingValue::FromText(cur.ui_font_family),
+    });
 
-    Lifecycle([tasks, font_choices, auto_font_family] {
-        tasks.Launch([font_choices, auto_font_family]() -> Task<void> {
+    Lifecycle([tasks, font_choices, auto_font_family, ui_font_state] {
+        tasks.Launch([font_choices, auto_font_family, ui_font_state]() -> Task<void> {
             auto discovered = co_await RunWorker([] {
-                return std::pair{
+                return std::tuple{
                     ps::DiscoverTerminalFonts(),
                     ps::ResolveAutoTerminalFontFamily(),
+                    ps::DiscoverUiFonts(),
+                    ps::ResolveAutoUiFontFamily(),
                 };
             });
-            font_choices = std::move(discovered.first);
-            auto_font_family = std::move(discovered.second);
+            font_choices = std::move(std::get<0>(discovered));
+            auto_font_family = std::move(std::get<1>(discovered));
+            ui_font_state.Update([choices = std::move(std::get<2>(discovered)),
+                                  auto_ui = std::move(std::get<3>(discovered))](UiFontPickerState& st) mutable {
+                st.choices = std::move(choices);
+                st.auto_family = std::move(auto_ui);
+            });
         });
         return [] {};
     }, true);
 
-    auto apply_defaults_reset = [settings_state, user_input, port_input, sftp_input, font_input, custom_font_open, toast] {
+    auto apply_defaults_reset = [settings_state, user_input, port_input, sftp_input, font_input, custom_font_open,
+                                 ui_font_state, toast] {
         const ps::AppSettings defaults;
         settings_state = defaults;
+        pt::SetGlobalTerminalCursorStyle(defaults.terminal_cursor_style);
         plog::ConfigureLogging(
             defaults.log_level,
             static_cast<std::uintmax_t>(defaults.log_max_file_mb) * 1024ULL * 1024ULL);
@@ -204,6 +234,10 @@ export View SettingsDialogContent(
         sftp_input = TextEditingValue::FromText(defaults.default_sftp_dir);
         font_input = TextEditingValue::FromText(defaults.terminal_font_family);
         custom_font_open = false;
+        ui_font_state.Update([](UiFontPickerState& st) {
+            st.custom_input = TextEditingValue::FromText("");
+            st.custom_open = false;
+        });
         plog::LogInfo("settings", "Reset application settings to defaults");
         toast.Show(app::strings::toast_settings_reset);
     };
@@ -232,6 +266,9 @@ export View SettingsDialogContent(
         const std::size_t lang_idx = cur.language == "en"
             ? 1U
             : (cur.language == "zh" ? 2U : 0U);
+        const std::size_t cursor_idx = cur.terminal_cursor_style == ps::TerminalCursorStyle::Block
+            ? 1U
+            : (cur.terminal_cursor_style == ps::TerminalCursorStyle::Underline ? 2U : 0U);
 
         std::vector<View> appearance_rows;
         appearance_rows.push_back(SettingRow(
@@ -262,7 +299,7 @@ export View SettingsDialogContent(
                     },
                     IconButtonSize::Toolbar),
                 Text(std::to_string(cur.terminal_font_size) + " px")
-                    .Style({Font::Monospace(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
+                    .Style({fonts.Mono(13.0F).WithWeight(FontWeight::SemiBold), colors.on_surface})
                     .With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))),
                 IconActionButton(
                     IconGlyph::Add,
@@ -272,13 +309,123 @@ export View SettingsDialogContent(
                     },
                     IconButtonSize::Toolbar),
             }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center))));
+        appearance_rows.push_back(SettingRow(
+            app::strings::settings_cursor_style,
+            GlyphSegmentedBar(
+                std::vector<GlyphSegmentItem>{
+                    {.label = app::strings::cursor_style_bar},
+                    {.label = app::strings::cursor_style_block},
+                    {.label = app::strings::cursor_style_underline},
+                },
+                cursor_idx,
+                [settings_state](std::size_t idx) {
+                    UpdateAndSave(settings_state, [idx](ps::AppSettings& s) {
+                        if (idx == 1U) s.terminal_cursor_style = ps::TerminalCursorStyle::Block;
+                        else if (idx == 2U) s.terminal_cursor_style = ps::TerminalCursorStyle::Underline;
+                        else s.terminal_cursor_style = ps::TerminalCursorStyle::Bar;
+                    });
+                })
+                .With(is_compact ? Frame{} : Frame{.width = 246.0F})));
+        appearance_rows.push_back(SettingSwitchRow(
+            app::strings::settings_cursor_blink,
+            cur.terminal_cursor_blink,
+            [settings_state](bool on) {
+                UpdateAndSave(settings_state, [on](ps::AppSettings& s) { s.terminal_cursor_blink = on; });
+            }));
+        const UiFontPickerState& ui_picker = ui_font_state;
+        const std::string custom_font_label = UseString(app::strings::settings_font_custom);
+        const std::string ui_auto_label = !ui_picker.auto_family.empty()
+            ? UseString(StringVariant::Format(app::strings::settings_font_auto_fmt, ui_picker.auto_family))
+            : UseString(app::strings::settings_ui_font_auto);
+        std::vector<DropdownOption> ui_font_options;
+        ui_font_options.reserve(ui_picker.choices.size() + 2U);
+        ui_font_options.push_back(DropdownOption{
+            .key = "uifont:__auto",
+            .label = ui_auto_label,
+            .icon = IconGlyph::Monitor,
+            .icon_color = colors.on_surface_variant,
+        });
+        std::optional<std::size_t> matched_ui_idx;
+        for (std::size_t i = 0; i < ui_picker.choices.size(); ++i) {
+            const std::string& fam = ui_picker.choices[i];
+            if (!cur.ui_font_family.empty() && cur.ui_font_family == fam) {
+                matched_ui_idx = 1U + i;
+            }
+            ui_font_options.push_back(DropdownOption{
+                .key = "uifont:" + fam,
+                .label = fam,
+                .icon = IconGlyph::Monitor,
+                .icon_color = colors.on_surface_variant,
+            });
+        }
+        const std::size_t ui_custom_idx = ui_font_options.size();
+        ui_font_options.push_back(DropdownOption{
+            .key = "uifont:__custom",
+            .label = custom_font_label,
+            .icon = IconGlyph::Edit,
+            .icon_color = colors.on_surface_variant,
+        });
+        const std::size_t selected_ui_idx = ui_picker.custom_open
+            ? ui_custom_idx
+            : (cur.ui_font_family.empty() ? 0U : matched_ui_idx.value_or(ui_custom_idx));
+        const bool show_custom_ui_row =
+            ui_picker.custom_open || (!cur.ui_font_family.empty() && !matched_ui_idx.has_value());
+
+        appearance_rows.push_back(SettingRow(
+            app::strings::settings_ui_font_family,
+            DropdownSelect(
+                std::move(ui_font_options),
+                selected_ui_idx,
+                [settings_state, ui_font_state](std::size_t idx) {
+                    const auto list = ui_font_state.Get().choices;
+                    if (idx == 0U) {
+                        ui_font_state.Update([](UiFontPickerState& st) {
+                            st.custom_open = false;
+                            st.custom_input = TextEditingValue::FromText("");
+                        });
+                        UpdateAndSave(settings_state, [](ps::AppSettings& s) { s.ui_font_family.clear(); });
+                    } else if (idx <= list.size()) {
+                        const std::string chosen = list[idx - 1U];
+                        ui_font_state.Update([chosen](UiFontPickerState& st) {
+                            st.custom_open = false;
+                            st.custom_input = TextEditingValue::FromText(chosen);
+                        });
+                        UpdateAndSave(settings_state, [chosen](ps::AppSettings& s) { s.ui_font_family = chosen; });
+                    } else {
+                        ui_font_state.Update([](UiFontPickerState& st) { st.custom_open = true; });
+                    }
+                },
+                app::strings::settings_ui_font_family,
+                280.0F)
+                .With(is_compact ? Frame{} : Frame{.width = 270.0F})));
+        if (show_custom_ui_row) {
+            auto apply_custom_ui_font = [settings_state, ui_font_state] {
+                const std::string value = ui_font_state.Get().custom_input.text;
+                UpdateAndSave(settings_state, [value](ps::AppSettings& s) { s.ui_font_family = value; });
+                ui_font_state.Update([](UiFontPickerState& st) { st.custom_open = false; });
+            };
+            appearance_rows.push_back(
+                Row {
+                    TextField(ui_picker.custom_input)
+                        .Variant(TextFieldVariant::Outlined)
+                        .Placeholder(app::strings::settings_ui_font_custom_placeholder)
+                        .OnChanged([ui_font_state](const TextEditingValue& v) {
+                            ui_font_state.Update([v](UiFontPickerState& st) { st.custom_input = v; });
+                        })
+                        .OnSubmitted(apply_custom_ui_font)
+                        .With(Grow(1.0F)),
+                    ActionButton(app::strings::settings_font_apply, apply_custom_ui_font, ActionTone::Secondary),
+                }.With(
+                    Padding(EdgeInsets::Symmetric(14.0F, 8.0F)),
+                    Spacing(8.0F),
+                    CrossAlign(CrossAxisAlignment::Center)));
+        }
         const std::vector<ps::TerminalFontChoice>& discovered_fonts = font_choices.Get();
         const std::string& resolved_auto = auto_font_family.Get();
         const std::string auto_label = (!resolved_auto.empty() && resolved_auto.find(',') == std::string::npos)
             ? UseString(StringVariant::Format(app::strings::settings_font_auto_fmt, resolved_auto))
             : UseString(app::strings::settings_font_auto);
         const std::string nerd_badge = UseString(app::strings::settings_font_nerd_badge);
-        const std::string custom_font_label = UseString(app::strings::settings_font_custom);
 
         std::vector<DropdownOption> font_dropdown_options;
         font_dropdown_options.reserve(discovered_fonts.size() + 2U);
@@ -362,23 +509,43 @@ export View SettingsDialogContent(
                     Spacing(8.0F),
                     CrossAlign(CrossAxisAlignment::Center)));
         }
+        View cursor_preview;
+        const float preview_h = static_cast<float>(cur.terminal_font_size);
+        if (cur.terminal_cursor_style == ps::TerminalCursorStyle::Block) {
+            cursor_preview = Row {}.With(
+                Frame{.width = 7.0F, .height = preview_h},
+                Background(SettingsAlpha(colors.primary, 0.65F)));
+        } else if (cur.terminal_cursor_style == ps::TerminalCursorStyle::Underline) {
+            cursor_preview = Column {
+                Spacer().With(Grow(1.0F)),
+                Row {}.With(Frame{.width = 7.0F, .height = 2.0F}, Background(colors.primary)),
+            }.With(Frame{.width = 7.0F, .height = preview_h});
+        } else {
+            cursor_preview = Row {}.With(
+                Frame{.width = 2.0F, .height = preview_h},
+                Background(colors.primary));
+        }
+
         appearance_rows.push_back(
             Column {
                 Row {
                     StatusDot(pal.success, 7.0F),
                     Text(app::strings::settings_terminal_preview)
-                        .Style({PanitermMonospaceFont(static_cast<float>(cur.terminal_font_size), cur.terminal_font_family),
+                        .Style({fonts.Mono(static_cast<float>(cur.terminal_font_size)),
                                 colors.on_surface})
                         .LineLimit(1)
                         .With(Grow(1.0F)),
                 }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
-                Text("\xEE\x82\xB6 user@host \xEE\x82\xB0 ~/paniterm \xEE\x82\xB4")
-                    .Style({PanitermMonospaceFont(static_cast<float>(cur.terminal_font_size), cur.terminal_font_family),
-                            colors.primary})
-                    .LineLimit(1),
+                Row {
+                    Text("\xEE\x82\xB6 user@host \xEE\x82\xB0 ~/paniterm \xEE\x82\xB4 ")
+                        .Style({fonts.Mono(static_cast<float>(cur.terminal_font_size)),
+                                colors.primary})
+                        .LineLimit(1),
+                    std::move(cursor_preview),
+                }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
                 !active_has_powerline
                     ? View(Text(app::strings::settings_font_nerd_hint)
-                               .Style({Font::System(11.5F), pal.warning}))
+                               .Style({fonts.Ui(11.5F), pal.warning}))
                     : View{},
             }.With(
                 Padding(EdgeInsets::Symmetric(14.0F, 12.0F)),
@@ -453,7 +620,7 @@ export View SettingsDialogContent(
             Row {
                 custom_timeout
                     ? View(Text(std::to_string(cur.connect_timeout_ms) + " ms")
-                               .Style({Font::Monospace(11.5F), colors.on_surface_variant}))
+                               .Style({fonts.Mono(11.5F), colors.on_surface_variant}))
                     : View{},
                 GlyphSegmentedBar(
                     std::vector<GlyphSegmentItem>{
@@ -542,7 +709,7 @@ export View SettingsDialogContent(
             Row {
                 custom_log_size
                     ? View(Text(std::to_string(cur.log_max_file_mb) + " MB")
-                               .Style({Font::Monospace(11.5F), colors.on_surface_variant}))
+                               .Style({fonts.Mono(11.5F), colors.on_surface_variant}))
                     : View{},
                 GlyphSegmentedBar(
                     std::vector<GlyphSegmentItem>{
@@ -594,9 +761,9 @@ export View SettingsDialogContent(
                     .With(Frame{.width = 40.0F, .height = 40.0F}),
                 Column {
                     Text(app::strings::settings_about_body)
-                        .Style({Font::System(13.0F), colors.on_surface}),
+                        .Style({fonts.Ui(13.0F), colors.on_surface}),
                     Text("Paniterm v0.2.7  ·  libssh2 " + pssh::Libssh2Version())
-                        .Style({Font::Monospace(11.5F), colors.on_surface_variant}),
+                        .Style({fonts.Mono(11.5F), colors.on_surface_variant}),
                 }.With(Grow(1.0F), Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)),
             }.With(Padding(EdgeInsets::Symmetric(14.0F, 12.0F)), Spacing(12.0F),
                    CrossAlign(CrossAxisAlignment::Center)));
@@ -606,6 +773,11 @@ export View SettingsDialogContent(
             SettingSectionGroup(app::strings::settings_about_title, std::move(about_rows)),
         }.With(Spacing(16.0F), CrossAlign(CrossAxisAlignment::Stretch));
     }
+
+    auto switch_category = [category](std::size_t idx) {
+        if (category.Get() == idx) return;
+        category = idx;
+    };
 
     View body_view;
     if (use_top_nav) {
@@ -618,16 +790,16 @@ export View SettingsDialogContent(
                     {.label = app::strings::settings_cat_shortcuts},
                 },
                 active_cat,
-                [category](std::size_t idx) { category = idx; }),
+                switch_category),
             ScrollPane(right_content, 520.0F)
                 .With(Grow(1.0F)),
         }.With(Grow(1.0F), Spacing(12.0F), CrossAlign(CrossAxisAlignment::Stretch));
     } else {
         View nav_rail = Column {
-            CategoryNavItem(IconGlyph::Sun, app::strings::settings_cat_general, active_cat == 0U, [category] { category = 0U; }).Key("cat0"),
-            CategoryNavItem(IconGlyph::Connect, app::strings::settings_cat_connection, active_cat == 1U, [category] { category = 1U; }).Key("cat1"),
-            CategoryNavItem(IconGlyph::Shield, app::strings::settings_cat_security, active_cat == 2U, [category] { category = 2U; }).Key("cat2"),
-            CategoryNavItem(IconGlyph::Terminal, app::strings::settings_cat_shortcuts, active_cat == 3U, [category] { category = 3U; }).Key("cat3"),
+            CategoryNavItem(IconGlyph::Sun, app::strings::settings_cat_general, active_cat == 0U, [switch_category] { switch_category(0U); }).Key("cat0"),
+            CategoryNavItem(IconGlyph::Connect, app::strings::settings_cat_connection, active_cat == 1U, [switch_category] { switch_category(1U); }).Key("cat1"),
+            CategoryNavItem(IconGlyph::Shield, app::strings::settings_cat_security, active_cat == 2U, [switch_category] { switch_category(2U); }).Key("cat2"),
+            CategoryNavItem(IconGlyph::Terminal, app::strings::settings_cat_shortcuts, active_cat == 3U, [switch_category] { switch_category(3U); }).Key("cat3"),
             Spacer().With(Grow(1.0F)),
         }.With(Frame{.width = 176.0F}, Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch));
 

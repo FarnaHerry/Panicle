@@ -308,12 +308,21 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
     const auto file = dir / "settings.json";
 
     expect(ps::LoadAppSettings(file) == ps::AppSettings{});
+    expect(ps::AppSettings{}.terminal_cursor_style == ps::TerminalCursorStyle::Bar);
+    expect(ps::AppSettings{}.terminal_cursor_blink);
+    expect(eq(std::string(ps::TerminalCursorEscapeSequence(ps::TerminalCursorStyle::Bar)), std::string("\x1b[6 q")));
+    expect(eq(std::string(ps::TerminalCursorEscapeSequence(ps::TerminalCursorStyle::Block)), std::string("\x1b[2 q")));
+    expect(eq(std::string(ps::TerminalCursorEscapeSequence(ps::TerminalCursorStyle::Underline)), std::string("\x1b[4 q")));
+    expect(ps::ParseTerminalCursorStyle("unknown") == ps::TerminalCursorStyle::Bar);
 
     const ps::AppSettings custom{
         .theme = ps::ThemePreference::Dark,
         .language = "zh",
+        .ui_font_family = "Microsoft YaHei UI",
         .terminal_font_size = 16,
         .terminal_font_family = "JetBrainsMono Nerd Font Mono",
+        .terminal_cursor_style = ps::TerminalCursorStyle::Underline,
+        .terminal_cursor_blink = false,
         .default_username = "deploy",
         .default_port = 2222,
         .connect_timeout_ms = 15'000,
@@ -327,6 +336,7 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
 
     const ps::AppSettings clamped = ps::NormalizeAppSettings(ps::AppSettings{
         .language = "fr",
+        .ui_font_family = "  Noto Sans CJK SC \r\n",
         .terminal_font_size = 4,
         .terminal_font_family = "  MesloLGS NF \n",
         .default_username = "",
@@ -336,6 +346,7 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
         .log_max_file_mb = 500,
     });
     expect(clamped.language.empty());
+    expect(eq(clamped.ui_font_family, std::string("Noto Sans CJK SC")));
     expect(eq(clamped.terminal_font_size, 10));
     expect(eq(clamped.terminal_font_family, std::string("MesloLGS NF")));
     expect(eq(clamped.default_username, std::string("root")));
@@ -344,11 +355,62 @@ UTest settings_round_trip{"AppSettings theme and language round-trip safely", []
     expect(eq(clamped.default_sftp_dir, std::string(".")));
     expect(eq(clamped.log_max_file_mb, 100));
 
+    expect(eq(ps::ResolveUiFontFamily("  Microsoft YaHei UI "), std::string("Microsoft YaHei UI")));
     expect(eq(ps::ResolveTerminalFontFamily("  Cascadia Code NF "), std::string("Cascadia Code NF")));
     expect(!ps::DiscoverTerminalFonts().empty());
 #if defined(__linux__)
-    expect(!ps::ResolveTerminalFontFamily("").empty());
+    const std::string auto_mono = ps::ResolveTerminalFontFamily("");
+    expect(!auto_mono.empty());
+    expect(auto_mono.find(',') == std::string::npos);
 #endif
+
+    std::filesystem::remove_all(dir, ec);
+}};
+
+UTest hosts_os_detection_and_metadata{"OS banner detection and SavedHost OS/recent metadata round-trip cleanly", [] {
+    expect(eq(ps::NormalizeOsKind("Debian 12"), std::string("debian")));
+    expect(eq(ps::NormalizeOsKind("Ubuntu 24.04"), std::string("ubuntu")));
+    expect(eq(ps::NormalizeOsKind("Rocky Linux 9"), std::string("rocky")));
+    expect(eq(ps::NormalizeOsKind("CentOS 7"), std::string("centos")));
+    expect(eq(ps::NormalizeOsKind("Alpine 3.20"), std::string("alpine")));
+    expect(eq(ps::NormalizeOsKind("Arch Linux"), std::string("arch")));
+    expect(eq(ps::NormalizeOsKind("FreeBSD"), std::string("linux")));
+    expect(ps::NormalizeOsKind("").empty());
+
+    const auto deb = ps::DetectOsFromSshBanner("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3");
+    expect(eq(deb.kind, std::string("debian")));
+    expect(eq(deb.label, std::string("Debian 12")));
+
+    const auto ubu = ps::DetectOsFromSshBanner("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5");
+    expect(eq(ubu.kind, std::string("ubuntu")));
+    expect(eq(ubu.label, std::string("Ubuntu 24.04")));
+
+    const auto generic = ps::DetectOsFromSshBanner("SSH-2.0-OpenSSH_9.8");
+    expect(eq(generic.kind, std::string("linux")));
+    expect(eq(generic.label, std::string("Linux")));
+    expect(ps::DetectOsFromSshBanner("").kind.empty());
+
+    const auto dir = std::filesystem::temp_directory_path() / "paniterm_test_hosts_os";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    const auto file = dir / "hosts.json";
+
+    const std::vector<ps::SavedHost> input{{
+        .id = "os-node-1",
+        .name = "Edge Debian",
+        .group = "Prod",
+        .host = "10.1.2.3",
+        .port = 22,
+        .username = "ops",
+        .os_kind = "debian",
+        .os_label = "Debian 12",
+        .last_connected_ms = 1797000000123LL,
+    }};
+    expect(ps::SaveHostsToFile(input, file));
+    const auto loaded = ps::LoadSavedHosts(file);
+    expect(eq(loaded.size(), std::size_t{1}));
+    expect(loaded[0] == input[0]);
+    expect(ps::HostMatchesFilter(loaded[0], "debian 12"));
 
     std::filesystem::remove_all(dir, ec);
 }};

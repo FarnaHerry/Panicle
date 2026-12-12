@@ -79,6 +79,8 @@ export struct QuickConnectForm {
     huxerui::TextEditingValue container_shell = huxerui::TextEditingValue::FromText("/bin/sh");
     huxerui::TextEditingValue wsl_distro;
     huxerui::TextEditingValue wsl_user;
+    std::string os_kind;
+    std::string os_label;
 };
 
 export enum class CredentialChange { Preserve, Save, Delete };
@@ -101,6 +103,9 @@ export struct SavedSessionSubmission {
 export struct ConnectRequest {
     ps::SessionProtocol protocol = ps::SessionProtocol::Ssh;
     std::string saved_host_id;
+    std::string display_title;
+    std::string os_kind;
+    std::string os_label;
     std::vector<std::string> ssh_jump_host_ids;
     pssh::HostConfig config;
     std::string default_remote_dir;
@@ -111,6 +116,22 @@ export struct ConnectRequest {
     pt::UnixSocketConfig unix_socket_config;
     pt::ContainerConfig container_config;
     pt::WslConfig wsl_config;
+};
+
+// 记录各 host:port 端点的最近一次 TCP 探测延迟（毫秒，< 0 表示超时或不可达）
+export struct LatencyMap {
+    std::unordered_map<std::string, int> rtt_ms;
+    bool probing = false;
+
+    static std::string Key(std::string_view host, std::uint16_t port) {
+        return std::string(host) + ":" + std::to_string(port);
+    }
+
+    std::optional<int> Lookup(std::string_view host, std::uint16_t port) const {
+        const auto it = rtt_ms.find(Key(host, port));
+        if (it == rtt_ms.end()) return std::nullopt;
+        return it->second;
+    }
 };
 
 } // namespace paniterm::ui
