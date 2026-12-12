@@ -1,0 +1,25 @@
+diff --git a/build.mcpp b/build.mcpp
+index 74317dc..396ea91 100644
+--- a/build.mcpp
++++ b/build.mcpp
+@@ -15,7 +15,7 @@ int main() {
+         const std::string usb = root + "/third_party/libusb";
+         mcpp::include_dir(usb.c_str());
+         mcpp::include_dir((usb + "/libusb").c_str());
+-        mcpp::cxxflag(windows ? "/DDEVICEIO_USB_BACKEND" : "-DDEVICEIO_USB_BACKEND");
++        mcpp::cxxflag("-DDEVICEIO_USB_BACKEND");
+         const auto usb_source = [&](std::string_view file) {
+             mcpp::source((usb + "/libusb/" + std::string(file)).c_str());
+         };
+diff --git a/third_party/libusb/config.h b/third_party/libusb/config.h
+index 8c7c5d7..993daa3 100644
+--- a/third_party/libusb/config.h
++++ b/third_party/libusb/config.h
+@@ -26,6 +26,7 @@
+ #else
+ #define _GNU_SOURCE 1
+ #define HAVE_ASM_TYPES_H 1
++#define HAVE_CLOCK_GETTIME 1
+ #define HAVE_PIPE2 1
+ #define HAVE_EVENTFD 1
+ #define HAVE_TIMERFD 1
