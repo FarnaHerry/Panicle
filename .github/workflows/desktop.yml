@@ -65,6 +65,9 @@ jobs:
           TOOLCHAIN: ${{ matrix.toolchain }}
         run: |
           set -euo pipefail
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            git config --global core.autocrlf false
+          fi
           mcpp toolchain default "$TOOLCHAIN"
           mcpp --version
 

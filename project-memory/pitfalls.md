@@ -41,4 +41,4 @@
 
 ## 10. `Lib-DeviceIO` 上游编译宏与串口能力边界
 - **现象**：上游 `HuxerUI/Lib-DeviceIO` 存在两处跨平台编译问题：(1) `build.mcpp` 在 Windows 下向 Clang 传递 MSVC 风格 `/DDEVICEIO_USB_BACKEND` 导致扫描依赖失败；(2) `third_party/libusb/config.h` 在非 Android Linux 分支遗漏 `#define HAVE_CLOCK_GETTIME 1` 导致链接缺符号。此外，`Lib-DeviceIO` 仅提供 `EnumerateAsync()` + `OpenAsync(SerialPortId, SerialSettings)`，仅枚举硬件串口（不支持 `/dev/pts/*` 等伪终端路径直连），且 `SerialSettings` 不支持 `1.5` 停止位与软/硬流控。
-- **处理**：由于 `Lib-DeviceIO` 在本项目中为单边依赖（无双变体冲突），通过 [mcpp.toml](../mcpp.toml) 挂载 [lib-deviceio.patch](../patches/lib-deviceio.patch) 统一修正为 `-DDEVICEIO_USB_BACKEND` 并补齐 `HAVE_CLOCK_GETTIME`；串口 UI 移除 `1.5` 停止位与流控选项并在 `ValidateSerialConfig` 中显式拒绝不支持参数。
+- **处理**：由于 `Lib-DeviceIO` 在本项目中为单边依赖（无双变体冲突），通过 [mcpp.toml](../mcpp.toml) 挂载 [lib-deviceio.patch](../patches/lib-deviceio.patch) 统一修正为 `-DDEVICEIO_USB_BACKEND` 并补齐 `HAVE_CLOCK_GETTIME`；因仓库 `.gitattributes` 约定 `*.patch text eol=lf`，[desktop.yml](../.github/workflows/desktop.yml) 在 Windows 下克隆依赖前先执行 `git config --global core.autocrlf false`，防止 CRLF 导致 `mcpp` 补丁行尾不匹配；串口 UI 移除 `1.5` 停止位与流控选项并在 `ValidateSerialConfig` 中显式拒绝不支持参数。
